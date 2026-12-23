@@ -243,7 +243,10 @@ export async function readManagedResources(
   try {
     let read: { response: Response; errorBody: unknown };
     try {
-      read = await Promise.race([
+      // The losing promise gets a noop catch so a late rejection after the
+      // (rejecting) deadline wins can never surface as unhandled (#424
+      // sibling sweep — the canonical form is family-wide, not site-scoped).
+      const requestPromise =
         request.kind === "list"
           ? consoleApiGet(client, LIST_PATH, {
               params: Object.keys(listQuery).length > 0 ? { query: listQuery } : undefined,
@@ -261,9 +264,9 @@ export async function readManagedResources(
               credentials: "same-origin",
               cache: "no-store",
               signal: controller.signal,
-            }),
-        deadline,
-      ]);
+            });
+      requestPromise.catch(() => undefined);
+      read = await Promise.race([requestPromise, deadline]);
     } catch {
       return outcome("unavailable", timedOut ? "Managed-resource read timed out." : "Managed-resource read failed.");
     }
@@ -292,7 +295,13 @@ export async function readManagedResources(
       return outcome("unavailable", `Managed-resource read returned HTTP ${response.status}.`);
     }
 
-    const body: unknown = await Promise.race([response.json(), deadline]).catch(() => null);
+    // The losing promise gets a noop catch (#424 sibling sweep); the
+    // `.catch(() => null)` on the race maps ANY of its rejections — the
+    // deadline's (a body-read timeout) or an early json failure — to the
+    // null → invalid-response arm (pre-existing behavior, non-goals freeze).
+    const jsonPromise = response.json();
+    jsonPromise.catch(() => undefined);
+    const body: unknown = await Promise.race([jsonPromise, deadline]).catch(() => null);
 
     if (request.kind === "detail") {
       // The detail 200 body is a bare ManagedResource record — no envelope,
@@ -386,7 +395,10 @@ export function createManagedResourcesRead({ getToken, fetchImpl = globalThis.fe
       if (getToken) {
         let acquired: string | null;
         try {
-          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+          // The losing promise gets a noop catch (#424 sibling sweep).
+          const tokenPromise = Promise.resolve(getToken());
+          tokenPromise.catch(() => undefined);
+          acquired = await Promise.race([tokenPromise, deadline]);
         } catch {
           if (overdue()) {
             return outcome("unavailable", "Managed-resource read timed out.");

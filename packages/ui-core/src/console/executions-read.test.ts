@@ -701,3 +701,102 @@ describe("UT-CONSOLE-319-106: deadline honesty (whole-call budget, Symbol sentin
     expect(result.verification?.lifecycle.validityDeadline).toBe(observedAt);
   });
 });
+
+// #424: deadline-race losing-promise hygiene. Control objectives: FedRAMP
+// AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late
+// asynchronous work, ASVS V4/V5.1 fail-closed error handling. When the
+// deadline wins a race, the losing work promise keeps running; if it later
+// REJECTS, the rejection must be absorbed by a noop catch — never surface
+// as an unhandled promise rejection after the read settled (#424 defect 1).
+// HONEST CELL STATUS (#424 plan §3 probe receipt): Promise.race itself
+// attaches handlers to every participant, so these cells PIN the
+// no-unhandled-rejection invariant rather than discriminating the noop
+// catch — the catch is canonical-form belt-and-braces; they stay green
+// with the catch removed, the invariant they pin does not.
+describe("UT-CONSOLE-424-003: late-loser race hygiene (deadline wins, the loser rejects later)", () => {
+  it("positive control: the unhandledRejection spy wiring is exercised — a deliberate unhandled rejection IS captured", async () => {
+    // Without this arm the not.toHaveBeenCalled() assertions below are
+    // unfalsifiable (a spy that never fires proves nothing about the
+    // wiring). The deliberate rejection is absorbed by the process
+    // listener before vitest's own handler sees it (probed).
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      Promise.reject(new Error("deliberate positive control"));
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectToken: (reason?: unknown) => void = () => {};
+      const getToken = () => new Promise<string>((_, reject) => { rejectToken = reject; });
+      const fetchImpl = vi.fn();
+      const result = await makeRead(fetchImpl, { timeoutMs: 5, getToken }).readList();
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("The execution-history read timed out.");
+      expect(fetchImpl).not.toHaveBeenCalled();
+      rejectToken(new Error("idp finally failed"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting transport after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectTransport: (reason?: unknown) => void = () => {};
+      const fetchImpl = vi.fn(() => new Promise((_resolve, reject) => { rejectTransport = reject; }));
+      const result = await makeRead(fetchImpl, { timeoutMs: 5 }).readList();
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("The execution-history read timed out.");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      rejectTransport(new Error("network finally gone"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting success body after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    // CodeRabbit timing correction (round 2): send()'s elapsed-time check
+    // can preempt json() under a real 5ms budget when the process is
+    // descheduled mid-chain — fake timers (setTimeout/clearTimeout/Date,
+    // keeping setImmediate real for the unhandledRejection flush) make the
+    // ordering deterministic under any load.
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let rejectBody: (reason?: unknown) => void = () => {};
+      const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
+      const response = { status: 200, ok: true, json } as unknown as Response;
+      const fetchImpl = vi.fn(() => Promise.resolve(response));
+      const pending = makeRead(fetchImpl, { timeoutMs: 100 }).readList();
+      // The body stage starts before any timer fires (fetch resolves over
+      // microtasks): json() runs deterministically.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(json).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await pending;
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("The execution-history read timed out.");
+      rejectBody(new Error("body stream finally errored"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+});

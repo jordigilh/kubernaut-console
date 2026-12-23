@@ -244,16 +244,18 @@ export async function readPolicyScope(
   try {
     let read: { response: Response; errorBody: unknown };
     try {
-      read = await Promise.race([
-        consoleApiGet(client, PATH, {
-          params: Object.keys(query).length > 0 ? { query } : undefined,
-          headers: { Accept: "application/json" },
-          credentials: "same-origin",
-          cache: "no-store",
-          signal: controller.signal,
-        }),
-        deadline,
-      ]);
+      // The losing promise gets a noop catch so a late rejection after the
+      // (rejecting) deadline wins can never surface as unhandled (#424
+      // sibling sweep — the canonical form is family-wide, not site-scoped).
+      const requestPromise = consoleApiGet(client, PATH, {
+        params: Object.keys(query).length > 0 ? { query } : undefined,
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      requestPromise.catch(() => undefined);
+      read = await Promise.race([requestPromise, deadline]);
     } catch {
       return outcome("unavailable", timedOut ? "Policy-scope read timed out." : "Policy-scope read failed.");
     }
@@ -275,7 +277,13 @@ export async function readPolicyScope(
       return outcome("unavailable", `Policy-scope read returned HTTP ${response.status}.`);
     }
 
-    const body: unknown = await Promise.race([response.json(), deadline]).catch(() => null);
+    // The losing promise gets a noop catch (#424 sibling sweep); the
+    // `.catch(() => null)` on the race maps ANY of its rejections — the
+    // deadline's (a body-read timeout) or an early json failure — to null
+    // (pre-existing behavior, non-goals freeze).
+    const jsonPromise = response.json();
+    jsonPromise.catch(() => undefined);
+    const body: unknown = await Promise.race([jsonPromise, deadline]).catch(() => null);
     if (!isRecord(body)) {
       return outcome("unavailable", "Policy-scope read returned an invalid response.");
     }
@@ -378,7 +386,10 @@ export function createPolicyScopeRead({ getToken, fetchImpl = globalThis.fetch.b
       if (getToken) {
         let acquired: string | null;
         try {
-          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+          // The losing promise gets a noop catch (#424 sibling sweep).
+          const tokenPromise = Promise.resolve(getToken());
+          tokenPromise.catch(() => undefined);
+          acquired = await Promise.race([tokenPromise, deadline]);
         } catch {
           if (overdue()) {
             return outcome("unavailable", "Policy-scope read timed out.");

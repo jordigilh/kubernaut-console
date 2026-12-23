@@ -676,8 +676,11 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
     if (getToken) {
       let tokenTimeoutId: ReturnType<typeof setTimeout> | undefined;
       try {
+        // The losing promise gets a noop catch (#424 race hygiene).
+        const tokenPromise = Promise.resolve(getToken());
+        tokenPromise.catch(() => undefined);
         const acquired = await Promise.race([
-          Promise.resolve(getToken()),
+          tokenPromise,
           new Promise<null>((resolve) => {
             tokenTimeoutId = setTimeout(() => resolve(null), Math.max(1, budget - (Date.now() - startedAt)));
           }),
@@ -759,6 +762,8 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
                 cache: "no-store",
                 signal: controller.signal,
               });
+      // The losing promise gets a noop catch (#424 race hygiene).
+      issued.catch(() => undefined);
       const read = await Promise.race([issued, deadline]);
       // Elapsed time, not only the timer flag, governs: a response can win
       // the race at or past the deadline instant (the timer callback may be
@@ -770,7 +775,10 @@ export function createExecutionsRead(options: ExecutionsReadFactoryOptions = {})
       let body: unknown = undefined;
       if (response.ok) {
         try {
-          body = await Promise.race([response.json(), deadline]);
+          // The losing promise gets a noop catch (#424 race hygiene).
+          const jsonPromise = response.json();
+          jsonPromise.catch(() => undefined);
+          body = await Promise.race([jsonPromise, deadline]);
         } catch {
           // A failed body read past the deadline is the timeout, not an
           // invalid response — the budget already expired.

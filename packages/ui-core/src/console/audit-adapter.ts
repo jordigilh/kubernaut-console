@@ -337,7 +337,12 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
         let token = "";
         if (getToken) {
           try {
-            const acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+            // The losing promise gets a noop catch so a late rejection after
+            // the deadline wins can never surface as unhandled (#424 race
+            // hygiene; the same guard the read and body races carry).
+            const tokenPromise = Promise.resolve(getToken());
+            tokenPromise.catch(() => undefined);
+            const acquired = await Promise.race([tokenPromise, deadline]);
             if (acquired === TIMEBOX || timedOut) {
               return unavailable("The audit lifecycle read timed out.");
             }
@@ -348,15 +353,15 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
           }
         }
         if (token) headers.Authorization = `Bearer ${token}`;
-        const read = await Promise.race([
-          consoleApiGet(client, AUDIT_LIFECYCLE_PATH, {
-            params: { query },
-            headers,
-            credentials: "same-origin",
-            signal: controller.signal,
-          }),
-          deadline,
-        ]);
+        // The losing promise gets a noop catch (#424 race hygiene).
+        const readPromise = consoleApiGet(client, AUDIT_LIFECYCLE_PATH, {
+          params: { query },
+          headers,
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        readPromise.catch(() => undefined);
+        const read = await Promise.race([readPromise, deadline]);
         if (read === TIMEBOX || timedOut) {
           return unavailable("The audit lifecycle read timed out.");
         }
@@ -375,13 +380,24 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
           // The success-body read stays inside the deadline: a 200 whose
           // body stalls resolves as the honest timeout, never an open-ended
           // wait; a body that arrives but is not JSON keeps the honest
-          // non-JSON state.
-          body = await Promise.race([response.json(), deadline]);
+          // non-JSON state. The losing promise gets a noop catch (#424 race
+          // hygiene).
+          const jsonPromise = response.json();
+          jsonPromise.catch(() => undefined);
+          body = await Promise.race([jsonPromise, deadline]);
         } catch {
           if (timedOut) return unavailable("The audit lifecycle read timed out.");
           return unavailable("The audit lifecycle read returned a non-JSON response.");
         }
-        if (body === "timeout" || timedOut) {
+        // The deadline resolves the TIMEBOX symbol. The former
+        // `=== "timeout"` string check was DEAD as a deadline check
+        // (correctness rode on the timedOut flag) but LIVE as a body-value
+        // check: a 200 JSON body that IS the string "timeout" previously
+        // matched it and reported "timed out"; with the symbol comparison
+        // that body flows to mapPage and reports "unknown state" — same
+        // unavailable status, honest message (receipted in plan §5; pinned
+        // by the UT-CONSOLE-424-001 string-body cell).
+        if (body === TIMEBOX || timedOut) {
           return unavailable("The audit lifecycle read timed out.");
         }
         return mapPage(body as ApiAuditLifecyclePage);
