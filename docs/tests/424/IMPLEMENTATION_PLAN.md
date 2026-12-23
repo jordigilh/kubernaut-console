@@ -1,6 +1,6 @@
 # Implementation Plan: #424 — deadline-race losing-promise + dead timeout-string pattern across the five console read adapters
 
-Status: ephemeral plan, **revision 2 — pre-implementation** (round-1 adversarial findings 1–7 folded; round-1 verdict: substance sound, finding 1 was the only wrong-behavior risk).
+Status: ephemeral plan, **revision 3 — pre-implementation** (round-1 findings 1–7 folded in rev 2; round-2 findings 1–4 folded here: extraction rule, §2/§3 consistency, macrotask-flush pin. Round-2 verdict: no runtime-behavior findings; areas 2/3 held up).
 Session worktree: `429-family-debt`, branch `feat/424-deadline-race`, base `origin/main` @ `7125671`.
 Confidence score: **0.9**.
 
@@ -64,7 +64,7 @@ Confidence score: **0.9**.
 
 | # | Decision | Choice | Rationale |
 | --- | --- | --- | --- |
-| 1 | Losing-promise guard shape | **Race the ORIGINAL promise; the noop catch is a separate side-effect statement on that same promise** — `tokenPromise.catch(() => undefined);` then `await Promise.race([tokenPromise, deadline])` (the #428 shape, `session-transcript-read.ts:439/:456`). NEVER race the guarded branch (`issued.catch(...)` inside the race array) — that would resolve the race as `undefined` on rejection, silently disabling the rejection paths (clusters :175-178 would throw through a try with no catch; executions :785 and investigations :533 outer catches would misclassify transport failures) | Round-1 finding 1 (Major): the only finding that produces wrong behavior rather than wrong prose; pinned verbatim-rule to remove the ambiguity |
+| 1 | Losing-promise guard shape | **Race the ORIGINAL promise; the noop catch is a separate side-effect statement on that same promise** — `tokenPromise.catch(() => undefined);` then `await Promise.race([tokenPromise, deadline])` (the #428 shape, `session-transcript-read.ts:439/:456`). NEVER race the guarded branch (`issued.catch(...)` inside the race array) — that would resolve the race as `undefined` on rejection, silently disabling the rejection paths (clusters :175-178 would throw through a try with no catch; executions :785 and investigations :533 outer catches would misclassify transport failures). **Extraction rule (round-2 finding 1):** 11 of the 15 work-promise sites build the promise INLINE inside the race array (audit :340/:351-358/:379; clusters :158-172/:203/:308; executions :679-684/:773; history :859-864/:932; investigations :464-467/:524) — each is extracted to a named temp first, and the catch statement goes immediately after the promise's creation, before it enters any race; only executions :729, history :900 and investigations :494 already have a named promise (`issued`) and take the catch directly. Post-edit line numbers drift from §2's pinned positions (§2 records pre-edit lines) | Round-1 finding 1 (Major): the only finding that produces wrong behavior rather than wrong prose; pinned verbatim-rule to remove the ambiguity. Round-2 finding 1: the rule was placement-sound but mechanically incomplete |
 | 2 | audit-adapter dead string check (:384) | Replace `body === "timeout" \|\| timedOut` with `body === TIMEBOX \|\| timedOut` | Acceptance criterion; the string comparison can never fire (deadline resolves the symbol) — behavior identical, dead code removed |
 | 3 | investigations-read string sentinel | Convert to a module-scoped unique symbol `const TIMEOUT = Symbol("investigations-read-deadline")` (matching `executions-read.ts:120`); `send()` return union `\| "timeout"` → `\| typeof TIMEOUT`; ALL string-sentinel sites updated (round-1 finding 2, exhaustive): token-race return **:468**, deadline type/resolve **:482/:486**, checks **:519, :531**, catch-path return **:534**, and the three caller checks **:559, :617, :655** | Acceptance criterion (symbol comparison, not string). Also fixes the real misclassification: a 200 JSON body of the string `"timeout"` currently reads as a deadline win; post-fix it flows to envelope validation and fails closed as invalid-response. **Named message delta (round-1 finding 7, receipted):** that corner's message changes from "timed out" to "returned an invalid response" — same `unavailable` status; sanctioned by the acceptance criterion, not a non-goal violation. Outer state vocabulary otherwise unchanged |
 | 4 | clusters-read null-sentinel deadline | **Kept as-is** (named divergence from the symbol pattern) | `acquired === null` is LIVE and sound (tokens are strings; null is unambiguous). Issue's dead-string criterion doesn't apply; converting would be churn outside the race-hygiene non-goal. Flagged for the owner; symbol uniformity can ride #429's family fold if desired |
@@ -80,7 +80,7 @@ Confidence score: **0.9**.
 2. `packages/ui-core/src/console/clusters-read.ts` — noop catches :158, :203 (json), :308.
 3. `packages/ui-core/src/console/executions-read.ts` — noop catches :679, :729 (`issued`), :773.
 4. `packages/ui-core/src/console/execution-history-read.ts` — noop catches :859, :900 (`issued`), :932.
-5. `packages/ui-core/src/console/investigations-read.ts` — TIMEOUT symbol; noop catches :464, :494, :524; sentinel checks updated (:519, :531, :559, :617, :655).
+5. `packages/ui-core/src/console/investigations-read.ts` — TIMEOUT symbol; noop catches :464, :494, :524; ALL sentinel sites updated (round-2 finding 2, aligned with §1 row 3): :468, :482/:486, :519, :531, :534, :559, :617, :655; plus `tokenTimeoutId` tracking + clear (§1 row 8). (§2 line numbers are pre-edit positions.)
 6. The five sibling test files (`*.test.ts`) — one discriminating cell per adapter (§3).
 7. `docs/tests/424/IMPLEMENTATION_PLAN.md` — this plan (ratified on the issue).
 
@@ -112,22 +112,34 @@ Each cell installs `process.on("unhandledRejection", spy)` (the in-repo preceden
 honest unavailable/timeout state and (b) the spy was never called. Pre-fix, (b) fails —
 the late rejection is unhandled — giving the RED receipt.
 
+**Ordering + flush pins (round-2 finding 3):** determinism comes from ORDERING, not timer
+margin — the harness first `await`s the read's outcome (which settles only when the deadline
+timer actually fires, under any load), and only THEN rejects the loser, so machine load
+cannot reorder deadline-before-loser; the 5ms budget needs no enlargement. Before asserting
+on the spy, the harness flushes at the MACROTASK level —
+`await new Promise((r) => setImmediate(r));` (safe: real timers are mandated, so
+`setImmediate` is not faked) — because Node emits `unhandledRejection` on a real process
+turn after microtask drain; a single `await Promise.resolve()` would make the pre-fix RED
+cell flake green (not-yet-called ≠ never-called).
+
 | Cell (per adapter) | Line-level defect pinned | Losers probed in-cell |
 | --- | --- | --- |
-| `UT-CONSOLE-AUDIT-…` late-loser | unguarded losers :340/:351/:379 + dead check :384 | rejecting token provider; transport rejecting after deadline; stalling 200 body whose json rejects late; plus the dead-check hygiene assertion (`timedOut` masking) |
-| `UT-CONSOLE-CLUSTERS-…` late-loser | unguarded losers :158/:203/:308 | late-rejecting transport vs rejecting deadline; late-rejecting json under the `.catch(() => null)` race; late-rejecting token |
-| `UT-CONSOLE-EXECUTIONS-…` late-loser | unguarded losers :679/:729/:773 | same three-loser probe set against the symbol deadline |
-| `UT-CONSOLE-HISTORY-…` late-loser | unguarded losers :859/:900/:932 | same three-loser probe set |
-| `UT-CONSOLE-INVESTIGATIONS-…` late-loser + string-body | unguarded losers :464/:494/:524 AND the `"timeout"`-string-body misclassification | three-loser probe set, PLUS: a 200 response whose JSON body is the string `"timeout"` must read as invalid-response unavailable (RED pre-fix: it currently returns the timeout state) — the symbol-collision template is `executions-read.test.ts:640` / `execution-history-read.test.ts:620` |
+| audit adapter late-loser cell | unguarded losers :340/:351/:379 + dead check :384 | rejecting token provider; transport rejecting after deadline; stalling 200 body whose json rejects late; plus the dead-check hygiene assertion (`timedOut` masking) |
+| clusters read late-loser cell | unguarded losers :158/:203/:308 | late-rejecting transport vs rejecting deadline; late-rejecting json under the `.catch(() => null)` race; late-rejecting token |
+| executions read late-loser cell | unguarded losers :679/:729/:773 | same three-loser probe set against the symbol deadline |
+| execution-history read late-loser cell | unguarded losers :859/:900/:932 | same three-loser probe set |
+| investigations read late-loser + string-body cell | unguarded losers :464/:494/:524 AND the `"timeout"`-string-body misclassification | three-loser probe set, PLUS: a 200 response whose JSON body is the string `"timeout"` must read as invalid-response unavailable (RED pre-fix: it currently returns the timeout state) — the symbol-collision template is `executions-read.test.ts:640` / `execution-history-read.test.ts:620` |
 
 Round-1 verified: `send()`'s `"timeout"` union is module-internal (`src/index.ts:96-100`
 exports only factory and result types); no other module or test matches the string for
-investigations.
+investigations. Round-2 re-verified exhaustiveness: the only other `"timeout"` occurrence
+(`investigations-read.ts:320 case "timeout_phase":`) is an unrelated wire-phase constant the
+symbol change cannot touch; messages say "timed out", never bare `"timeout"`.
 
-Cell IDs follow each file's existing numbering; control objectives pinned in comments
-(FedRAMP AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late asynchronous work,
-ASVS V4/V5.1 fail-closed error handling). No synthetic coverage tests; the pyramid invariant
-holds (each cell verifies business-level honest-state behavior).
+Control objectives pinned in cell comments (FedRAMP AU-2/AU-3 honest-state surfacing, AC-12
+session hygiene on late asynchronous work, ASVS V4/V5.1 fail-closed error handling). No
+synthetic coverage tests; the pyramid invariant holds (each cell verifies business-level
+honest-state behavior). Cell naming per the Naming paragraph above.
 
 ## 4. Execution gates (all green before the pre-PR OCR pass)
 
