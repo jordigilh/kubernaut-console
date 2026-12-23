@@ -708,6 +708,11 @@ describe("UT-CONSOLE-319-106: deadline honesty (whole-call budget, Symbol sentin
 // deadline wins a race, the losing work promise keeps running; if it later
 // REJECTS, the rejection must be absorbed by a noop catch — never surface
 // as an unhandled promise rejection after the read settled (#424 defect 1).
+// HONEST CELL STATUS (#424 plan §3 probe receipt): Promise.race itself
+// attaches handlers to every participant, so these cells PIN the
+// no-unhandled-rejection invariant rather than discriminating the noop
+// catch — the catch is canonical-form belt-and-braces; they stay green
+// with the catch removed, the invariant they pin does not.
 describe("UT-CONSOLE-424-003: late-loser race hygiene (deadline wins, the loser rejects later)", () => {
   it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
     const unhandled = vi.fn();

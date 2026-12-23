@@ -795,6 +795,10 @@ describe("isTerminalRemediationPhase (#389 — server vocabulary, distinct from 
 // rejection after the read settled (#424 defect 1). The deadline sentinel
 // is a unique symbol, never a string — a 200 body that IS the string
 // "timeout" is an invalid response, not a deadline win (#424 defect 2).
+// HONEST CELL STATUS (#424 plan §3 probe receipt): Promise.race itself
+// attaches handlers to every participant, so the three late-loser cells
+// PIN the no-unhandled-rejection invariant rather than discriminating the
+// noop catch; the string-sentinel cell is the one genuinely RED pre-fix.
 describe("UT-CONSOLE-424-005: late-loser race hygiene and the symbol sentinel (deadline wins, the loser rejects later)", () => {
   it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
     const unhandled = vi.fn();

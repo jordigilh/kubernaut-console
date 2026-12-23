@@ -391,6 +391,11 @@ describe("UT-CONSOLE-337-004: adapter fails closed on a cluster id a route canno
 // deadline wins a race, the losing work promise keeps running; if it later
 // REJECTS, the rejection must be absorbed by a noop catch — never surface
 // as an unhandled promise rejection after the read settled (#424 defect 1).
+// HONEST CELL STATUS (#424 plan §3 probe receipt): Promise.race itself
+// attaches handlers to every participant, so these cells PIN the
+// no-unhandled-rejection invariant rather than discriminating the noop
+// catch — the catch is canonical-form belt-and-braces; they stay green
+// with the catch removed, the invariant they pin does not.
 describe("UT-CONSOLE-424-002: late-loser race hygiene (deadline wins, the loser rejects later)", () => {
   it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
     const unhandled = vi.fn();
@@ -417,7 +422,7 @@ describe("UT-CONSOLE-424-002: late-loser race hygiene (deadline wins, the loser 
     process.on("unhandledRejection", unhandled);
     try {
       let rejectTransport: (reason?: unknown) => void = () => {};
-      const fetchImpl = vi.fn(() => new Promise((_resolve, reject) => { rejectTransport = reject; }));
+      const fetchImpl = vi.fn(() => new Promise((_resolve, reject) => { rejectTransport = reject; })) as unknown as typeof fetch;
       const read = createClustersRead({ fetchImpl, timeoutMs: 5 });
       const result = await read({ kind: "list" });
       expect(result.status).toBe("unavailable");
