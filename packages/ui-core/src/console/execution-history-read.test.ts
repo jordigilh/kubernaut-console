@@ -1258,12 +1258,12 @@ describe("UT-CONSOLE-424-004: late-loser race hygiene (deadline wins, the loser 
   it("a late-rejecting success body after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
     // CodeRabbit timing correction (round 2): send()'s elapsed-time check
     // can preempt json() under a real 5ms budget when the process is
-    // descheduled mid-chain — fake timers (setTimeout ONLY, keeping
-    // setImmediate real for the unhandledRejection flush) make the
+    // descheduled mid-chain — fake timers (setTimeout/clearTimeout/Date,
+    // keeping setImmediate real for the unhandledRejection flush) make the
     // ordering deterministic under any load.
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
       let rejectBody: (reason?: unknown) => void = () => {};
       const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
