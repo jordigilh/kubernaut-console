@@ -27,6 +27,11 @@ export function isValidRFC3339Timestamp(value: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})/.exec(value);
   if (!match) return false;
   if (!RFC3339_SHAPE.test(value)) return false;
+  // The FINITE-PARSE half (fresh-eyes round: the calendar check alone let
+  // shape-valid but unparseable OFFSETS like +25:00 through — Date.parse
+  // rejects them, and the pre-fix callers' isFinite checks are all
+  // consolidated HERE).
+  if (!Number.isFinite(Date.parse(value))) return false;
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);

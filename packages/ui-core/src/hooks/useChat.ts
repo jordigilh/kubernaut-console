@@ -637,18 +637,25 @@ function compareTranscriptEvents(a: SessionTranscriptEvent, b: SessionTranscript
   return 0;
 }
 
-/** The sub-millisecond fraction of an RFC3339 time as a comparable number
- * (0 when absent). Only called for times equal at whole milliseconds, so
- * the integer parts match and the fraction alone decides. */
+/** The sub-millisecond fraction of an RFC3339 time, compared DIGIT-WISE
+ * (CodeRabbit + fresh-eyes): RFC3339 permits arbitrary fraction digits, so
+ * a fixed-width numeric conversion mis-compares beyond 9 digits
+ * (.0000000001 would equal .000000001). Padding both digit strings to the
+ * LONGER length and comparing lexically is exact for digit-only strings of
+ * equal length. Only called for times equal at whole milliseconds. */
 function compareTimeFractions(a: string, b: string): number {
-  const fractionOf = (time: string): number => {
+  const fractionDigits = (time: string): string => {
     const match = /\.(\d+)/.exec(time);
-    if (!match) return 0;
-    // Scale to a common denominator: pad to 9 digits (nanoseconds) so
-    // .1 and .10 compare equal and .0001 < .0009 numerically.
-    return Number(match[1]!.padEnd(9, "0"));
+    return match ? match[1]! : "0";
   };
-  return fractionOf(a) - fractionOf(b);
+  const fa = fractionDigits(a);
+  const fb = fractionDigits(b);
+  const width = Math.max(fa.length, fb.length);
+  const pa = fa.padEnd(width, "0");
+  const pb = fb.padEnd(width, "0");
+  if (pa < pb) return -1;
+  if (pa > pb) return 1;
+  return 0;
 }
 
 /** #402 (D4): project one validated transcript event onto a ChatMessage.
@@ -2267,7 +2274,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // rendering here. The bypass of truncatedOutcome is DELIBERATE:
           // an empty read is the zero-delta APPLIED outcome in BOTH modes
           // (truncatedOutcome would mislabel a pre-change zero-delta as
-          // "recorded").
+          // "recorded"). DISPOSITION (fresh-eyes): the send-epoch fence
+          // sits AFTER this branch, so a send that completed during an
+          // EMPTY read still reports "applied" — accepted and named:
+          // nothing merges (no duplicate hazard), and the next mount's
+          // read covers the send's recorded content; claiming "caught up"
+          // for the pre-send window is the honest zero-delta verdict for
+          // the snapshot as it stood at fire time.
           setResyncOutcome({ kind: "applied" });
           return;
         }

@@ -625,8 +625,8 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     expect(result.message).toContain("malformed event");
   });
 
-  it("RFC3339 near-misses a Date.parse ACCEPTS still fail the read (cross-seam: the adapter enforces the SAME shape as the store — gate round)", async () => {
-    // Date.parse accepts all three; the RFC3339_SHAPE rejects them. The
+  it("RFC3339 near-misses a Date.parse ACCEPTS still fail the read (cross-seam: the adapter enforces the SAME full predicate as the store — gate round)", async () => {
+    // Date.parse accepts all three; the FULL predicate rejects them. The
     // two layers can no longer disagree.
     for (const nearMiss of ["2026-12-21", "2026", "2026-12-21T10:00:00"]) {
       const fetchImpl = pageFetch(apiPage({
@@ -643,7 +643,7 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
     // which the native parse silently rolls to March 2: the calendar check
     // in isValidRFC3339Timestamp rejects it (leap-year aware), so the
     // adapter never reports a ready with a wrong timeMs.
-    for (const impossible of ["2026-13-45T99:99:99Z", "2026-02-30T10:00:00Z", "2023-02-29T10:00:00Z", "2026-12-21T10:60:00Z"]) {
+    for (const impossible of ["2026-13-45T99:99:99Z", "2026-02-30T10:00:00Z", "2023-02-29T10:00:00Z", "2026-12-21T10:60:00Z", "2026-12-21T10:00:00+25:00"]) {
       const impossibleFetch = pageFetch(apiPage({
         events: [{ ...apiEvent, time: impossible }],
       }));

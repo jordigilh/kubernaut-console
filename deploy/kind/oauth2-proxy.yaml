@@ -222,7 +222,7 @@ spec:
         # and rolls the deployment -- a re-apply alone never leaves a
         # running pod on stale config. scripts/check-console-api-locations.py
         # verifies the derivation; keep it in sync on every config edit.
-        kubernaut.ai/console-config-revision: "4bdd2c76f3221184"
+        kubernaut.ai/console-config-revision: "ed8d70cf4e1c9da4"
     spec:
       securityContext:
         runAsNonRoot: true

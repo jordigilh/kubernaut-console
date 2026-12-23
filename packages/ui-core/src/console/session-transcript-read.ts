@@ -192,10 +192,10 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
   // store validates with (CodeRabbit: shape alone let a NORMALIZABLE
   // impossibility — 2026-02-30, which the native parse rolls to March 2 —
   // through with a wrong timeMs; the calendar check rejects it here, not
-  // at persistence).
+  // at persistence). The predicate includes the FINITE-PARSE half — the
+  // parse below cannot yield NaN.
   if (!isValidRFC3339Timestamp(time)) throw new Error("malformed event");
   const timeMs = Date.parse(time);
-  if (!Number.isFinite(timeMs)) throw new Error("malformed event");
   if (seenMessageIds.has(messageId)) throw new Error("malformed event");
   seenMessageIds.add(messageId);
   return {

@@ -551,14 +551,16 @@ it("IT-CONSOLE-402-032: sub-millisecond timestamps order by FULL precision (Code
       { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
     ],
   });
-  // Two events in the SAME millisecond, fractions .0009 (later id) and
-  // .0001 (earlier id): the fraction-aware compare orders .0001 FIRST
-  // regardless of id; the id tie-break runs only for instants equal at
-  // full precision.
+  // Two events in the SAME millisecond. The ids are ordered OPPOSITE to
+  // the fractions (fresh-eyes round: with id-order matching fraction-order
+  // the pre-fix messageId tie-break produced the same result and the cell
+  // passed with the fraction compare REMOVED — tautological): the
+  // fraction-aware compare must put .0001 first even though its id sorts
+  // LAST.
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({
     events: [
-      apiEvent({ message_id: "mid-z", time: "2026-12-21T10:00:00.0009Z", text: "fraction later content" }),
-      apiEvent({ message_id: "mid-a", time: "2026-12-21T10:00:00.0001Z", text: "fraction earlier content" }),
+      apiEvent({ message_id: "mid-a", time: "2026-12-21T10:00:00.0009Z", text: "fraction later content" }),
+      apiEvent({ message_id: "mid-z", time: "2026-12-21T10:00:00.0001Z", text: "fraction earlier content" }),
     ],
   }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
