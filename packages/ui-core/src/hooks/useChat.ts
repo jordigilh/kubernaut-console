@@ -962,7 +962,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             let rematerializedFromPlaceholder: ChatMessage | undefined;
             if (placeholderIsSoleAgentCarrier) {
               rematerializedFromPlaceholder = { ...placeholder!, id: rematerializedId!, isStreaming: false };
-              delete (rematerializedFromPlaceholder as Record<symbol, unknown>)[ADOPTED_MARKER];
+              // Double-cast (build strict gate): ChatMessage does not overlap
+              // Record<symbol, unknown>; the unknown hop states the intent
+              // (a transient symbol-keyed property delete).
+              delete (rematerializedFromPlaceholder as unknown as Record<symbol, unknown>)[ADOPTED_MARKER];
             }
             const adopted: ChatMessage = {
               ...existing,
@@ -1053,7 +1056,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // re-materialized entry is not, and a later re-delivery of its
             // key re-adoption path stamps the marker on the NEW active.
             const rematerialized: ChatMessage = { ...activeEntry!, id: rematerializedId!, isStreaming: false };
-            delete (rematerialized as Record<symbol, unknown>)[ADOPTED_MARKER];
+            // Double-cast (build strict gate): the unknown hop states the
+            // transient symbol-delete intent.
+            delete (rematerialized as unknown as Record<symbol, unknown>)[ADOPTED_MARKER];
             // The restamp SHARES the plain path's floor-purity rule (gate
             // HIGH: a bare spread here bypassed it — a new key without its
             // own serverTime inherited the previous key's stamp).

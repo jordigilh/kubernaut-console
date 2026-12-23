@@ -130,10 +130,14 @@ export function installScrollStubs(): void {
 
 export function restoreScrollStubs(): void {
   if (scrollSaved) {
+    // Double-casts (build strict gate): Element's prototype type does not
+    // overlap Record<string, unknown>; the unknown hops state the
+    // own-property delete intent (an inherited non-own method must be
+    // DELETED, never re-assigned, to preserve the prototype chain).
     if (savedScrollTo !== undefined) Element.prototype.scrollTo = savedScrollTo;
-    else delete (Element.prototype as Record<string, unknown>).scrollTo;
+    else delete (Element.prototype as unknown as Record<string, unknown>).scrollTo;
     if (savedScrollIntoView !== undefined) Element.prototype.scrollIntoView = savedScrollIntoView;
-    else delete (Element.prototype as Record<string, unknown>).scrollIntoView;
+    else delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
     scrollSaved = false;
   }
 }

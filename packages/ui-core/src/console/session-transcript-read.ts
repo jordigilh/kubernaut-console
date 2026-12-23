@@ -490,7 +490,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           // logged (gate round: the sentinel erased the cause — the same
           // diagnostics discipline the mapping catch carries; the abort
           // class is expected noise and stays silent).
-          }).catch((error: unknown) => {
+          }).catch((error: unknown): typeof TRANSPORT_FAILURE => {
             if (!controller.signal.aborted) console.error("[session-transcript-read] transport failure:", error);
             return TRANSPORT_FAILURE;
           }),
