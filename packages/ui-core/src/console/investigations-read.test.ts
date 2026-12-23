@@ -785,3 +785,75 @@ describe("isTerminalRemediationPhase (#389 — server vocabulary, distinct from 
     expect(isTerminalRemediationPhase("completed")).toBe(false);
   });
 });
+
+// #424: deadline-race losing-promise hygiene + the string-sentinel
+// misclassification. Control objectives: FedRAMP AU-2/AU-3 honest-state
+// surfacing, AC-12 session hygiene on late asynchronous work, ASVS
+// V4/V5.1 fail-closed error handling. When the deadline wins a race, the
+// losing work promise keeps running; if it later REJECTS, the rejection
+// must be absorbed by a noop catch — never surface as an unhandled promise
+// rejection after the read settled (#424 defect 1). The deadline sentinel
+// is a unique symbol, never a string — a 200 body that IS the string
+// "timeout" is an invalid response, not a deadline win (#424 defect 2).
+describe("UT-CONSOLE-424-005: late-loser race hygiene and the symbol sentinel (deadline wins, the loser rejects later)", () => {
+  it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectToken: (reason?: unknown) => void = () => {};
+      const getToken = () => new Promise<string>((_, reject) => { rejectToken = reject; });
+      const fetchImpl = vi.fn();
+      const result = await createInvestigationsRead({ fetchImpl: fetchImpl as typeof fetch, getToken, timeoutMs: 5 }).readList();
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("The recorded-investigations read timed out.");
+      expect(fetchImpl).not.toHaveBeenCalled();
+      rejectToken(new Error("idp finally failed"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting transport after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectTransport: (reason?: unknown) => void = () => {};
+      const fetchImpl = vi.fn(() => new Promise((_resolve, reject) => { rejectTransport = reject; }));
+      const result = await createInvestigationsRead({ fetchImpl: fetchImpl as typeof fetch, timeoutMs: 5 }).readList();
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("The recorded-investigations read timed out.");
+      rejectTransport(new Error("network finally gone"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting success body after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectBody: (reason?: unknown) => void = () => {};
+      const response = { status: 200, ok: true, json: () => new Promise((_resolve, reject) => { rejectBody = reject; }) } as unknown as Response;
+      const fetchImpl = vi.fn(() => Promise.resolve(response));
+      const result = await createInvestigationsRead({ fetchImpl: fetchImpl as typeof fetch, timeoutMs: 5 }).readList();
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("The recorded-investigations read timed out.");
+      rejectBody(new Error("body stream finally errored"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a 200 body that IS the string \"timeout\" is an invalid response, never a deadline win (symbol sentinel, not string)", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, "timeout"));
+    const result = await makeRead(fetchImpl).readList();
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toBe("The recorded-investigations read returned an invalid response.");
+  });
+});

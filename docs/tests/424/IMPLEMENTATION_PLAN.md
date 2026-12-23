@@ -90,6 +90,23 @@ beyond the five (§1 row 6); no state-vocabulary, budget, or mapping changes any
 
 ## 3. Discriminating cells (RED → GREEN)
 
+**PROBE RECEIPT (implementation round, pre-fix run):** the late-loser hygiene cells are
+**NOT RED pre-fix — 15/16 pass.** Empirical probes (the five-file pre-fix run plus a
+minimal Node check: race a late-rejecting loser against a resolving deadline, flush two
+macrotasks → `unhandledRejection` NEVER fires) show why: `Promise.race` attaches then-handlers
+to every participant at construction, so a losing work promise that rejects after the race
+settled is already handled — the issue's defect-1 mechanism (unhandled rejection) is
+unreachable in the current code shapes, where every work promise is raced immediately and
+unconditionally. The #428 noop catches are belt-and-braces convergence to the canonical form
+(its own comment: "the class swept whole"), not a reachable-defect fix. Consequences, folded
+into this plan's execution: (a) the noop catches are still implemented per the issue's
+explicit acceptance criteria (harmless, canonical-form convergence, and they protect any
+future refactor that ever creates a promise outside a race); (b) the late-loser cells stay as
+REGRESSION PINS with an honest comment that they pin the honest state + handled-loser
+invariant, not a RED bug-fix receipt; (c) the one genuinely RED bug-fix cell is the
+investigations string-sentinel misclassification (`"timeout"` body → "timed out" pre-fix,
+quoted below). Surfaced to the owner with the probe receipts before the GREEN commit.
+
 **Naming (round-1 finding 6; round-2 finding 6 REFUTED by direct verification):** all five test
 files DO use `UT-CONSOLE-<issue>-<nnn>` describe prefixes (e.g. `UT-CONSOLE-171-101`,
 `UT-CONSOLE-319-106`, `UT-CONSOLE-381-105`, `UT-CONSOLE-112-070`, `UT-CONSOLE-114-LIVE1`) —

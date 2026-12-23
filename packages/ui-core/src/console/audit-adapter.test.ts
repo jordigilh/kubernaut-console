@@ -512,3 +512,71 @@ describe("IT-CONSOLE-313-BUDGET-3: the deadline sentinel cannot collide with a t
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer timeout");
   });
 });
+
+// #424: deadline-race losing-promise hygiene. Control objectives: FedRAMP
+// AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late
+// asynchronous work, ASVS V4/V5.1 fail-closed error handling. When the
+// deadline wins a race, the losing work promise keeps running; if it later
+// REJECTS, the rejection must be absorbed by a noop catch — never surface
+// as an unhandled promise rejection after the read settled (#424 defect 1).
+describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser rejects later)", () => {
+  it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectToken: (reason?: unknown) => void = () => {};
+      const getToken = () => new Promise<string>((_, reject) => { rejectToken = reject; });
+      const fetchImpl = vi.fn();
+      const adapter = createAuditLifecycleAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, getToken, timeoutMs: 5 });
+      const read = await adapter.read("corr-1");
+      expect(read.status).toBe("unavailable");
+      expect(read.message).toBe("The audit lifecycle read timed out.");
+      expect(fetchImpl).not.toHaveBeenCalled();
+      // The loser settles LATE (the read already returned): its rejection must be absorbed.
+      rejectToken(new Error("idp finally failed"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting transport after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectTransport: (reason?: unknown) => void = () => {};
+      const fetchImpl = vi.fn(() => new Promise((_resolve, reject) => { rejectTransport = reject; })) as unknown as typeof fetch;
+      const adapter = createAuditLifecycleAdapter({ fetchImpl, timeoutMs: 5 });
+      const read = await adapter.read("corr-1");
+      expect(read.status).toBe("unavailable");
+      expect(read.message).toBe("The audit lifecycle read timed out.");
+      rejectTransport(new Error("network finally gone"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting success body after a deadline win stays the honest timeout (the race resolves the deadline symbol), never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectBody: (reason?: unknown) => void = () => {};
+      const response = { status: 200, ok: true, json: () => new Promise((_resolve, reject) => { rejectBody = reject; }) } as unknown as Response;
+      const fetchImpl = vi.fn(() => Promise.resolve(response)) as unknown as typeof fetch;
+      const adapter = createAuditLifecycleAdapter({ fetchImpl, timeoutMs: 5 });
+      const read = await adapter.read("corr-1");
+      expect(read.status).toBe("unavailable");
+      // The deadline symbol won the body race; the honest timeout arm fires
+      // (the former dead `=== "timeout"` string check never could — #424 defect 2).
+      expect(read.message).toBe("The audit lifecycle read timed out.");
+      rejectBody(new Error("body stream finally errored"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+});

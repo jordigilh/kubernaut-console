@@ -1188,3 +1188,65 @@ describe("UT-CONSOLE-381-119: nanosecond equality across offsets", () => {
     expect(result.window?.until).toBe("2026-12-14T13:00:00.000000002+01:00");
   });
 });
+
+// #424: deadline-race losing-promise hygiene. Control objectives: FedRAMP
+// AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late
+// asynchronous work, ASVS V4/V5.1 fail-closed error handling. When the
+// deadline wins a race, the losing work promise keeps running; if it later
+// REJECTS, the rejection must be absorbed by a noop catch — never surface
+// as an unhandled promise rejection after the read settled (#424 defect 1).
+describe("UT-CONSOLE-424-004: late-loser race hygiene (deadline wins, the loser rejects later)", () => {
+  it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectToken: (reason?: unknown) => void = () => {};
+      const getToken = () => new Promise<string>((_, reject) => { rejectToken = reject; });
+      const fetchImpl = vi.fn();
+      const result = await makeRead(fetchImpl, { timeoutMs: 5, getToken }).readHistory();
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toContain("timed out");
+      expect(fetchImpl).not.toHaveBeenCalled();
+      rejectToken(new Error("idp finally failed"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting transport after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectTransport: (reason?: unknown) => void = () => {};
+      const fetchImpl = vi.fn(() => new Promise((_resolve, reject) => { rejectTransport = reject; }));
+      const result = await makeRead(fetchImpl, { timeoutMs: 5 }).readHistory();
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toContain("timed out");
+      rejectTransport(new Error("network finally gone"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting success body after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectBody: (reason?: unknown) => void = () => {};
+      const response = { status: 200, ok: true, json: () => new Promise((_resolve, reject) => { rejectBody = reject; }) } as unknown as Response;
+      const fetchImpl = vi.fn(() => Promise.resolve(response));
+      const result = await makeRead(fetchImpl, { timeoutMs: 5 }).readHistory();
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toContain("timed out");
+      rejectBody(new Error("body stream finally errored"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+});
