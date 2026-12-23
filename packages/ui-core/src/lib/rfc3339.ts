@@ -53,8 +53,12 @@ export function isValidRFC3339Timestamp(value: string): boolean {
   // The FINITE-PARSE half (fresh-eyes round: the calendar check alone let
   // shape-valid but unparseable OFFSETS like +25:00 through — Date.parse
   // rejects them, and the pre-fix callers' isFinite checks are all
-  // consolidated HERE).
-  if (!Number.isFinite(Date.parse(value))) return false;
+  // consolidated HERE). The permissive forms are NORMALIZED first (OCR
+  // round: the shape deliberately admits the space separator and lowercase
+  // t/z — relying on V8's lenient Date.parse for those makes the predicate
+  // engine-dependent; normalization makes the parse deterministic).
+  const normalized = value.replace(" ", "T").replace(/z$/, "Z").replace(/^(\d{4}-\d{2}-\d{2})t/, "$1T");
+  if (!Number.isFinite(Date.parse(normalized))) return false;
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);

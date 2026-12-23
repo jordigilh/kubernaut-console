@@ -91,7 +91,10 @@ export interface SessionTranscriptAdapter {
 }
 
 export interface SessionTranscriptAdapterOptions {
-  /** Host auth boundary; an empty token omits the Authorization header. */
+  /** Host auth boundary. The Authorization header is OMITTED when the
+   * token is empty, non-string, or carries characters outside printable
+   * non-space ASCII (the sanitizer's rejected shapes — see the
+   * acquisition site). */
   getToken?: () => Promise<string> | string;
   fetchImpl?: typeof fetch;
   /** Default "" — same-origin reverse proxy path. */
@@ -156,7 +159,7 @@ function transportStateMessage(outerAborted: boolean): string {
   // (see the TRANSPORT_FAILURE branch — a redundant guard there is
   // cheaper than a misclassified timeout); reaching this return means the
   // failure is genuinely a transport failure.
-  return "The session transcript read could not be reached.";
+  return TRANSPORT_UNREACHABLE_MESSAGE;
 }
 
 /**
@@ -304,7 +307,7 @@ function mapNotFound(body: unknown): SessionTranscriptRead {
   // NOTE: the ConsoleStateEnvelope carries only state/message/request_id —
   // the problemDetailMessage precedence does not apply here (404s are
   // envelope-shaped, not problem+json; gate round, dispositioned).
-  return unavailable("The session transcript read is not available in this deployment.");
+  return unavailable(UNDEPLOYED_ENDPOINT_MESSAGE);
 }
 
 /** #402: the spec-required envelope consts, hoisted for mapPage (mapNotFound
@@ -340,6 +343,16 @@ export const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session
  * — this one never crosses the seam; gate round: the prose misattributed
  * it). Exported so no test hand-builds the user-facing string (OCR round). */
 export const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
+/** #402: the generic non-ok fallback — the HTTP status interpolates (OCR round: the file's own constant-hoisting convention applied). */
+export const genericUnavailableMessage = (status: number): string => `The session transcript read is unavailable (HTTP ${status}).`;
+/** #402: the transport-failure message (OCR round: hoisted per the file's convention). */
+export const TRANSPORT_UNREACHABLE_MESSAGE = "The session transcript read could not be reached.";
+/** #402: the undeployed-endpoint message (OCR round: hoisted per the file's convention). */
+export const UNDEPLOYED_ENDPOINT_MESSAGE = "The session transcript read is not available in this deployment.";
+/** #402: the non-JSON response message (OCR round: hoisted per the file's convention). */
+export const NON_JSON_MESSAGE = "The session transcript read returned a non-JSON response.";
+/** #402: the mapping-failure message (OCR round: hoisted per the file's convention). */
+export const MAPPING_FAILURE_MESSAGE = "The session transcript read failed while mapping the response.";
 /** #402: the malformed-page message shared by mapPage's rejection paths (gate finding: four verbatim copies). Exported so no test hand-builds the user-facing string (OCR round: the suite's own constant-pinning rationale applied to the last holdout). */
 export const MALFORMED_PAGE_MESSAGE = "The session transcript read returned a malformed page.";
 /** #402: the contract's tail window and default, named (gate finding: bare magic numbers). */
@@ -550,7 +563,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         // is the honest maximum (plan D1). The envelope's message wins via
         // the shared precedence (parity with 401/403).
         if (response.status === 503) return unavailable(problemDetailMessage(errorBody, UNAVAILABLE_MESSAGE), true);
-        if (!response.ok) return unavailable(`The session transcript read is unavailable (HTTP ${response.status}).`);
+        if (!response.ok) return unavailable(genericUnavailableMessage(response.status));
         // The success-body read stays inside the deadline: a 200 whose
         // body stalls resolves as the honest timeout, never an open-ended
         // wait. The GUARD WRAPS THE PROMISE THE RACE HOLDS (gate HIGH: a
@@ -589,7 +602,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           // reports non-JSON.
           if (outerAborted) return unavailable(ABORTED_MESSAGE);
           if (timedOut) return unavailable(TIMED_OUT_MESSAGE);
-          return unavailable("The session transcript read returned a non-JSON response.");
+          return unavailable(NON_JSON_MESSAGE);
         }
         if (outerAborted) {
           // An outer abort landed while the body was resolving (gate
@@ -618,7 +631,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         console.error("[session-transcript-read] page mapping failed:", error);
         if (outerAborted) return unavailable(ABORTED_MESSAGE);
         if (timedOut) return unavailable(TIMED_OUT_MESSAGE);
-        return unavailable("The session transcript read failed while mapping the response.");
+        return unavailable(MAPPING_FAILURE_MESSAGE);
       } finally {
         if (timeoutId !== undefined) clearTimeout(timeoutId);
         if (signal) {
