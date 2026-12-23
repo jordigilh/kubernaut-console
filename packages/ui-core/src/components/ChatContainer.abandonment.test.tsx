@@ -498,8 +498,9 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
       return u === cancelPath || u.startsWith(cancelPath + "?");
     });
     expect(cancelCalls).toHaveLength(1);
-    const sessionReads = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
-    expect(sessionReads).toHaveLength(1);
+    // The shared helper (OCR round: the hand-rolled prefix filter bypassed
+    // the per-URL expectedReadUrl pin the other cells carry).
+    expectExactlyOneSessionRead(fetchMock);
     // ABSOLUTE bound (CodeRabbit): TWO calls in this cell's whole history —
     // the resync read and the dispatched cancellation, nothing else.
     expect(fetchMock.mock.calls.length).toBe(2);

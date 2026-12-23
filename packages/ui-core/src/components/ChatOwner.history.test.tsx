@@ -134,7 +134,10 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   // but the investigation/verification-step indicators are stream-only.
   // Pinned here (a zero-delta restored read cell) because a zero-delta
   // read renders NO outcome note: this notice is the only surface that
-  // states the gap.
+  // states the gap. The SETTLE comes first (OCR round: the sentence is
+  // conditional on the read SETTLING into the applied outcome — asserting
+  // before the flush races it).
+  await settleResync();
   expect(screen.getByText(/investigation and verification-step indicators are only available on the live stream/i)).toBeInTheDocument();
   expect(screen.getByText(/live connection was interrupted/i)).toBeInTheDocument();
   expect(streamA2A).not.toHaveBeenCalled();

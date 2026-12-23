@@ -44,7 +44,10 @@ export interface SessionTranscriptEvent {
   /** The invocation (turn) this event belongs to. */
   invocationId: string;
   author: string;
-  /** RFC3339 UTC exactly as received (the dedupe/stitch identity is never rebuilt client-side). */
+   /** The event's time EXACTLY as received — validated by the FULL
+    * predicate (shape + finite parse + calendar; the family's permissive
+    * forms — space separator, lowercase z — accepted). The dedupe/stitch
+    * identity is never rebuilt client-side. */
   time: string;
   /** Parsed epoch ms — orderability validation plus the stitch ordering input (time ascending, messageId tie-break). */
   timeMs: number;

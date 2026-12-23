@@ -200,6 +200,10 @@ it("IT-CONSOLE-402-014: a 503-degraded read leaves the transcript byte-identical
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse({ state: "unavailable", message: "budget exceeded upstream" }, 503)));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  // The pending mock consumed the TRANSCRIPT READ (OCR round: the
+  // utils' read-URL contract — a stray request stealing it would leave the
+  // actual read un-mocked and fail this pin).
+  expect((fetchMock.mock.calls[0]![0] as string).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   await settleResync();
   // The ambiguous 503 degraded to exactly ONE bounded smaller-tail retry —
   // no third read after the settle flush.
@@ -251,6 +255,10 @@ it("IT-CONSOLE-402-026: a read resolving while a stream is ACTIVE renders the se
   fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  // The pending mock consumed the TRANSCRIPT READ (OCR round: the
+  // utils' read-URL contract — a stray request stealing it would leave the
+  // actual read un-mocked and fail this pin).
+  expect((fetchMock.mock.calls[0]![0] as string).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
   // Start a send: the never-resolving default stream mock keeps the
   // stream ACTIVE, so isStreaming is true when the read resolves — the
@@ -278,6 +286,10 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  // The pending mock consumed the TRANSCRIPT READ (OCR round: the
+  // utils' read-URL contract — a stray request stealing it would leave the
+  // actual read un-mocked and fail this pin).
+  expect((fetchMock.mock.calls[0]![0] as string).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
   // Sign out while the read is in flight (the identity-loss fence — D8/D9
   // discipline: the tombstone sweep invalidates the lifecycle), wait for the
@@ -480,6 +492,10 @@ it("IT-CONSOLE-402-021: a mid-read New-conversation rotation fences the delayed 
   // fence cells, this cell never waited for fetchMock — the rotation could
   // complete before the read started, testing nothing).
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  // The pending mock consumed the TRANSCRIPT READ (OCR round: the
+  // utils' read-URL contract — a stray request stealing it would leave the
+  // actual read un-mocked and fail this pin).
+  expect((fetchMock.mock.calls[0]![0] as string).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
   // Rotate while the read is in flight. The New-conversation button opens
   // the confirm modal first; confirm to complete the rotation, then wait
@@ -526,9 +542,9 @@ it("IT-CONSOLE-402-031: a send that COMPLETED during the pending read fences the
   fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  // The pending mock consumed the TRANSCRIPT READ (test hygiene, the
-  // utils' read-URL contract): a stray request stealing it would leave the
-  // actual read un-mocked and fail this pin.
+  // The pending mock consumed the TRANSCRIPT READ (OCR round: the
+  // utils' read-URL contract — a stray request stealing it would leave the
+  // actual read un-mocked and fail this pin).
   expect((fetchMock.mock.calls[0]![0] as string).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
   vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
     options.onComplete();
