@@ -187,6 +187,10 @@ plan §3 real-timer mandate for the unhandledRejection delivery stands).
 - **Named residual (owner decision §1 row 9, default):** `clusters-read.ts:203-206` maps a
   body-read deadline win to "invalid response" rather than "timed out" — pre-existing,
   outside the issue's sanctioned criteria; fix only on explicit owner authorization.
+- **Waiver ratification (follow-up #431):** the signature-level waiver for the
+  non-discriminating late-loser pin cells is receipted in kubernaut-console#431 — the
+  durable record of the probe-justified test-epistemics decision, pending owner
+  ratification.
 - **Receipted message delta (§1 row 3):** the investigations `"timeout"`-string-body corner
   changes message from "timed out" to "returned an invalid response" (status unchanged) —
   acceptance-criterion-sanctioned, recorded here so it is not later flagged as a non-goal
