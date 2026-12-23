@@ -12,7 +12,7 @@
  * transcript presents the cancellation-request record and never attempts
  * the session_replay handback for it.
  */
-import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import * as Chat from "./ChatContainer";
 import { streamA2A } from "../lib/a2a-client";
@@ -21,6 +21,29 @@ import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
 import { abandonmentCancelPath, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS } from "../lib/abandonment-cancel";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
+import { expectedReadUrl, settleResync, installScrollStubs, restoreScrollStubs, seedRawSnapshot } from "../lib/resync-test-utils";
+import { SESSION_EVENTS_PATH } from "../console/session-transcript-read";
+/** The session-route prefix, composed ONCE from the pinned path constant
+ * (gate round: two cells each derived it inline — one definition now). The
+ * template segment is GUARDED (gate round: an unguarded indexOf(-1) would
+ * silently slice the WHOLE path as the prefix). */
+const SESSION_ID_SEGMENT = SESSION_EVENTS_PATH.indexOf("{sessionID}");
+if (SESSION_ID_SEGMENT < 0) throw new Error("pinned route lost its {sessionID} template");
+const SESSION_ROUTE_PREFIX = SESSION_EVENTS_PATH.slice(0, SESSION_ID_SEGMENT);
+
+/** The one-read assertion block shared by the three restored-cell bounds
+ * IT-340-018/019/021 (gate round: ten-line copies invited drift): every
+ * session-scoped call must address THIS conversation's exact read URL, and
+ * the EXACT bound is 1 (the restore deterministically fires one read —
+ * the mock serves a malformed 200, no 503 retry; <=2 would accept zero
+ * reads, which no title claims). */
+function expectExactlyOneSessionRead(fetchSpy: ReturnType<typeof vi.fn>): void {
+  const sessionCalls = fetchSpy.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
+  expect(sessionCalls.length).toBe(1);
+  for (const [url] of sessionCalls as [string, RequestInit][]) {
+    expect(String(url).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
+  }
+}
 
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),
@@ -94,19 +117,18 @@ function pagehide() {
   act(() => { window.dispatchEvent(new Event("pagehide")); });
 }
 
+// Delegates to the shared seeder core (gate round: this suite hand-rolled
+// the raw write while every sibling delegates — one write path, the
+// abandonment-specific field rides the overrides spread). Returns the
+// DERIVED KEYS like the previous local seeder (callers use
+// keys.snapshot for raw assertions).
 async function seedSnapshot(scope: ChatHistoryScope, messages: unknown[], abandonmentCancelledRrIds?: string[]) {
   const derived = await deriveChatHistoryKeys(scope, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable in test environment");
-  localStorage.setItem(derived.snapshot, JSON.stringify({
-    version: 1,
-    conversationId: CONVERSATION,
-    savedAt: Date.now(),
+  await seedRawSnapshot(scope, CONVERSATION, {
     messages,
-    draft: "",
-    phase: null,
-    interruptedAtSave: false,
     ...(abandonmentCancelledRrIds ? { abandonmentCancelledRrIds } : {}),
-  }));
+  });
   return derived;
 }
 
@@ -116,12 +138,19 @@ beforeEach(() => {
   mockStreamA2A.mockReset();
   mockSubscribeStatus.mockReset().mockImplementation(() => new Promise(() => {}));
   mockCallMcpTool.mockReset();
-  Element.prototype.scrollTo = vi.fn();
-  Element.prototype.scrollIntoView = vi.fn();
+  installScrollStubs();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // cleanup() FIRST (CI round: unmounting while the scroll stubs are still
+  // in place — restoring before cleanup left a window where a late passive
+  // effect called the now-deleted scrollTo on jsdom's stubless prototype
+  // on the slower runner). The abandonment suite relies on testing-library
+  // auto-cleanup for its renders; the explicit call makes the ordering
+  // guarantee independent of the auto-cleanup timing.
+  cleanup();
+  restoreScrollStubs();
 });
 
 describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () => {
@@ -295,7 +324,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("IT-CONSOLE-340-018 [M-6, ASVS V3.2.2]: after abandonment fires the cancellation-request record restores honestly with zero network activity — no handback attempted", async () => {
+  it("IT-CONSOLE-340-018 [M-6, ASVS V3.2.2]: after abandonment fires the cancellation-request record restores honestly — no replay activity, only the ONE bounded resync read the #402 amendment permits", async () => {
     // The snapshot records that this scope's rr_id was cancellation-
     // terminated when the previous page closed (kubernaut#2370 route).
     await seedSnapshot(SCOPE_A, [
@@ -321,8 +350,30 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     expect(screen.queryByRole("button", { name: /cancel investigation/i })).not.toBeInTheDocument();
 
     // An unload of the restored read-only page must not re-send either.
+    // #402 amendment: the bounded resync read (GET .../sessions/.../events —
+    // up to TWO calls under the AC-7 smaller-tail retry) is the catch-up
+    // read the owner-ratified plan permits on restore — it is not a
+    // handback, resend or status subscription; the unload itself must still
+    // add nothing. The SETTLE comes first (gate finding: filtering a
+    // snapshot of mock.calls before the async read settles made late calls
+    // invisible to the bound). Every session call must address THIS session
+    // (startsWith, never a substring near-miss).
+    await settleResync();
+    expectExactlyOneSessionRead(fetchMock);
+    const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
-    expect(fetchMock).not.toHaveBeenCalled();
+    await settleResync();
+    // The TOTAL count unchanged across the unload already proves the bound:
+    // this cell's seeded snapshot ALREADY carries the cancellation marker,
+    // so the unload's cancel is a recorded no-op — NOTHING fires on unload,
+    // read or otherwise (gate round: the previous comment invented a
+    // separate mock and a contributed call that do not exist here).
+    // ABSOLUTE bound (CodeRabbit): the total is pinned, not just the
+    // session-read class — one call in this cell's whole history (the
+    // resync read), so an erroneous cancellation POST or any other
+    // unexpected request fails the cell.
+    expect(fetchMock.mock.calls.length).toBe(beforeUnload);
+    expect(fetchMock.mock.calls.length).toBe(1);
   });
 
   it("IT-CONSOLE-340-019 [M-6, AC-12]: a scoped owner records the cancellation request inside the snapshot when the abandonment cancellation fires on unload", async () => {
@@ -337,8 +388,31 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     submit("investigate redis");
     await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
 
+    // Capture the pre-unload call set AFTER the async resync read settles.
+    await settleResync();
+    const beforeUnload = fetchMock.mock.calls.length;
     pagehide();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await settleResync();
+    // #402 amendment: the resync read (GET .../sessions/.../events) may have
+    // fired on restore; the unload must contribute exactly ONE call — the
+    // cancellation request — and nothing else. The cancellation call is
+    // IDENTIFIED by its exact endpoint (gate finding: a counted-but-
+    // unidentified call could be anything). All snapshots are taken AFTER
+    // the settle (a pre-settle filter misses late calls). The prefix is
+    // the shared module-level helper (gate round: one derivation).
+    expectExactlyOneSessionRead(fetchMock);
+    const cancelPath = abandonmentCancelPath(RR_ID);
+    const cancellationCalls = fetchMock.mock.calls.filter(([url]) => {
+      const u = String(url);
+      return u === cancelPath || u.startsWith(cancelPath + "?");
+    });
+    expect(cancellationCalls).toHaveLength(1);
+    // The unload itself adds exactly the cancellation request — AND the
+    // ABSOLUTE total is pinned (CodeRabbit): TWO calls in this cell's whole
+    // history (the resync read + the cancellation), so any other request —
+    // before or after the baseline — fails the cell.
+    expect(fetchMock.mock.calls.length).toBe(beforeUnload + 1);
+    expect(fetchMock.mock.calls.length).toBe(2);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; messages?: unknown[] };
     expect(stored.abandonmentCancelledRrIds).toContain(RR_ID);
     // The rest of the flushed snapshot is intact — the record appends to the
@@ -418,8 +492,26 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // the stored record.
     submit("investigate redis");
     await waitFor(() => expect(mockSubscribeStatus).toHaveBeenCalledWith(RR_ID, expect.anything()));
+    // #402 amendment (the merge brought the resync read into this cell's
+    // world): the restored snapshot fires ONE bounded catch-up read. The
+    // count is PER-CLASS now, never a total — the read and the dispatched
+    // cancellation each contribute exactly one, identified by their exact
+    // endpoints.
+    await settleResync();
     pagehide();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await settleResync();
+    const cancelPath = abandonmentCancelPath(RR_ID);
+    const cancelCalls = fetchMock.mock.calls.filter(([url]) => {
+      const u = String(url);
+      return u === cancelPath || u.startsWith(cancelPath + "?");
+    });
+    expect(cancelCalls).toHaveLength(1);
+    // The shared helper (OCR round: the hand-rolled prefix filter bypassed
+    // the per-URL expectedReadUrl pin the other cells carry).
+    expectExactlyOneSessionRead(fetchMock);
+    // ABSOLUTE bound (CodeRabbit): TWO calls in this cell's whole history —
+    // the resync read and the dispatched cancellation, nothing else.
+    expect(fetchMock.mock.calls.length).toBe(2);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
     expect(stored.abandonmentCancelledRrIds).toEqual(expect.arrayContaining(["rr-restored-1", RR_ID]));
   });
