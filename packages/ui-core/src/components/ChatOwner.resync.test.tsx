@@ -510,3 +510,63 @@ it("IT-CONSOLE-402-020: pre-change + truncated renders the INCOMPLETE-HISTORY no
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
   expect(screen.getByText(/Content may repeat what is already shown/i)).toBeInTheDocument();
 });
+
+it("IT-CONSOLE-402-031: a send that COMPLETED during the pending read fences the merge (CodeRabbit Major: the streaming fence cannot see a finished send)", async () => {
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
+    ],
+  });
+  // The read stays pending while a send starts AND completes (the mock
+  // stream finishes synchronously — isStreaming is false again by commit
+  // time, and a same-conversation send bumps neither generation nor id:
+  // only the send-EPOCH fence can see it).
+  let resolveRead: ((r: Response) => void) | undefined;
+  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  // The pending mock consumed the TRANSCRIPT READ (test hygiene, the
+  // utils' read-URL contract): a stray request stealing it would leave the
+  // actual read un-mocked and fail this pin.
+  expect((fetchMock.mock.calls[0]![0] as string).startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
+  vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+    options.onComplete();
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "hello" } });
+  fireEvent.click(screen.getByRole("button", { name: /send message/i }));
+  await waitFor(() => expect(screen.getByText("hello")).toBeInTheDocument());
+  await act(async () => { resolveRead!(jsonResponse(apiPage({ events: [apiEvent({ message_id: "mid-dup", text: "recorded user turn duplicate" })] }))); });
+  await settleResync();
+  // The merge is FENCED: the overlap note renders, the recorded duplicate
+  // of the send's user turn never lands.
+  expect(screen.getByText(/could not be merged while a message was being sent/i)).toBeInTheDocument();
+  expect(screen.queryByText("recorded user turn duplicate")).not.toBeInTheDocument();
+});
+
+it("IT-CONSOLE-402-032: sub-millisecond timestamps order by FULL precision (CodeRabbit: Date.parse collapses fractions to whole ms)", async () => {
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
+    ],
+  });
+  // Two events in the SAME millisecond, fractions .0009 (later id) and
+  // .0001 (earlier id): the fraction-aware compare orders .0001 FIRST
+  // regardless of id; the id tie-break runs only for instants equal at
+  // full precision.
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({
+    events: [
+      apiEvent({ message_id: "mid-z", time: "2026-12-21T10:00:00.0009Z", text: "fraction later content" }),
+      apiEvent({ message_id: "mid-a", time: "2026-12-21T10:00:00.0001Z", text: "fraction earlier content" }),
+    ],
+  }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("fraction earlier content")).toBeInTheDocument());
+  await settleResync();
+  // DOM order: the .0001 event precedes the .0009 event (fraction decides,
+  // not the id).
+  const earlier = screen.getByText("fraction earlier content");
+  const later = screen.getByText("fraction later content");
+  expect(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});

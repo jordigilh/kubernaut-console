@@ -31,7 +31,7 @@
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { problemDetailMessage } from "../lib/problem-detail";
-import { RFC3339_SHAPE } from "../lib/rfc3339";
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
 // contract (oas/apifrontend-v1.yaml).
@@ -188,10 +188,12 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
   const kind = typeof api.kind === "string" ? api.kind : undefined;
   if (!messageId || !invocationId || !time || author === undefined || kind === undefined) throw new Error("malformed event");
   if (typeof api.text !== "string") throw new Error("malformed event");
-  // Cross-seam consistency (gate HIGH): the SAME RFC3339 shape the store
-  // validates with — a date-only near-miss must fail HERE, not survive the
-  // adapter only to be rejected at persistence.
-  if (!RFC3339_SHAPE.test(time)) throw new Error("malformed event");
+  // Cross-seam consistency (gate HIGH): the FULL RFC3339 predicate the
+  // store validates with (CodeRabbit: shape alone let a NORMALIZABLE
+  // impossibility — 2026-02-30, which the native parse rolls to March 2 —
+  // through with a wrong timeMs; the calendar check rejects it here, not
+  // at persistence).
+  if (!isValidRFC3339Timestamp(time)) throw new Error("malformed event");
   const timeMs = Date.parse(time);
   if (!Number.isFinite(timeMs)) throw new Error("malformed event");
   if (seenMessageIds.has(messageId)) throw new Error("malformed event");

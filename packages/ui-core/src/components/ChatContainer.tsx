@@ -2470,13 +2470,21 @@ export function ChatPresenter() {
         </div>
       )}
 
-      {/* #167 (D7): restored conversations render disconnected and read-only. */}
+      {/* #167 (D7): restored conversations render disconnected and read-only.
+       * #402 (CodeRabbit): the catch-up read's known gap is stated on the
+       * COMMON restored notice — a transcript read reconstructs only the
+       * text timeline; the investigation and verification-step INDICATORS
+       * are stream-only and unreconstructable, so they stay absent even
+       * after a successful (zero-delta) read. Stated here rather than only
+       * on the outcome notes because a zero-delta read renders NO outcome
+       * note at all — this notice is the one surface every restored
+       * conversation shows. */}
       {restoredReadOnly && messages.length > 0 && (
         <ResyncNote title="Restored from this browser" text={`${restoredInterrupted
           ? "The live connection was interrupted before this conversation was saved. "
           : "This conversation was restored from this browser. "}${restoredAbandonmentCancelled
           ? "A cancellation request was sent for this investigation when the console page closed; the request's outcome is not confirmed in the browser. "
-          : ""}Cached content does not prove the investigation is still running. Send a message to reconnect — nothing is resent automatically.`} />
+          : ""}A transcript catch-up read restores the message timeline, but investigation and verification-step indicators are only available on the live stream and stay absent here. Cached content does not prove the investigation is still running. Send a message to reconnect — nothing is resent automatically.`} />
       )}
       {restoredReadOnly && messages.length === 0 && input.trim() !== "" && (
         <ResyncNote title="Draft restored from this browser" text="An unsent draft was restored. It is not sent automatically." />

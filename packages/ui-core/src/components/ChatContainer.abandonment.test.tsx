@@ -360,7 +360,12 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // so the unload's cancel is a recorded no-op — NOTHING fires on unload,
     // read or otherwise (gate round: the previous comment invented a
     // separate mock and a contributed call that do not exist here).
+    // ABSOLUTE bound (CodeRabbit): the total is pinned, not just the
+    // session-read class — one call in this cell's whole history (the
+    // resync read), so an erroneous cancellation POST or any other
+    // unexpected request fails the cell.
     expect(fetchMock.mock.calls.length).toBe(beforeUnload);
+    expect(fetchMock.mock.calls.length).toBe(1);
   });
 
   it("IT-CONSOLE-340-019 [M-6, AC-12]: a scoped owner records the cancellation request inside the snapshot when the abandonment cancellation fires on unload", async () => {
@@ -394,8 +399,12 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
       return u === cancelPath || u.startsWith(cancelPath + "?");
     });
     expect(cancellationCalls).toHaveLength(1);
-    // The unload itself adds exactly the cancellation request.
+    // The unload itself adds exactly the cancellation request — AND the
+    // ABSOLUTE total is pinned (CodeRabbit): TWO calls in this cell's whole
+    // history (the resync read + the cancellation), so any other request —
+    // before or after the baseline — fails the cell.
     expect(fetchMock.mock.calls.length).toBe(beforeUnload + 1);
+    expect(fetchMock.mock.calls.length).toBe(2);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[]; messages?: unknown[] };
     expect(stored.abandonmentCancelledRrIds).toContain(RR_ID);
     // The rest of the flushed snapshot is intact — the record appends to the
@@ -491,6 +500,9 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     expect(cancelCalls).toHaveLength(1);
     const sessionReads = fetchMock.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
     expect(sessionReads).toHaveLength(1);
+    // ABSOLUTE bound (CodeRabbit): TWO calls in this cell's whole history —
+    // the resync read and the dispatched cancellation, nothing else.
+    expect(fetchMock.mock.calls.length).toBe(2);
     const stored = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { abandonmentCancelledRrIds?: string[] };
     expect(stored.abandonmentCancelledRrIds).toEqual(expect.arrayContaining(["rr-restored-1", RR_ID]));
   });

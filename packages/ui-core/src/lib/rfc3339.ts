@@ -5,12 +5,39 @@
  * like the family pattern, this accepts the space-separator and lowercase-z
  * permissive forms; stricter RFC3339-only enforcement would diverge from
  * the family and is a family-wide decision, not a per-module one.
- * OUT-OF-RANGE values with OVERFLOWING fields (2026-13-45T99:99:99Z):
- * rejected by the FINITE-PARSE half of the pair predicate every consumer
- * applies (Number.isFinite(Date.parse(...))). NORMALIZABLE
- * impossibilities (Feb 30) pass BOTH gates — the pair catches structural
- * garbage, not calendar lies; the server's timestamps are trusted within
- * the shape (the family pattern's known permissiveness). Probed at the
- * adapter seam.
+ * OUT-OF-RANGE and IMPOSSIBLE-CALENDAR values (2026-13-45T99:99:99Z;
+ * 2026-02-30 — which the native parse silently normalizes to March 2):
+ * rejected by isValidRFC3339Timestamp, the FULL predicate every bridge-time
+ * consumer applies (CodeRabbit). Probed at both seams.
  */
 export const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
+/**
+ * #402 (CodeRabbit): the FULL timestamp predicate — shape AND finite parse
+ * AND calendar validity. A NORMALIZABLE impossibility (2026-02-30) passes
+ * the shape and the native parse (which silently rolls it to March 2) —
+ * the structural check below rejects it: the named fields must be valid
+ * calendar values (month 1-12, day within the month — leap-year aware,
+ * clock fields in range). Offset-independent by construction (the check
+ * reads the STRING's fields, not the parsed instant's). Every bridge-time
+ * consumer (the adapter's mapEvent, the stream stamp gate, the store's
+ * message validator and pair predicate) uses THIS one definition.
+ */
+export function isValidRFC3339Timestamp(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})/.exec(value);
+  if (!match) return false;
+  if (!RFC3339_SHAPE.test(value)) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12) return false;
+  if (day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
+  if (day > daysInMonth) return false;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  return true;
+}

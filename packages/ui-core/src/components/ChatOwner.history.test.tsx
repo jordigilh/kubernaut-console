@@ -129,6 +129,13 @@ it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only netw
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("unsent draft text");
   expect(screen.getByText(/Restored from this browser/i)).toBeInTheDocument();
+  // #402 (CodeRabbit): the stream-only-gaps sentence rides the COMMON
+  // restored notice — the catch-up read reconstructs the text timeline,
+  // but the investigation/verification-step indicators are stream-only.
+  // Pinned here (a zero-delta restored read cell) because a zero-delta
+  // read renders NO outcome note: this notice is the only surface that
+  // states the gap.
+  expect(screen.getByText(/investigation and verification-step indicators are only available on the live stream/i)).toBeInTheDocument();
   expect(screen.getByText(/live connection was interrupted/i)).toBeInTheDocument();
   expect(streamA2A).not.toHaveBeenCalled();
   expect(subscribeRRStatus).not.toHaveBeenCalled();

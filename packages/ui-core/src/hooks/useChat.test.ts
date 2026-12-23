@@ -3474,4 +3474,37 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(userEntries).toHaveLength(1);
     expect(userEntries[0]!.text).toBe("a user message");
   });
+
+  it("UT-CONSOLE-402-031: a verification_step lands on the ADOPTED ACTIVE message, not the last agent (CodeRabbit: adoption restores the active to its original slot)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Re-delivery of restored key A: ADOPTED as the active — A keeps
+      // its ORIGINAL slot, BEFORE the restored B entry.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-a" },
+      });
+      // (2) An UNKEYED verification step: must reach the ACTIVE (A), not the
+      // LAST agent (B).
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        metadata: { type: "verification_step", step: "checks", step_status: "in_progress" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    act(() => result.current.setMessages([
+      { id: "restored-a", role: "agent", text: "restored copy A", timestamp: 1, serverMessageId: "mid-a", serverTime: "2026-12-21T09:59:00Z" },
+      { id: "restored-b", role: "agent", text: "restored copy B", timestamp: 2, serverMessageId: "mid-b", serverTime: "2026-12-21T09:59:01Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    // A (the active) carries the verification step; B (the last agent)
+    // does not — the pre-fix last-agent scan would have hit B.
+    const entryA = result.current.messages.find((m) => m.serverMessageId === "mid-a");
+    const entryB = result.current.messages.find((m) => m.serverMessageId === "mid-b");
+    expect(entryA!.verificationSteps).toHaveLength(1);
+    expect(entryA!.verificationSteps![0]!.step).toBe("checks");
+    expect(entryB!.verificationSteps).toBeUndefined();
+  });
 });

@@ -637,19 +637,27 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
       // The per-event failure class, not a page-level one (gate round).
       expect(nearMissResult.message).toContain("malformed event");
     }
-    // The INVERSE near-miss (gate round): a value the SHAPE accepts but
-    // the FINITE-PARSE half rejects — OVERFLOWING calendar/clock fields.
-    // NORMALIZABLE impossibilities (Feb 30) pass both gates: the pair
-    // catches structural garbage, not calendar lies — the server's
-    // timestamps are trusted within the shape (the family pattern's known
-    // permissiveness, documented in rfc3339.ts).
-    const outOfRange = "2026-13-45T99:99:99Z";
-    const fetchImpl = pageFetch(apiPage({
-      events: [{ ...apiEvent, time: outOfRange }],
+    // The INVERSE near-miss (gate round, extended by CodeRabbit): values
+    // the SHAPE accepts but the FULL predicate rejects — OVERFLOWING
+    // calendar/clock fields AND the NORMALIZABLE impossibility (Feb 30),
+    // which the native parse silently rolls to March 2: the calendar check
+    // in isValidRFC3339Timestamp rejects it (leap-year aware), so the
+    // adapter never reports a ready with a wrong timeMs.
+    for (const impossible of ["2026-13-45T99:99:99Z", "2026-02-30T10:00:00Z", "2023-02-29T10:00:00Z", "2026-12-21T10:60:00Z"]) {
+      const impossibleFetch = pageFetch(apiPage({
+        events: [{ ...apiEvent, time: impossible }],
+      }));
+      const impossibleResult = await readWith(impossibleFetch);
+      expect(impossibleResult.status).toBe("unavailable");
+      expect(impossibleResult.message).toContain("malformed event");
+    }
+    // Leap-year validity (the round-trip's other edge): 2024-02-29 is a
+    // REAL date and passes the FULL predicate.
+    const leapFetch = pageFetch(apiPage({
+      events: [{ ...apiEvent, time: "2024-02-29T10:00:00Z" }],
     }));
-    const outOfRangeResult = await readWith(fetchImpl);
-    expect(outOfRangeResult.status).toBe("unavailable");
-    expect(outOfRangeResult.message).toContain("malformed event");
+    const leapResult = await readWith(leapFetch);
+    expect(leapResult.status).toBe("ready");
     // The family pattern's accepted permissive forms pass (probed
     // positively — the space separator and lowercase z).
     for (const accepted of ["2026-12-21 10:00:00Z", "2026-12-21T10:00:00z"]) {

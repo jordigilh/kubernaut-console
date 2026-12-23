@@ -3,7 +3,7 @@ import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
-import { RFC3339_SHAPE } from "../lib/rfc3339";
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
@@ -622,13 +622,33 @@ function truncatedOutcome(result: { completeness?: "complete" | "truncated" }, e
   return { kind: "recorded" };
 }
 
-/** #402 (D5): the stitch ordering — parsed time ascending, messageId
+/** #402 (D5): the stitch ordering — full-precision time ascending, messageId
  * tie-break (the spec does not guarantee in-page ordering; the seam marker
- * needs this rule to be well-defined). */
+ * needs this rule to be well-defined). SUBMILLISECOND precision
+ * (CodeRabbit): Date.parse collapses fractions to whole milliseconds, so
+ * 10:00:00.0001Z and 10:00:00.0009Z compare EQUAL at the ms — the
+ * fraction-aware compare below orders them correctly; the messageId
+ * tie-break runs ONLY for instants equal at full precision. */
 function compareTranscriptEvents(a: SessionTranscriptEvent, b: SessionTranscriptEvent): number {
   if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
+  const fractionOrder = compareTimeFractions(a.time, b.time);
+  if (fractionOrder !== 0) return fractionOrder;
   if (a.messageId !== b.messageId) return a.messageId < b.messageId ? -1 : 1;
   return 0;
+}
+
+/** The sub-millisecond fraction of an RFC3339 time as a comparable number
+ * (0 when absent). Only called for times equal at whole milliseconds, so
+ * the integer parts match and the fraction alone decides. */
+function compareTimeFractions(a: string, b: string): number {
+  const fractionOf = (time: string): number => {
+    const match = /\.(\d+)/.exec(time);
+    if (!match) return 0;
+    // Scale to a common denominator: pad to 9 digits (nanoseconds) so
+    // .1 and .10 compare equal and .0001 < .0009 numerically.
+    return Number(match[1]!.padEnd(9, "0"));
+  };
+  return fractionOf(a) - fractionOf(b);
 }
 
 /** #402 (D4): project one validated transcript event onto a ChatMessage.
@@ -1500,11 +1520,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       const stampedMessageId = nonEmptyString(event.metadata?.message_id);
       if (stampedMessageId !== undefined) {
         const stamp: Partial<ChatMessage> = { serverMessageId: stampedMessageId };
-        // The FULL pair predicate (gate round: shape alone let a
-        // syntactically-valid but UNPARSEABLE date like 2026-02-30T25:00:00Z
-        // stamp a serverTime the store's Date.parse finiteness check would
-        // reject at persistence — the two layers must agree at stamp time).
-        if (typeof event.status?.timestamp === "string" && RFC3339_SHAPE.test(event.status.timestamp) && Number.isFinite(Date.parse(event.status.timestamp))) stamp.serverTime = event.status.timestamp;
+        // The FULL pair predicate (CodeRabbit: the calendar-validating
+        // definition — a normalizable impossibility like 2026-02-30 never
+        // stamps; the same predicate the store validates with, so the two
+        // layers agree at stamp time).
+        if (typeof event.status?.timestamp === "string" && isValidRFC3339Timestamp(event.status.timestamp)) stamp.serverTime = event.status.timestamp;
         update(stamp);
       }
 
@@ -1632,10 +1652,25 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         };
 
         setMessages((prev) => {
-          let lastAgentIdx = prev.length - 1;
-          while (lastAgentIdx >= 0 && prev[lastAgentIdx].role !== "agent") lastAgentIdx--;
-          if (lastAgentIdx === -1) return prev;
-          const msg = prev[lastAgentIdx];
+          // Route by the ACTIVE agent id (CodeRabbit): after an adoption the
+          // active message sits in the ADOPTED slot, not last — a last-agent
+          // scan would update a later restored entry instead. The ref is set
+          // at placeholder creation (the send's own agentMsgId; adoption
+          // keeps that id) and DELIBERATELY PERSISTS past stream completion
+          // — the active message remains the routing target until the next
+          // send replaces it or cancelStream/clearHistory retires it; a
+          // post-completion verification step still belongs to that turn.
+          // The last-agent scan is the FALLBACK only for flows with no
+          // placeholder yet (pre-send restores).
+          let targetIdx = -1;
+          const activeId = activeAgentMsgIdRef.current;
+          if (activeId !== null) targetIdx = prev.findIndex((m) => m.id === activeId);
+          if (targetIdx === -1) {
+            targetIdx = prev.length - 1;
+            while (targetIdx >= 0 && prev[targetIdx].role !== "agent") targetIdx--;
+          }
+          if (targetIdx === -1) return prev;
+          const msg = prev[targetIdx];
           const existing = msg.verificationSteps ?? [];
           const stepIdx = existing.findIndex((s) => s.step === step);
           const updated = [...existing];
@@ -1645,7 +1680,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             updated.push(newStep);
           }
           const copy = [...prev];
-          copy[lastAgentIdx] = { ...msg, verificationSteps: updated };
+          copy[targetIdx] = { ...msg, verificationSteps: updated };
           return copy;
         });
         return;
@@ -2106,6 +2141,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // fences the whole result away (the D8/D9 discipline).
     const conversationGeneration = conversationGenerationRef.current;
     const sessionId = contextIdRef.current;
+    // The send epoch captured at fire time (CodeRabbit Major): any send
+    // that starts during the read — completed or still live — fences the
+    // merge (see the completed-send fence at the commit).
+    const fireTimeStreamEpoch = streamEpochRef.current;
     const lifecycleCurrent = () => authCtx?.lifecycle?.isCurrent() ?? true;
     // The three-part fence, ONE definition (gate round: four inline copies
     // invited drift — every commit point in this effect checks the same
@@ -2125,12 +2164,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           let floor: string | undefined;
           let floorMs = Number.NEGATIVE_INFINITY;
           for (const m of restored.messages) {
-            // Parsed-time comparison (not lexicographic): RFC3339 strings with
-            // differing fractional-second precision mis-compare as strings and
-            // would silently skip events — the exact hole D5 exists to prevent.
+            // Parsed-time comparison, FRACTION-AWARE (CodeRabbit sweep):
+            // Date.parse collapses sub-millisecond fractions, so two
+            // serverTimes in the same millisecond tie at ms — the fraction
+            // comparison below picks the truly-later one (a floor set at
+            // .0009 when .0001 exists would silently skip the events in
+            // between under the server's inclusive filter). Lexicographic
+            // comparison is equally wrong (differing precision mis-orders).
             if (!m.serverTime) continue;
             const ms = Date.parse(m.serverTime);
-            if (Number.isFinite(ms) && ms > floorMs) { floorMs = ms; floor = m.serverTime; }
+            if (!Number.isFinite(ms)) continue;
+            if (ms > floorMs || (ms === floorMs && floor !== undefined && compareTimeFractions(m.serverTime, floor) > 0)) { floorMs = ms; floor = m.serverTime; }
           }
           // Second-layer defense: the load-side stamping cross-check already
           // rejects a stamped snapshot without a complete bridge pair
@@ -2252,6 +2296,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // SessionTranscriptReadStatus member returned above, and the
         // adapter's "ready" always carries a non-empty events array — a
         // `status !== "ready" || !result.events` guard was dead code).
+        // COMPLETED-SEND fence (CodeRabbit Major): a send that started AND
+        // finished during the read defeats the streaming fence (isStreaming
+        // is false again) and every identity check (a same-conversation
+        // send bumps neither generation nor session id) — the merge would
+        // append a duplicate of that send's recorded user event (the local
+        // user message carries no serverMessageId for the known-key filter
+        // to see). The send EPOCH captured at read start closes it: any
+        // send since — completed or live — fences the merge into the
+        // honest overlap note; the next mount's read sees the settled
+        // state. RESIDUAL (unchanged, named): a send starting between
+        // this check and the commit updater's render interleaves
+        // benignly — keyed appends cannot collide with the placeholder.
+        if (streamEpochRef.current !== fireTimeStreamEpoch) {
+          setResyncOutcome({ kind: "unavailable", message: RESYNC_OVERLAP_TEXT });
+          return;
+        }
         // D5 ordering: parsed time ascending, messageId tie-break (the spec
         // does not guarantee in-page ordering; the seam marker needs a
         // well-defined boundary).

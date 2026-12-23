@@ -4,7 +4,7 @@ import type { ChatStorage } from "./session-state";
 // #402: the canonical RFC3339 timestamp shape (gate round: this was the
 // codebase's eighth verbatim copy of the pattern; the sibling-file
 // consolidation is #424-class family debt).
-import { RFC3339_SHAPE } from "./rfc3339";
+import { isValidRFC3339Timestamp } from "./rfc3339";
 
 /**
  * Browser-owned, scope-partitioned conversation history store (issue #167).
@@ -276,7 +276,7 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   // the bridge-pair predicate enforces, INLINED here (gate round: delegating
   // through isCompleteBridgePair with a synthetic id coupled this
   // single-field check to the id's semantics).
-  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || !RFC3339_SHAPE.test(m.serverTime) || !Number.isFinite(Date.parse(m.serverTime)))) return false;
+  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || !isValidRFC3339Timestamp(m.serverTime))) return false;
   if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
 }
@@ -390,8 +390,9 @@ function isCompleteBridgePair(message: Pick<ChatMessage, "serverMessageId" | "se
     // adoption and dedupe miss; the trim GATE tests keyability, it never
     // normalizes identity).
     typeof message.serverMessageId === "string" && message.serverMessageId.trim().length > 0 &&
-    typeof message.serverTime === "string" && RFC3339_SHAPE.test(message.serverTime) &&
-    Number.isFinite(Date.parse(message.serverTime))
+    // The FULL predicate (CodeRabbit): calendar-invalid but
+    // native-parseable dates never form a pair.
+    typeof message.serverTime === "string" && isValidRFC3339Timestamp(message.serverTime)
   );
 }
 
