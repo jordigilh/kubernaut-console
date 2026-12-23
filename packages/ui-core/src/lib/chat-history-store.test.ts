@@ -3133,6 +3133,11 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(store.load()).toBeNull();
     write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00" })], { stitchingProvenance: "bridge" }));
     expect(store.load()).toBeNull();
+    // The FAMILY CONTRACT's permissive forms, pinned as REQUIRED behavior
+    // (OCR round: not implementation detail — the family pattern
+    // (clusters-read.ts:46 and siblings) deliberately accepts these, so
+    // the upstream may emit them; rejecting would drop recorded content):
+    // the space separator and the lowercase z both form valid pairs.
     write007(base007([msg007({ serverMessageId: "mid-acc", serverTime: "2026-12-21 10:00:00Z" })], { stitchingProvenance: "bridge" }));
     const accSpace = store.load();
     expect(accSpace).not.toBeNull();

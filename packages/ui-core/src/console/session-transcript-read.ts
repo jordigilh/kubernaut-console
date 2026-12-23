@@ -338,8 +338,8 @@ export const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session
 /** #402: the generic unavailable message used by the 503 handler's fallback
  * (the resync hook's unavailable-note default is its OWN constant in useChat
  * — this one never crosses the seam; gate round: the prose misattributed
- * it). */
-const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
+ * it). Exported so no test hand-builds the user-facing string (OCR round). */
+export const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
 /** #402: the malformed-page message shared by mapPage's rejection paths (gate finding: four verbatim copies). Exported so no test hand-builds the user-facing string (OCR round: the suite's own constant-pinning rationale applied to the last holdout). */
 export const MALFORMED_PAGE_MESSAGE = "The session transcript read returned a malformed page.";
 /** #402: the contract's tail window and default, named (gate finding: bare magic numbers). */
@@ -502,12 +502,14 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
           deadline,
         ]);
         if (raceResult === TRANSPORT_FAILURE) {
-          // Belt-and-braces timeout classification (gate round): the
-          // microtask-ordering analysis says the deadline's synchronous
-          // resolve always wins a race it fires during, so a TRANSPORT_FAILURE
-          // here implies timedOut is false — but a MISCLASSIFIED timeout is a
-          // worse failure than a redundant guard, and the interleavings are
-          // subtle enough that the analysis is not worth betting on.
+          // Belt-and-braces timeout classification (OCR rounds): the
+          // invariant says a TRANSPORT_FAILURE here implies timedOut is
+          // false (the deadline's synchronous resolve always wins a race it
+          // fires during; no macrotask boundary lets the timer fire between
+          // the race and this check) — but a MISCLASSIFIED timeout is a
+          // worse failure than a redundant guard. transportStateMessage's
+          // own comment names this call site as the arm's home; the non-ok
+          // abort guard above makes the same trade.
           return unavailable(timedOut ? TIMED_OUT_MESSAGE : transportStateMessage(outerAborted));
         }
         if (raceResult === TIMEBOX) {
@@ -521,7 +523,14 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
         }
         const { response, errorBody } = raceResult;
         // An outer abort during non-ok error-body consumption reports the
-        // honest aborted state (gate round: the non-ok path had no guard).
+        // honest aborted state. BELT-AND-BRACES (OCR round): the window is
+        // unreachable by the same invariant that removed the || timedOut
+        // disjuncts — no macrotask boundary exists between the race
+        // resolution and this check for the abort listener to fire in (an
+        // abort BEFORE the race resolves surfaces through the transport
+        // rejection instead). KEPT anyway: an abort MISREPORTED as a
+        // 404/503 state is a worse failure than a dead guard — the same
+        // trade the TRANSPORT_FAILURE branch makes below.
         if (outerAborted && response.status !== 200) return unavailable(ABORTED_MESSAGE);
         if (response.status === 404) return mapNotFound(errorBody);
         // The envelope's own message wins when present, then the

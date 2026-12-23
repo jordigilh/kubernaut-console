@@ -599,7 +599,11 @@ export type ResyncOutcome =
  * shared by the hook's followupRestoredNotice and the presenter's common
  * restored notice (a duplicated three-way || invited drift). These are
  * the outcomes of a read that RAN and MERGED content; none/unavailable/
- * failed either precede the read or carry their own notes. */
+ * failed either precede the read or carry their own notes. The "does not
+ * count as live-observed" rationale is shared by both consumers: truncated
+ * ALSO covers truncated-ready reads where SOME content loaded and the rest
+ * was cut — nothing from the read is live-observed in any settled shape,
+ * so the clause holds for the whole outcome kind. */
 export const isSettledMergingOutcome = (outcome: ResyncOutcome): boolean =>
   outcome.kind === "applied" || outcome.kind === "recorded" || outcome.kind === "truncated";
 

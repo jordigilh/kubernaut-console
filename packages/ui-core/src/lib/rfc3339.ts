@@ -6,6 +6,12 @@
  * pattern (clusters-read.ts:46 and six verbatim siblings — their
  * consolidation is #424-class family debt, out of this PR's diff).
  *
+ * SIBLING NOTE (OCR round): the executions/execution-history readers carry
+ * their own private isValidRfc3339 copies (month/day/leap/hour checks —
+ * pre-existing code, out of this PR's diff); consolidating them onto THIS
+ * predicate is #424-class family debt. THIS one is the canonical form the
+ * bridge-time consumers import.
+ *
  * SPEC-EDGE DISPOSITIONS (OCR round, named residuals):
  * - The space-separator and lowercase-z permissive forms are ACCEPTED
  *   (the family pattern's forms; stricter RFC3339-only enforcement would

@@ -1,6 +1,6 @@
 import { jsonResponse, expectedReadUrl } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, MISSING_FALLBACK_MESSAGE, EMPTY_RESULT_MESSAGE, MALFORMED_PAGE_MESSAGE, FORBIDDEN_FALLBACK_MESSAGE, AUTH_REQUIRED_MESSAGE, type SessionTranscriptRead } from "./session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, MISSING_FALLBACK_MESSAGE, EMPTY_RESULT_MESSAGE, MALFORMED_PAGE_MESSAGE, UNAVAILABLE_MESSAGE, FORBIDDEN_FALLBACK_MESSAGE, AUTH_REQUIRED_MESSAGE, type SessionTranscriptRead } from "./session-transcript-read";
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
@@ -309,8 +309,11 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(partialResult.status).toBe("partial");
     expect(partialResult.completeness).toBe("complete");
     // The MESSAGE carries the incomplete-page state (gate round: status and
-    // completeness alone pass for any mapped shape).
+    // completeness alone pass for any mapped shape); the ECHOED sessionId
+    // is carried too (OCR round: the partial/stale mapping is a page-level
+    // success — the echo check covers these statuses as well).
     expect(partialResult.message).toContain("incomplete page");
+    expect(partialResult.sessionId).toBe("sess-1");
     const stale = pageFetch(apiPage({ state: "stale" }));
     const staleResult = await readWith(stale);
     expect(staleResult.status).toBe("stale");
@@ -387,6 +390,13 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const budgetResult = await readWith(budget);
     expect(budgetResult.status).toBe("unavailable");
     expect(budgetResult.mayRetryWithSmallerTail).toBe(true);
+    // The BARE fallback (OCR round): a state-only 503 envelope (no message,
+    // no title) carries the pinned UNAVAILABLE_MESSAGE — composed from the
+    // exported constant.
+    const bare503 = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "unavailable" }, 503));
+    const bare503Result = await readWith(bare503);
+    expect(bare503Result.status).toBe("unavailable");
+    expect(bare503Result.message).toBe(UNAVAILABLE_MESSAGE);
     // The envelope's message is carried through (gate finding: asserted).
     expect(budgetResult.message).toBe("budget guard fired");
     // The trim gate's precedence boundary (gate round): a WHITESPACE-ONLY

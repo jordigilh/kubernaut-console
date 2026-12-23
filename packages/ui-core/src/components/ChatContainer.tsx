@@ -1872,12 +1872,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     followupRestoredNotice: (() => {
       if (!(restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined)) return undefined;
       const base = "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).";
+      // The settled-merging membership and its "does not count as
+      // live-observed" rationale live in ONE place (OCR round: the
+      // rationale was duplicated with the common restored notice below) —
+      // isSettledMergingOutcome's doc comment carries the shared contract;
+      // the truncated case holds because truncated-ready reads loaded SOME
+      // content and cut the rest — nothing from the read is live-observed
+      // in any settled shape.
       if (isSettledMergingOutcome(resyncOutcome)) {
-        // Accurate for every settled read outcome (gate round: the earlier
-        // prose named only partial/stale, but truncated ALSO covers
-        // truncated-ready reads where SOME content loaded and the rest was
-        // cut — in both shapes nothing from the read is live-observed, so
-        // the "does not count" clause holds for the whole outcome kind).
         return base + " Recorded progress from the catch-up read does not count as live-observed.";
       }
       return base;
