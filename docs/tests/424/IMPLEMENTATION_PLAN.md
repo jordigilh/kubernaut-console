@@ -90,9 +90,11 @@ beyond the five (§1 row 6); no state-vocabulary, budget, or mapping changes any
 
 ## 3. Discriminating cells (RED → GREEN)
 
-**Naming (round-1 finding 6):** none of the five test files use `UT-CONSOLE-…` prefixes — their
-existing convention is plain descriptive `it()` names, and AGENTS.md says "following each file's
-existing convention". The cells therefore use descriptive names; control objectives stay pinned
+**Naming (round-1 finding 6; round-2 finding 6 REFUTED by direct verification):** all five test
+files DO use `UT-CONSOLE-<issue>-<nnn>` describe prefixes (e.g. `UT-CONSOLE-171-101`,
+`UT-CONSOLE-319-106`, `UT-CONSOLE-381-105`, `UT-CONSOLE-112-070`, `UT-CONSOLE-114-LIVE1`) —
+the round-2 reviewer's "plain descriptive names" claim was wrong. The new cells therefore
+carry `UT-CONSOLE-424-…` describes, one per adapter; control objectives stay pinned
 in comments (FedRAMP AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late
 asynchronous work, ASVS V4/V5.1 fail-closed error handling).
 
@@ -124,11 +126,11 @@ cell flake green (not-yet-called ≠ never-called).
 
 | Cell (per adapter) | Line-level defect pinned | Losers probed in-cell |
 | --- | --- | --- |
-| audit adapter late-loser cell | unguarded losers :340/:351/:379 + dead check :384 | rejecting token provider; transport rejecting after deadline; stalling 200 body whose json rejects late; plus the dead-check hygiene assertion (`timedOut` masking) |
-| clusters read late-loser cell | unguarded losers :158/:203/:308 | late-rejecting transport vs rejecting deadline; late-rejecting json under the `.catch(() => null)` race; late-rejecting token |
-| executions read late-loser cell | unguarded losers :679/:729/:773 | same three-loser probe set against the symbol deadline |
-| execution-history read late-loser cell | unguarded losers :859/:900/:932 | same three-loser probe set |
-| investigations read late-loser + string-body cell | unguarded losers :464/:494/:524 AND the `"timeout"`-string-body misclassification | three-loser probe set, PLUS: a 200 response whose JSON body is the string `"timeout"` must read as invalid-response unavailable (RED pre-fix: it currently returns the timeout state) — the symbol-collision template is `executions-read.test.ts:640` / `execution-history-read.test.ts:620` |
+| `UT-CONSOLE-424-001` (audit adapter) late-loser | unguarded losers :340/:351/:379 + dead check :384 | rejecting token provider; transport rejecting after deadline; stalling 200 body whose json rejects late; plus the dead-check hygiene assertion (`timedOut` masking) |
+| `UT-CONSOLE-424-002` (clusters read) late-loser | unguarded losers :158/:203/:308 | late-rejecting transport vs rejecting deadline; late-rejecting json under the `.catch(() => null)` race; late-rejecting token |
+| `UT-CONSOLE-424-003` (executions read) late-loser | unguarded losers :679/:729/:773 | same three-loser probe set against the symbol deadline |
+| `UT-CONSOLE-424-004` (execution-history read) late-loser | unguarded losers :859/:900/:932 | same three-loser probe set |
+| `UT-CONSOLE-424-005` (investigations read) late-loser + string-body | unguarded losers :464/:494/:524 AND the `"timeout"`-string-body misclassification | three-loser probe set, PLUS: a 200 response whose JSON body is the string `"timeout"` must read as invalid-response unavailable (RED pre-fix: it currently returns the timeout state) — the symbol-collision template is `executions-read.test.ts:640` / `execution-history-read.test.ts:620` |
 
 Round-1 verified: `send()`'s `"timeout"` union is module-internal (`src/index.ts:96-100`
 exports only factory and result types); no other module or test matches the string for
@@ -140,7 +142,6 @@ Control objectives pinned in cell comments (FedRAMP AU-2/AU-3 honest-state surfa
 session hygiene on late asynchronous work, ASVS V4/V5.1 fail-closed error handling). No
 synthetic coverage tests; the pyramid invariant holds (each cell verifies business-level
 honest-state behavior). Cell naming per the Naming paragraph above.
-
 ## 4. Execution gates (all green before the pre-PR OCR pass)
 
 1. `cd packages/ui-core && pnpm test` — full suite (~3175 tests) green; audit-live timeout
