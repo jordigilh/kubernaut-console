@@ -556,6 +556,10 @@ describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser 
       const read = await adapter.read("corr-1");
       expect(read.status).toBe("unavailable");
       expect(read.message).toBe("The audit lifecycle read timed out.");
+      // The transport stage RAN (CodeRabbit round: without this, a stall
+      // past the deadline before the fetch keeps rejectTransport a no-op
+      // and the cell passes vacuously).
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
       rejectTransport(new Error("network finally gone"));
       await new Promise((r) => setImmediate(r));
       expect(unhandled).not.toHaveBeenCalled();
@@ -569,19 +573,36 @@ describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser 
     process.on("unhandledRejection", unhandled);
     try {
       let rejectBody: (reason?: unknown) => void = () => {};
-      const response = { status: 200, ok: true, json: () => new Promise((_resolve, reject) => { rejectBody = reject; }) } as unknown as Response;
+      const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
+      const response = { status: 200, ok: true, json } as unknown as Response;
       const fetchImpl = vi.fn(() => Promise.resolve(response)) as unknown as typeof fetch;
       const adapter = createAuditLifecycleAdapter({ fetchImpl, timeoutMs: 5 });
       const read = await adapter.read("corr-1");
       expect(read.status).toBe("unavailable");
       // The deadline symbol won the body race; the honest timeout arm fires
-      // (the former dead `=== "timeout"` string check never could — #424 defect 2).
+      // (the former `=== "timeout"` string check never could as a deadline
+      // check — #424 defect 2). The body stage RAN before the late
+      // rejection (CodeRabbit round: the call assertion kills the vacuous
+      // pass; the fetch-to-json path is pure microtasks, so no timer can
+      // interleave — deterministic, never flaky).
       expect(read.message).toBe("The audit lifecycle read timed out.");
+      expect(json).toHaveBeenCalledTimes(1);
       rejectBody(new Error("body stream finally errored"));
       await new Promise((r) => setImmediate(r));
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
       process.off("unhandledRejection", unhandled);
     }
+  });
+
+  it("a 200 body that IS the string \"timeout\" reports the unknown state, never a timeout (the string check was live as a body-value check — CodeRabbit round)", async () => {
+    // Pre-fix receipt: `body === "timeout"` matched this body and reported
+    // "The audit lifecycle read timed out." Post-fix the symbol comparison
+    // lets the body flow to mapPage — same unavailable status, honest
+    // message (plan §5 receipted delta).
+    const fetchImpl = vi.fn(async () => jsonResponse("timeout"));
+    const read = await createAuditLifecycleAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch }).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned an unknown state.");
   });
 });

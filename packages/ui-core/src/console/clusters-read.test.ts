@@ -427,6 +427,10 @@ describe("UT-CONSOLE-424-002: late-loser race hygiene (deadline wins, the loser 
       const result = await read({ kind: "list" });
       expect(result.status).toBe("unavailable");
       expect(result.message).toBe("Fleet registry read timed out.");
+      // The transport stage RAN (CodeRabbit round: without this, the
+      // early overdue() return keeps rejectTransport a no-op and the cell
+      // passes vacuously).
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
       rejectTransport(new Error("network finally gone"));
       await new Promise((r) => setImmediate(r));
       expect(unhandled).not.toHaveBeenCalled();
@@ -444,12 +448,16 @@ describe("UT-CONSOLE-424-002: late-loser race hygiene (deadline wins, the loser 
     process.on("unhandledRejection", unhandled);
     try {
       let rejectBody: (reason?: unknown) => void = () => {};
-      const response = { status: 200, ok: true, json: () => new Promise((_resolve, reject) => { rejectBody = reject; }) } as unknown as Response;
+      const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
+      const response = { status: 200, ok: true, json } as unknown as Response;
       const fetchImpl = vi.fn(() => Promise.resolve(response));
       const read = createClustersRead({ fetchImpl, timeoutMs: 5 });
       const result = await read({ kind: "list" });
       expect(result.status).toBe("unavailable");
       expect(result.message).toContain("invalid response");
+      // The body stage RAN before the late rejection (CodeRabbit round —
+      // kills the vacuous pass; fetch-to-json is pure microtasks).
+      expect(json).toHaveBeenCalledTimes(1);
       rejectBody(new Error("body stream finally errored"));
       await new Promise((r) => setImmediate(r));
       expect(unhandled).not.toHaveBeenCalled();

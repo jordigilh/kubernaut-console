@@ -389,9 +389,14 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
           if (timedOut) return unavailable("The audit lifecycle read timed out.");
           return unavailable("The audit lifecycle read returned a non-JSON response.");
         }
-        // The deadline resolves the TIMEBOX symbol — the former
-        // `=== "timeout"` string check was dead code (correctness rode on
-        // the timedOut flag); the symbol comparison is the honest arm.
+        // The deadline resolves the TIMEBOX symbol. The former
+        // `=== "timeout"` string check was DEAD as a deadline check
+        // (correctness rode on the timedOut flag) but LIVE as a body-value
+        // check: a 200 JSON body that IS the string "timeout" previously
+        // matched it and reported "timed out"; with the symbol comparison
+        // that body flows to mapPage and reports "unknown state" — same
+        // unavailable status, honest message (receipted in plan §5; pinned
+        // by the UT-CONSOLE-424-001 string-body cell).
         if (body === TIMEBOX || timedOut) {
           return unavailable("The audit lifecycle read timed out.");
         }

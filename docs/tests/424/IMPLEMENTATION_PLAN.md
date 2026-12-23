@@ -65,7 +65,7 @@ Confidence score: **0.9**.
 | # | Decision | Choice | Rationale |
 | --- | --- | --- | --- |
 | 1 | Losing-promise guard shape | **Race the ORIGINAL promise; the noop catch is a separate side-effect statement on that same promise** — `tokenPromise.catch(() => undefined);` then `await Promise.race([tokenPromise, deadline])` (the #428 shape, `session-transcript-read.ts:439/:456`). NEVER race the guarded branch (`issued.catch(...)` inside the race array) — that would resolve the race as `undefined` on rejection, silently disabling the rejection paths (clusters :175-178 would throw through a try with no catch; executions :785 and investigations :533 outer catches would misclassify transport failures). **Extraction rule (round-2 finding 1):** 11 of the 15 work-promise sites build the promise INLINE inside the race array (audit :340/:351-358/:379; clusters :158-172/:203/:308; executions :679-684/:773; history :859-864/:932; investigations :464-467/:524) — each is extracted to a named temp first, and the catch statement goes immediately after the promise's creation, before it enters any race; only executions :729, history :900 and investigations :494 already have a named promise (`issued`) and take the catch directly. Post-edit line numbers drift from §2's pinned positions (§2 records pre-edit lines) | Round-1 finding 1 (Major): the only finding that produces wrong behavior rather than wrong prose; pinned verbatim-rule to remove the ambiguity. Round-2 finding 1: the rule was placement-sound but mechanically incomplete |
-| 2 | audit-adapter dead string check (:384) | Replace `body === "timeout" \|\| timedOut` with `body === TIMEBOX \|\| timedOut` | Acceptance criterion; the string comparison can never fire (deadline resolves the symbol) — behavior identical, dead code removed |
+| 2 | audit-adapter dead string check (:384) | Replace `body === "timeout" \|\| timedOut` with `body === TIMEBOX \|\| timedOut` | Acceptance criterion; the string comparison can never fire as a deadline check (deadline resolves the symbol) — behavior identical on the deadline path. **CodeRabbit round correction (receipted §5):** the check was LIVE as a body-value check — a 200 JSON body that IS the string `"timeout"` previously matched it ("timed out"); post-fix that body flows to `mapPage` ("unknown state"). Same unavailable status; message delta receipted and pinned by a cell |
 | 3 | investigations-read string sentinel | Convert to a module-scoped unique symbol `const TIMEOUT = Symbol("investigations-read-deadline")` (matching `executions-read.ts:120`); `send()` return union `\| "timeout"` → `\| typeof TIMEOUT`; ALL string-sentinel sites updated (round-1 finding 2, exhaustive): token-race return **:468**, deadline type/resolve **:482/:486**, checks **:519, :531**, catch-path return **:534**, and the three caller checks **:559, :617, :655** | Acceptance criterion (symbol comparison, not string). Also fixes the real misclassification: a 200 JSON body of the string `"timeout"` currently reads as a deadline win; post-fix it flows to envelope validation and fails closed as invalid-response. **Named message delta (round-1 finding 7, receipted):** that corner's message changes from "timed out" to "returned an invalid response" — same `unavailable` status; sanctioned by the acceptance criterion, not a non-goal violation. Outer state vocabulary otherwise unchanged |
 | 4 | clusters-read null-sentinel deadline | **Kept as-is** (named divergence from the symbol pattern) | `acquired === null` is LIVE and sound (tokens are strings; null is unambiguous). Issue's dead-string criterion doesn't apply; converting would be churn outside the race-hygiene non-goal. Flagged for the owner; symbol uniformity can ride #429's family fold if desired |
 | 5 | clusters-read rejecting deadline | **Kept as-is**; add noop catches only to the work promises | The rejecting deadline is the intended win-path (race rejection → catch → honest unavailable); a losing deadline is disarmed by the `finally` timer clear (verified :262) — no exposure |
@@ -159,13 +159,23 @@ Control objectives pinned in cell comments (FedRAMP AU-2/AU-3 honest-state surfa
 session hygiene on late asynchronous work, ASVS V4/V5.1 fail-closed error handling). No
 synthetic coverage tests; the pyramid invariant holds (each cell verifies business-level
 honest-state behavior). Cell naming per the Naming paragraph above.
+
+**Call-assertion hardening (CodeRabbit round):** every transport cell asserts
+`fetchImpl` was called once before the late rejection, and every body cell wraps `json`
+in `vi.fn` and asserts it ran — killing the vacuous-pass window (a stall before the stage
+leaves the captured reject a no-op). Determinism note: the fetch-to-json path is pure
+microtasks with no macrotask boundary, so the deadline timer cannot interleave — the call
+assertions are deterministic under load, not flaky (CodeRabbit suggested fake timers for
+the executions/history body cells; the microtask argument makes them unnecessary, and the
+plan §3 real-timer mandate for the unhandledRejection delivery stands).
 ## 4. Execution gates (all green before the pre-PR OCR pass)
 
 1. `cd packages/ui-core && pnpm test` — full suite (~3175 tests) green; audit-live timeout
    flakes rerun once before diagnosing (machine load ~300).
 2. `npx eslint src` — 0 errors (the 47 baseline warnings unchanged).
 3. `pnpm run build` — the #342 strict dts gate (plain `tsc -b` misses it; ALWAYS this command).
-4. `node ../scripts/check-console-api-locations.py` from repo root.
+4. `python3 scripts/check-console-api-locations.py` from repo root (a Python script —
+   `node`/`npx` invocation fails; CodeRabbit round correction).
 5. Coverage: ≥90% changed lines and ≥90% branches (vitest configured thresholds report).
 6. Pre-implementation adversarial review loop on this plan (fresh-context subagent, memory-
    grounded) until no new addressable findings; post-implementation line-trace + adversarial
@@ -181,6 +191,11 @@ honest-state behavior). Cell naming per the Naming paragraph above.
   changes message from "timed out" to "returned an invalid response" (status unchanged) —
   acceptance-criterion-sanctioned, recorded here so it is not later flagged as a non-goal
   violation.
+- **Receipted message delta (CodeRabbit round, §1 row 2):** the audit adapter's
+  `"timeout"`-string-body corner changes message from "timed out" to
+  "The audit lifecycle read returned an unknown state." (status unchanged) — the former
+  string check was live as a body-value check, dead only as a deadline check; pinned by a
+  cell in UT-CONSOLE-424-001.
 - **Fake-timer interplay:** noop catches must attach to the WORK promise, never to the
   deadline; attaching to the deadline would change race semantics in `clusters-read`
   (rejecting deadline). Line-traced in §6 of the review loop.

@@ -828,6 +828,7 @@ describe("UT-CONSOLE-424-005: late-loser race hygiene and the symbol sentinel (d
       const result = await createInvestigationsRead({ fetchImpl: fetchImpl as typeof fetch, timeoutMs: 5 }).readList();
       expect(result.status).toBe("unavailable");
       expect(result.message).toBe("The recorded-investigations read timed out.");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
       rejectTransport(new Error("network finally gone"));
       await new Promise((r) => setImmediate(r));
       expect(unhandled).not.toHaveBeenCalled();
@@ -841,11 +842,13 @@ describe("UT-CONSOLE-424-005: late-loser race hygiene and the symbol sentinel (d
     process.on("unhandledRejection", unhandled);
     try {
       let rejectBody: (reason?: unknown) => void = () => {};
-      const response = { status: 200, ok: true, json: () => new Promise((_resolve, reject) => { rejectBody = reject; }) } as unknown as Response;
+      const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
+      const response = { status: 200, ok: true, json } as unknown as Response;
       const fetchImpl = vi.fn(() => Promise.resolve(response));
       const result = await createInvestigationsRead({ fetchImpl: fetchImpl as typeof fetch, timeoutMs: 5 }).readList();
       expect(result.status).toBe("unavailable");
       expect(result.message).toBe("The recorded-investigations read timed out.");
+      expect(json).toHaveBeenCalledTimes(1);
       rejectBody(new Error("body stream finally errored"));
       await new Promise((r) => setImmediate(r));
       expect(unhandled).not.toHaveBeenCalled();
