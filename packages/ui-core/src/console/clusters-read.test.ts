@@ -435,23 +435,33 @@ describe("UT-CONSOLE-424-002: late-loser race hygiene (deadline wins, the loser 
   });
 
   it("a late-rejecting transport after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    // CodeRabbit timing correction (round 2): the factory's pre-fetch
+    // overdue() gate can preempt fetchImpl under a real 5ms budget when
+    // the process is descheduled mid-chain — fake timers (setTimeout ONLY,
+    // keeping setImmediate real for the unhandledRejection flush) make the
+    // fetch assertion deterministic under any load.
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
     try {
       let rejectTransport: (reason?: unknown) => void = () => {};
       const fetchImpl = vi.fn(() => new Promise((_resolve, reject) => { rejectTransport = reject; })) as unknown as typeof fetch;
-      const read = createClustersRead({ fetchImpl, timeoutMs: 5 });
-      const result = await read({ kind: "list" });
+      const read = createClustersRead({ fetchImpl, timeoutMs: 100 });
+      const pending = read({ kind: "list" });
+      await vi.advanceTimersByTimeAsync(0);
+      // The transport stage RAN before the deadline (CodeRabbit round:
+      // without this, the early overdue() return keeps rejectTransport a
+      // no-op and the cell passes vacuously).
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await pending;
       expect(result.status).toBe("unavailable");
       expect(result.message).toBe("Fleet registry read timed out.");
-      // The transport stage RAN (CodeRabbit round: without this, the
-      // early overdue() return keeps rejectTransport a no-op and the cell
-      // passes vacuously).
-      expect(fetchImpl).toHaveBeenCalledTimes(1);
       rejectTransport(new Error("network finally gone"));
       await new Promise((r) => setImmediate(r));
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
       process.off("unhandledRejection", unhandled);
     }
   });

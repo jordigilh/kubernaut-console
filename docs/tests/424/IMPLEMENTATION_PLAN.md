@@ -163,11 +163,14 @@ honest-state behavior). Cell naming per the Naming paragraph above.
 **Call-assertion hardening (CodeRabbit round):** every transport cell asserts
 `fetchImpl` was called once before the late rejection, and every body cell wraps `json`
 in `vi.fn` and asserts it ran — killing the vacuous-pass window (a stall before the stage
-leaves the captured reject a no-op). Determinism note: the fetch-to-json path is pure
-microtasks with no macrotask boundary, so the deadline timer cannot interleave — the call
-assertions are deterministic under load, not flaky (CodeRabbit suggested fake timers for
-the executions/history body cells; the microtask argument makes them unnecessary, and the
-plan §3 real-timer mandate for the unhandledRejection delivery stands).
+leaves the captured reject a no-op). **Timing (CodeRabbit round-2 correction, receipted):**
+three cells sit behind a wall-clock gate (`executions`/`history`'s elapsed-time check before
+the body stage; `clusters`' pre-fetch `overdue()` gate) where a real ~5ms budget can flake
+under process deschedule — those cells use `vi.useFakeTimers({ toFake: ["setTimeout"] })`
+with a controlled budget, keeping `setImmediate` REAL so the `unhandledRejection`
+macrotask flush still works (the round-1 real-timer mandate is thereby refined, not
+abandoned). The remaining cells have no wall-clock gate on their probed stage and keep
+real timers throughout.
 ## 4. Execution gates (all green before the pre-PR OCR pass)
 
 1. `cd packages/ui-core && pnpm test` — full suite (~3175 tests) green; audit-live timeout

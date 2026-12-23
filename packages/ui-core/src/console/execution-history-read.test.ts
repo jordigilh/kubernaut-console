@@ -1256,24 +1256,31 @@ describe("UT-CONSOLE-424-004: late-loser race hygiene (deadline wins, the loser 
   });
 
   it("a late-rejecting success body after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    // CodeRabbit timing correction (round 2): send()'s elapsed-time check
+    // can preempt json() under a real 5ms budget when the process is
+    // descheduled mid-chain — fake timers (setTimeout ONLY, keeping
+    // setImmediate real for the unhandledRejection flush) make the
+    // ordering deterministic under any load.
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
     try {
       let rejectBody: (reason?: unknown) => void = () => {};
       const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
       const response = { status: 200, ok: true, json } as unknown as Response;
       const fetchImpl = vi.fn(() => Promise.resolve(response));
-      const result = await makeRead(fetchImpl, { timeoutMs: 5 }).readHistory();
+      const pending = makeRead(fetchImpl, { timeoutMs: 100 }).readHistory();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(json).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await pending;
       expect(result.status).toBe("unavailable");
       expect(result.message).toContain("timed out");
-      // The body stage RAN before the late rejection (CodeRabbit round —
-      // kills the vacuous pass; fetch-to-json is pure microtasks, so the
-      // assertion is deterministic, never flaky).
-      expect(json).toHaveBeenCalledTimes(1);
       rejectBody(new Error("body stream finally errored"));
       await new Promise((r) => setImmediate(r));
       expect(unhandled).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
       process.off("unhandledRejection", unhandled);
     }
   });
