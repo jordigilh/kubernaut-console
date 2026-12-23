@@ -340,8 +340,8 @@ export const AUTH_REQUIRED_MESSAGE = "Authentication is required for the session
  * — this one never crosses the seam; gate round: the prose misattributed
  * it). */
 const UNAVAILABLE_MESSAGE = "The session transcript read is unavailable.";
-/** #402: the malformed-page message shared by mapPage's rejection paths (gate finding: four verbatim copies). */
-const MALFORMED_PAGE_MESSAGE = "The session transcript read returned a malformed page.";
+/** #402: the malformed-page message shared by mapPage's rejection paths (gate finding: four verbatim copies). Exported so no test hand-builds the user-facing string (OCR round: the suite's own constant-pinning rationale applied to the last holdout). */
+export const MALFORMED_PAGE_MESSAGE = "The session transcript read returned a malformed page.";
 /** #402: the contract's tail window and default, named (gate finding: bare magic numbers). */
 export const TAIL_MIN = 1;
 export const TAIL_MAX = 500;

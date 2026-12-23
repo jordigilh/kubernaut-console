@@ -1,6 +1,6 @@
 import { jsonResponse, expectedReadUrl } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, MISSING_FALLBACK_MESSAGE, EMPTY_RESULT_MESSAGE, FORBIDDEN_FALLBACK_MESSAGE, AUTH_REQUIRED_MESSAGE, type SessionTranscriptRead } from "./session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, MISSING_FALLBACK_MESSAGE, EMPTY_RESULT_MESSAGE, MALFORMED_PAGE_MESSAGE, FORBIDDEN_FALLBACK_MESSAGE, AUTH_REQUIRED_MESSAGE, type SessionTranscriptRead } from "./session-transcript-read";
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
@@ -108,32 +108,32 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     const noEvents = pageFetch(apiPage({ events: "not-an-array" }));
     const noEventsResult = await readWith(noEvents);
     expect(noEventsResult.status).toBe("unavailable");
-    expect(noEventsResult.message).toContain("malformed page");
+    expect(noEventsResult.message).toContain(MALFORMED_PAGE_MESSAGE);
     const noSession = pageFetch(apiPage({ session_id: undefined }));
     const noSessionResult = await readWith(noSession);
     expect(noSessionResult.status).toBe("unavailable");
-    expect(noSessionResult.message).toContain("malformed page");
+    expect(noSessionResult.message).toContain(MALFORMED_PAGE_MESSAGE);
     // The EMPTY-state half (gate HIGH): the guard runs BEFORE the empty
     // branch — an empty page without the echo field is malformed, never an
     // echo-less empty result.
     const emptyNoSession = pageFetch(apiPage({ state: "empty", events: [], session_id: undefined }));
     const emptyNoSessionResult = await readWith(emptyNoSession);
     expect(emptyNoSessionResult.status).toBe("unavailable");
-    expect(emptyNoSessionResult.message).toContain("malformed page");
+    expect(emptyNoSessionResult.message).toContain(MALFORMED_PAGE_MESSAGE);
   });
 
   it("a 200 body that is a JSON ARRAY is the malformed-page state (typeof [] === 'object' — the near-miss the guard must reject)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse([1, 2, 3]));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
-    expect(result.message).toContain("malformed page");
+    expect(result.message).toContain(MALFORMED_PAGE_MESSAGE);
   });
 
   it("a 200 body of literal JSON null is the malformed-page state, never the unreachable misreport (gate round)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(null));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
-    expect(result.message).toContain("malformed page");
+    expect(result.message).toContain(MALFORMED_PAGE_MESSAGE);
     expect(result.message).not.toContain("could not be reached");
   });
 
@@ -150,7 +150,7 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     // nonEmptyString rejects the empty session_id): the honest outcome at
     // every layer, never a silent success.
     expect(result.status).toBe("unavailable");
-    expect(result.message).toContain("malformed page");
+    expect(result.message).toContain(MALFORMED_PAGE_MESSAGE);
   });
 
   it("a state of __proto__ resolves to unavailable (the null-prototype map closes the prototype-chain lookup — gate HIGH)", async () => {
@@ -235,7 +235,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
       const fetchImpl = pageFetch(apiPage({ state, events: [] }));
       const result = await readWith(fetchImpl);
       expect(result.status).toBe("unavailable");
-      expect(result.message).toContain("malformed page");
+      expect(result.message).toContain(MALFORMED_PAGE_MESSAGE);
     }
   });
 
@@ -245,28 +245,28 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     expect(result.status).toBe("unavailable");
     // The MESSAGE names the cause (gate round: status-only assertions
     // pass for any unavailable path — the message discriminates).
-    expect(result.message).toContain("malformed page");
+    expect(result.message).toContain(MALFORMED_PAGE_MESSAGE);
     // The TRUNCATED half of the zero-events boundary (gate round): a cut
     // that removed EVERY event is as malformed as a complete zero — the
     // pairing check runs before per-event validation in BOTH cases.
     const truncatedEmpty = pageFetch(apiPage({ completeness: "truncated", events: [] }));
     const truncatedEmptyResult = await readWith(truncatedEmpty);
     expect(truncatedEmptyResult.status).toBe("unavailable");
-    expect(truncatedEmptyResult.message).toContain("malformed page");
+    expect(truncatedEmptyResult.message).toContain(MALFORMED_PAGE_MESSAGE);
   });
 
   it("empty with one event is a malformed page ⇒ whole-read unavailable", async () => {
     const fetchImpl = pageFetch(apiPage({ state: "empty" }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
-    expect(result.message).toContain("malformed page");
+    expect(result.message).toContain(MALFORMED_PAGE_MESSAGE);
   });
 
   it("empty + truncated is an inconsistent pairing ⇒ whole-read unavailable (round-3 nit: nothing satisfying the floor was cut)", async () => {
     const fetchImpl = pageFetch(apiPage({ state: "empty", events: [], completeness: "truncated" }));
     const result = await readWith(fetchImpl);
     expect(result.status).toBe("unavailable");
-    expect(result.message).toContain("malformed page");
+    expect(result.message).toContain(MALFORMED_PAGE_MESSAGE);
   });
 
   it("partial/stale + truncated is the same inconsistent pairing ⇒ whole-read unavailable (pairing symmetry — gate round: unprobed)", async () => {
@@ -276,11 +276,11 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const partialTrunc = pageFetch(apiPage({ state: "partial", completeness: "truncated" }));
     const partialTruncResult = await readWith(partialTrunc);
     expect(partialTruncResult.status).toBe("unavailable");
-    expect(partialTruncResult.message).toContain("malformed page");
+    expect(partialTruncResult.message).toContain(MALFORMED_PAGE_MESSAGE);
     const staleTrunc = pageFetch(apiPage({ state: "stale", completeness: "truncated" }));
     const staleTruncResult = await readWith(staleTrunc);
     expect(staleTruncResult.status).toBe("unavailable");
-    expect(staleTruncResult.message).toContain("malformed page");
+    expect(staleTruncResult.message).toContain(MALFORMED_PAGE_MESSAGE);
   });
 
   it("a 200 body with state ENTIRELY ABSENT is the unknown-state rejection (gate round: the state-present-but-invalid cell existed, the absent branch did not)", async () => {
@@ -368,6 +368,20 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const missingBareResult = await readWith(missingBare);
     expect(missingBareResult.status).toBe("missing");
     expect(missingBareResult.message).toBe(MISSING_FALLBACK_MESSAGE);
+    // The TRIM-GATED fallback boundary (OCR round): a whitespace-only 404
+    // envelope message is as empty as an absent one — the fallback wins,
+    // never a blank rendering.
+    const missingBlank = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "not_found", message: "   " }, 404));
+    const missingBlankResult = await readWith(missingBlank);
+    expect(missingBlankResult.status).toBe("missing");
+    expect(missingBlankResult.message).toBe(MISSING_FALLBACK_MESSAGE);
+    // The STATE-mismatch boundary (OCR round): a 404 envelope whose state
+    // is NOT not_found is an undeployed-endpoint response, never a missing
+    // session — the not_found discrimination is exact.
+    const wrongState404 = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "unavailable" }, 404));
+    const wrongState404Result = await readWith(wrongState404);
+    expect(wrongState404Result.status).toBe("unavailable");
+    expect(wrongState404Result.message).toContain("not available in this deployment");
 
     const budget = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Service Unavailable", status: 503, state: "unavailable", message: "budget guard fired" }, 503));
     const budgetResult = await readWith(budget);

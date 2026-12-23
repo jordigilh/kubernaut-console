@@ -63,5 +63,15 @@ export function isValidRFC3339Timestamp(value: string): boolean {
   // second === 60 (leap seconds) is REJECTED here AND by the finite-parse
   // half above — see the file header's disposition.
   if (hour > 23 || minute > 59 || second > 59) return false;
+  // OFFSET range-check (OCR round): the shape admits any two-digit offset
+  // fields; +99:99 passes the shape but no real zone carries it — the
+  // structural layer rejects it for parity with the field checks (the
+  // finite-parse half also rejects it; both layers agree).
+  const offset = match[8];
+  if (offset !== undefined && /[Zz]/.test(offset) === false) {
+    const offsetHour = Number(offset.slice(1, 3));
+    const offsetMinute = Number(offset.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+  }
   return true;
 }
