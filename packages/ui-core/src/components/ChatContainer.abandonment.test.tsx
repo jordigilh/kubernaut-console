@@ -12,7 +12,7 @@
  * transcript presents the cancellation-request record and never attempts
  * the session_replay handback for it.
  */
-import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import * as Chat from "./ChatContainer";
 import { streamA2A } from "../lib/a2a-client";
@@ -143,6 +143,13 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // cleanup() FIRST (CI round: unmounting while the scroll stubs are still
+  // in place — restoring before cleanup left a window where a late passive
+  // effect called the now-deleted scrollTo on jsdom's stubless prototype
+  // on the slower runner). The abandonment suite relies on testing-library
+  // auto-cleanup for its renders; the explicit call makes the ordering
+  // guarantee independent of the auto-cleanup timing.
+  cleanup();
   restoreScrollStubs();
 });
 

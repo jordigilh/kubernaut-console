@@ -115,8 +115,12 @@ afterEach(() => {
   // Sibling parity (gate round: the history suite restores mocks here; a
   // mock leaking across cells mutates their outcome class invisibly).
   vi.restoreAllMocks();
-  restoreScrollStubs();
+  // cleanup() FIRST (CI round: unmounting while the scroll stubs are still
+  // in place — restoring before cleanup left a window where a late passive
+  // effect called the now-deleted scrollTo on jsdom's stubless prototype
+  // on the slower runner).
   cleanup();
+  restoreScrollStubs();
 });
 
 it("IT-CONSOLE-402-011: a restored snapshot triggers exactly one resync read whose unknown events merge behind the seam marker (AC-1)", async () => {

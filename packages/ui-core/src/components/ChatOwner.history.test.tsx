@@ -100,8 +100,12 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  restoreScrollStubs();
+  // cleanup() FIRST (CI round: unmounting while the scroll stubs are still
+  // in place — restoring before cleanup left a window where a late passive
+  // effect called the now-deleted scrollTo on jsdom's stubless prototype:
+  // "el.scrollTo is not a function" in IT-167-012 on the slower runner).
   cleanup();
+  restoreScrollStubs();
 });
 
 function submit(text: string) {
