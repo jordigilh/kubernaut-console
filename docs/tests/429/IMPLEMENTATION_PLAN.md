@@ -6,7 +6,7 @@
 
 | Artifact | Value |
 |---|---|
-| Branch | `feat/429-canonical-forms` @ `8b53fdf` (based on `feat/397-terminal-followup`; **PR base is `feat/397-terminal-followup`, stacked under PR #428's parent line** — NOT main) |
+| Branch | `feat/429-canonical-forms` @ `8b53fdf` (based on `feat/397-terminal-followup`; **PR base is `feat/397-terminal-followup`, stacked under PR #428's parent line** — NOT main). **Deliberate divergence from the issue's "Branch from `origin/main`" discipline line, owner-visible:** the canonical forms this issue folds onto (#402's `rfc3339.ts`/`non-empty-string.ts`, #428's null-prototype `STATE_MAP` reference) exist in-tree ONLY on the `feat/397-terminal-followup` line (PR #428, merged there, not main) — branching from main would make the fold targets absent. Recorded for the owner's ratification on the issue. |
 | Canonical forms (in-tree) | `packages/ui-core/src/lib/rfc3339.ts` (`isValidRFC3339Timestamp`, `RFC3339_SHAPE`), `packages/ui-core/src/lib/non-empty-string.ts` (`nonEmptyString`), `packages/ui-core/src/console/session-transcript-read.ts:138` (the null-prototype `STATE_MAP` reference implementation) |
 | Fold targets | `console/executions-read.ts`, `console/execution-history-read.ts`, `console/audit-adapter.ts` |
 | Issue | jordigilh/kubernaut-console#429 (the #428 sibling-sweep receipts: clause (b) — pre-existing code outside #428's diff) |
@@ -27,11 +27,13 @@ Both siblings' private `isValidRfc3339` (executions-read.ts:151-166, execution-h
 | Minute 60 / second 60 (incl. leap seconds `23:59:60Z`) | rejected (parse is NaN — probed) | rejected | rejected (explicit + parse) | parity |
 | Comma fraction `10:00:00,123` | rejected (shape) | rejected (shape) | rejected (shape) | parity |
 | Out-of-range offset `+25:00`, `+99:99` | rejected (parse) | rejected (parse) | rejected (explicit range check AND parse) | parity |
+| Offset boundary `±24:00`, `+00:60` | rejected (parse NaN — probed) | rejected | rejected (explicit + parse) | parity |
+| Hour 24 with fraction `24:00:00.5Z` | rejected (parse NaN — probed) | rejected | rejected | parity |
 | Space separator / lowercase `t`/`z` permissive forms | accepted | accepted | accepted (normalized before parse) | parity — the family-wide disposition (rfc3339.ts header) |
 | Impossible calendar `2026-02-30`, `2026-13-45` | rejected (month/day/leap checks) | rejected | rejected (same algorithm) | parity |
 | Nanosecond fractions, offset-equality comparisons | untouched — `instantLess` (execution-history-read.ts:219) is a *comparator*, NOT the validator; **not folded**, UT-CONSOLE-381-118/119 unchanged | | | non-goal |
 
-The only acceptance flip is hour-24 on the executions family. The canonical's explicit clock-field checks are the strict layer the history sibling already carries (its own docstring at execution-history-read.ts:153-159 names exactly this rationale); the executions sibling never had them — the fold is the family-wide decision #429 exists to make. Receipt: probe output above; history suite already pins hour-24 rejection (UT-CONSOLE-381 line ~1049), executions suite pins nothing for hour 24.
+The only acceptance flip is hour-24 on the executions family. The canonical's explicit clock-field checks are the strict layer the history sibling already carries (its own docstring at execution-history-read.ts:153-159 names exactly this rationale); the executions sibling never had them — the fold is the family-wide decision #429 exists to make. **Family remains split post-fold (adversarial round-1 finding 4):** the six shape-only `RFC3339_PATTERN` siblings (policy-context-read.ts:101, policy-scope, clusters, investigations, resources, +verbatim copies) still accept hour-24 and `+24:00` (pinned by policy-context-read.test.ts:264,267) — that cross-family inconsistency is the #424-class non-goal below, receipted here so the residual is named, not silent. Receipt: probe output above; the history suite's hour-24 rejection cell (execution-history-read.test.ts:1049-1057, an unlabeled `it` outside the UT-CONSOLE-381-118/119 describes at :1135/:1180) already pins the rejection; the executions suite pins nothing for hour 24.
 
 Also deleted in both files: the now-unused private `RFC3339_PATTERN` const (each is referenced only by its private validator — verified by exact-match search).
 
@@ -69,7 +71,8 @@ Plain literal (audit-adapter.ts:80-89) lets `state: "__proto__"` resolve through
 |---|---|
 | `packages/ui-core/src/console/executions-read.ts` | Delete `RFC3339_PATTERN` + `isValidRfc3339`; `import { isValidRFC3339Timestamp } from "../lib/rfc3339"`; `asDate`/`validOptionalDate`/`parseEnvelope`/freshness checks call the canonical. Header note receipting the fold + the hour-24 delta. |
 | `packages/ui-core/src/console/execution-history-read.ts` | Same deletion/fold (its clock-field docstring rationale moves to the canonical's header, already there). `instantLess` untouched. |
-| `packages/ui-core/src/console/audit-adapter.ts` | Delete `const string`; `import { nonEmptyString } from "../lib/non-empty-string"`; replace all uses. `STATE_MAP` → null-prototype form. Header notes receipting both folds. |
+| `packages/ui-core/src/console/audit-adapter.ts` | Delete `const string`; `import { nonEmptyString } from "../lib/non-empty-string"`; replace all 17 uses (mapEvent 159-210, mapPage 230-273, mapNotFound 282, 400-handler 369). `STATE_MAP` → null-prototype form. Header notes receipting both folds. **Note:** `validRouteParameter(" ")` is deliberately TRUE today (routes.ts:213 keeps padded route segments addressable) — the fold's whitespace-id fail-closed is a DELIBERATE divergence from that helper's own scope, named here so the review trail shows it was weighed: the trim-gate is the audit family's identity decision, not a routes.ts change. |
+| `packages/ui-core/src/lib/rfc3339.ts`, `non-empty-string.ts` | Prose-only: the header "SIBLING NOTE" comments that named this consolidation as #424-class family debt are updated to point at #429 as the delivered fold. No behavior change. |
 | Tests | `executions-read.test.ts`, `execution-history-read.test.ts`, `audit-adapter.test.ts` — new cells per §4. |
 
 No changes to `rfc3339.ts`, `non-empty-string.ts`, or `session-transcript-read.ts` — the canonical forms are the destination, not the edit surface. (Their header "SIBLING NOTE" comments that named this consolidation as #424-class family debt are updated to point at #429 as the delivered fold — prose-only.)
