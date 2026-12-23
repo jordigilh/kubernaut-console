@@ -525,6 +525,23 @@ describe("IT-CONSOLE-313-BUDGET-3: the deadline sentinel cannot collide with a t
 // catch — the catch is canonical-form belt-and-braces; they stay green
 // with the catch removed, the invariant they pin does not.
 describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser rejects later)", () => {
+  it("positive control: the unhandledRejection spy wiring is exercised — a deliberate unhandled rejection IS captured", async () => {
+    // Without this arm the not.toHaveBeenCalled() assertions below are
+    // unfalsifiable (a spy that never fires proves nothing about the
+    // wiring). The deliberate rejection is absorbed by the process
+    // listener before vitest's own handler sees it (probed).
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      Promise.reject(new Error("deliberate positive control"));
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);

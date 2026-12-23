@@ -800,6 +800,23 @@ describe("isTerminalRemediationPhase (#389 — server vocabulary, distinct from 
 // PIN the no-unhandled-rejection invariant rather than discriminating the
 // noop catch; the string-sentinel cell is the one genuinely RED pre-fix.
 describe("UT-CONSOLE-424-005: late-loser race hygiene and the symbol sentinel (deadline wins, the loser rejects later)", () => {
+  it("positive control: the unhandledRejection spy wiring is exercised — a deliberate unhandled rejection IS captured", async () => {
+    // Without this arm the not.toHaveBeenCalled() assertions below are
+    // unfalsifiable (a spy that never fires proves nothing about the
+    // wiring). The deliberate rejection is absorbed by the process
+    // listener before vitest's own handler sees it (probed).
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      Promise.reject(new Error("deliberate positive control"));
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
     const unhandled = vi.fn();
     process.on("unhandledRejection", unhandled);
