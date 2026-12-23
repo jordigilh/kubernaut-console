@@ -1,6 +1,6 @@
 # Implementation Plan: #424 — deadline-race losing-promise + dead timeout-string pattern across the five console read adapters
 
-Status: ephemeral plan, **revision 3 — pre-implementation** (round-1 findings 1–7 folded in rev 2; round-2 findings 1–4 folded here: extraction rule, §2/§3 consistency, macrotask-flush pin. Round-2 verdict: no runtime-behavior findings; areas 2/3 held up).
+Status: ephemeral plan, **revision 3 — implemented and gated** (round-1 findings 1–7 folded in rev 2; round-2 findings 1–4 folded in rev 3; round-2 finding 6 refuted and corrected. Round-2 verdict: no runtime-behavior findings; areas 2/3 held up. Execution receipts: full suite 3106/3106, branches 90.41%, eslint 0 errors, strict dts build ✓, API-locations ✓, zero new tsc errors vs the main baseline, OCR pass 0 open findings round #0 — one signature-level waiver recorded for the non-discriminating pin cells per the §3 probe receipt).
 Session worktree: `429-family-debt`, branch `feat/424-deadline-race`, base `origin/main` @ `7125671`.
 Confidence score: **0.9**.
 
