@@ -1,0 +1,125 @@
+# Implementation Plan: #424 — deadline-race losing-promise + dead timeout-string pattern across the five console read adapters
+
+Status: ephemeral plan, **revision 1 — pre-implementation**.
+Session worktree: `429-family-debt`, branch `feat/424-deadline-race`, base `origin/main` @ `7125671`.
+Confidence score: **0.9**.
+
+## 0. Preflight conclusions (evidence-grounded, this checkout @ `7125671`)
+
+- **Reference implementation topology finding:** PR #428 (the #402 catch-up read) merged into
+  `feat/397-terminal-followup` (`8b53fdf`), **not `main`**. `session-transcript-read.ts`,
+  `src/lib/rfc3339.ts`, and `src/lib/non-empty-string.ts` do not exist on `origin/main` or this
+  branch. The reference pattern was therefore read from `origin/feat/402-catchup-read`
+  (`session-transcript-read.ts:417-588`): module-scoped `TIMEBOX` unique symbol, noop catch on
+  every raced losing promise (`tokenPromise.catch(() => undefined)` at :439,
+  `abortPromise.catch(...)` at :456, guarded body read at :582), symbol comparison
+  (`raceResult === TIMEBOX`, `body === TIMEBOX`). This does not block #424 — the fix pattern is
+  fully specified in the issue and verified against the reference source — but it **blocks #429**
+  (its canonical modules are absent from `main`; surfaced to the owner separately).
+- **Issue line-number drift:** the issue's site lines (`audit-adapter.ts:309/:320/:348/:353` etc.)
+  were receipted against a different tree state. The defect pattern is confirmed present at the
+  drifted positions below; every site was re-verified by reading this checkout's source.
+- **Per-file actual shapes (all five verified line-by-line):**
+  - `audit-adapter.ts` — **partially modernized**: already carries a unique-symbol `TIMEBOX`
+    deadline (:323-330) and live `=== TIMEBOX` guards (:341, :360). Remaining defects: unguarded
+    losing promises at :340 (token), :351-359 (the `consoleApiGet` call), :379 (`response.json()`);
+    dead string check `body === "timeout"` at :384 (the deadline resolves `TIMEBOX`, never the
+    string — the check is dead code; correctness rides on `|| timedOut`).
+  - `clusters-read.ts` — `readFleetClusters` uses a **rejecting** deadline
+    (`Promise<never>` reject, :143-149): a deadline-that-loses is disarmed by the `finally`
+    timer clear (:262) so it never rejects post-settlement ✓, but the LOSING work promises are
+    unguarded: :158-174 (the `consoleApiGet` call, raced against a rejecting deadline), :203
+    (`response.json()` — the `.catch(() => null)` sits on the RACE, not on the json loser).
+    `createClustersRead` uses a null-sentinel deadline (:300-302) with a LIVE `acquired === null`
+    check (:319) — no dead string; losing token promise at :308 unguarded.
+  - `executions-read.ts` — already symbol-based (`TIMEOUT` :120, deadline :717-723); guards live
+    (:768, :777, :783). Unguarded losers: :679-684 (token), :729-761 (`issued` transport),
+    :773 (`response.json()`).
+  - `execution-history-read.ts` — same family shape as executions (`TIMEOUT` :134): unguarded
+    losers at :859-864 (token), :900-917 (`issued`), :932 (`response.json()`).
+  - `investigations-read.ts` — the deadline resolves the **string literal `"timeout"`** (:482-488)
+    and the checks `read === "timeout"` / `body === "timeout"` (:519, :531) plus the three caller
+    checks (:559, :617, :655) are LIVE, not dead. Two defects: (1) unguarded losers at :464-467
+    (token), :494-517 (`issued`), :524 (`response.json()`); (2) the string sentinel makes a 200
+    JSON body that IS the string `"timeout"` indistinguishable from a deadline win — a genuine
+    misclassification, not just dead code.
+- **Timer hygiene verified:** every adapter clears its deadline timer in `finally`
+  (audit :391, clusters :262/:336, executions :705/:789, history :880/:955, investigations :537),
+  so deadline promises that LOSE never reject post-settlement — the exposure is on the WORK
+  promises (token / transport / body) only, exactly as the issue states.
+- **Baseline gates green at base:** five adapters' test files 409/409 pass; `npx eslint src`
+  0 errors (47 pre-existing warnings, untouched). Full suite + strict-dts build run at the
+  execution layer (machine load ~300; audit-live timeout flakes rerun before diagnosing).
+
+## 1. Scope decisions
+
+| # | Decision | Choice | Rationale |
+| --- | --- | --- | --- |
+| 1 | Losing-promise guard shape | `promise.catch(() => undefined);` attached to every raced work promise (token, transport, body) before it enters `Promise.race`, mirroring `session-transcript-read.ts:439/:456` verbatim | The #428 pattern; the noop catch marks the late rejection handled without touching the awaited race semantics |
+| 2 | audit-adapter dead string check (:384) | Replace `body === "timeout" \|\| timedOut` with `body === TIMEBOX \|\| timedOut` | Acceptance criterion; the string comparison can never fire (deadline resolves the symbol) — behavior identical, dead code removed |
+| 3 | investigations-read string sentinel | Convert to a module-scoped unique symbol `const TIMEOUT = Symbol("investigations-read-deadline")` (matching `executions-read.ts:120`); `send()` return union `\| "timeout"` → `\| typeof TIMEOUT`; update checks :519, :531, :559, :617, :655 | Acceptance criterion (symbol comparison, not string). Also fixes the real misclassification: a 200 JSON body of the string `"timeout"` currently reads as a deadline win; post-fix it flows to envelope validation and fails closed as invalid-response. Outer state vocabulary (unavailable + "timed out" messages) unchanged — frozen contract |
+| 4 | clusters-read null-sentinel deadline | **Kept as-is** (named divergence from the symbol pattern) | `acquired === null` is LIVE and sound (tokens are strings; null is unambiguous). Issue's dead-string criterion doesn't apply; converting would be churn outside the race-hygiene non-goal. Flagged for the owner; symbol uniformity can ride #429's family fold if desired |
+| 5 | clusters-read rejecting deadline | **Kept as-is**; add noop catches only to the work promises | The rejecting deadline is the intended win-path (race rejection → catch → honest unavailable); a losing deadline is disarmed by the `finally` timer clear (verified :262) — no exposure |
+| 6 | Sibling files outside the issue's five | `resources-read.ts`, `policy-context-read.ts`, `policy-scope-read.ts`, `workflows-read.ts` carry the SAME losing-promise exposure (verified: `resources-read.ts:246/:295/:389`, `policy-context-read.ts:299/:336/:434`, `policy-scope-read.ts:247/:278/:381`, `workflows-read.ts:213/:219/:394`) | Out of the issue's site list; **owner decision requested** — extend this PR or file a follow-up issue. Default: follow-up issue (keeps this PR the five-adapter scoped fix the issue ratifies) |
+| 7 | Commit discipline | RED cells first (commit the failing cells with quoted output), then the minimal GREEN fix per adapter family, then REFACTOR pass if the batch grows | Tier-1 receipts; RED confirmed pre-fix on the five D1 cells and the investigations D2 misclassification cell |
+
+## 2. Files (owned)
+
+1. `packages/ui-core/src/console/audit-adapter.ts` — noop catches :340, :351, :379; symbol check :384.
+2. `packages/ui-core/src/console/clusters-read.ts` — noop catches :158, :203 (json), :308.
+3. `packages/ui-core/src/console/executions-read.ts` — noop catches :679, :729 (`issued`), :773.
+4. `packages/ui-core/src/console/execution-history-read.ts` — noop catches :859, :900 (`issued`), :932.
+5. `packages/ui-core/src/console/investigations-read.ts` — TIMEOUT symbol; noop catches :464, :494, :524; sentinel checks updated (:519, :531, :559, :617, :655).
+6. The five sibling test files (`*.test.ts`) — one discriminating cell per adapter (§3).
+7. `docs/tests/424/IMPLEMENTATION_PLAN.md` — this plan (ratified on the issue).
+
+**Not owned / out of scope:** #397 follow-up payload handling in `audit-adapter.ts`
+(validate-and-throw discipline stands, per the issue's non-goals); the four sibling files
+beyond the five (§1 row 6); no state-vocabulary, budget, or mapping changes anywhere.
+
+## 3. Discriminating cells (RED → GREEN)
+
+All cells install `process.on("unhandledRejection", spy)` (the in-repo precedent:
+`ChatContainer.status-stream.test.tsx:1840-1866`), drive a deadline win with a small
+`timeoutMs`, then settle the losing promise's rejection LATE, flush microtasks/timers, and
+assert (a) the honest unavailable/timeout state and (b) the spy was never called. Pre-fix,
+(b) fails — the late rejection is unhandled — giving the RED receipt.
+
+| Cell (per adapter) | Line-level defect pinned | Losers probed in-cell |
+| --- | --- | --- |
+| `UT-CONSOLE-AUDIT-…` late-loser | unguarded losers :340/:351/:379 + dead check :384 | rejecting token provider; transport rejecting after deadline; stalling 200 body whose json rejects late; plus the dead-check hygiene assertion (`timedOut` masking) |
+| `UT-CONSOLE-CLUSTERS-…` late-loser | unguarded losers :158/:203/:308 | late-rejecting transport vs rejecting deadline; late-rejecting json under the `.catch(() => null)` race; late-rejecting token |
+| `UT-CONSOLE-EXECUTIONS-…` late-loser | unguarded losers :679/:729/:773 | same three-loser probe set against the symbol deadline |
+| `UT-CONSOLE-HISTORY-…` late-loser | unguarded losers :859/:900/:932 | same three-loser probe set |
+| `UT-CONSOLE-INVESTIGATIONS-…` late-loser + string-body | unguarded losers :464/:494/:524 AND the `"timeout"`-string-body misclassification | three-loser probe set, PLUS: a 200 response whose JSON body is the string `"timeout"` must read as invalid-response unavailable (RED pre-fix: it currently returns the timeout state) |
+
+Cell IDs follow each file's existing numbering; control objectives pinned in comments
+(FedRAMP AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late asynchronous work,
+ASVS V4/V5.1 fail-closed error handling). No synthetic coverage tests; the pyramid invariant
+holds (each cell verifies business-level honest-state behavior).
+
+## 4. Execution gates (all green before the pre-PR OCR pass)
+
+1. `cd packages/ui-core && pnpm test` — full suite (~3175 tests) green; audit-live timeout
+   flakes rerun once before diagnosing (machine load ~300).
+2. `npx eslint src` — 0 errors (the 47 baseline warnings unchanged).
+3. `pnpm run build` — the #342 strict dts gate (plain `tsc -b` misses it; ALWAYS this command).
+4. `node ../scripts/check-console-api-locations.py` from repo root.
+5. Coverage: ≥90% changed lines and ≥90% branches (vitest configured thresholds report).
+6. Pre-implementation adversarial review loop on this plan (fresh-context subagent, memory-
+   grounded) until no new addressable findings; post-implementation line-trace + adversarial
+   loop; then the OCR pass scoped `OCR_GATE_BASE=$(git merge-base HEAD origin/main)` =
+   `origin/main`, run WITHOUT `--ack` unless the owner authorizes it.
+
+## 5. Risks / named residuals
+
+- **Fake-timer interplay:** noop catches must attach to the WORK promise, never to the
+  deadline; attaching to the deadline would change race semantics in `clusters-read`
+  (rejecting deadline). Line-traced in §6 of the review loop.
+- **`consoleApiGet` double-settlement:** the generated client's promise is raced in one place
+  per adapter; a noop catch is additive and cannot alter the awaited path.
+- **investigations type ripple:** the `send()` union change touches three callers
+  (:559/:617/:655) — all local to the module, no exported-signature change; verified by the
+  strict dts build.
+- **Sibling residual (owner decision, §1 row 6):** the four out-of-scope files keep their
+  exposure until the follow-up lands.
