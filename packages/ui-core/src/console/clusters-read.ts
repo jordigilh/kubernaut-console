@@ -155,7 +155,10 @@ export async function readFleetClusters(
   try {
     let read: { response: Response; errorBody: unknown };
     try {
-      read = await Promise.race([
+      // The losing promise gets a noop catch so a late rejection after the
+      // (rejecting) deadline wins can never surface as unhandled (#424
+      // race hygiene; the same guard the json race carries below).
+      const requestPromise =
         request.kind === "list"
           ? consoleApiGet(client, LIST_PATH, {
               headers: { Accept: "application/json" },
@@ -169,9 +172,9 @@ export async function readFleetClusters(
               credentials: "same-origin",
               cache: "no-store",
               signal: controller.signal,
-            }),
-        deadline,
-      ]);
+            });
+      requestPromise.catch(() => undefined);
+      read = await Promise.race([requestPromise, deadline]);
     } catch {
       return outcome("unavailable", timedOut ? "Fleet registry read timed out." : "Fleet registry read failed.");
     }
@@ -200,7 +203,13 @@ export async function readFleetClusters(
       return outcome("unavailable", `Fleet registry read returned HTTP ${response.status}.`);
     }
 
-    const body: unknown = await Promise.race([response.json(), deadline]).catch(() => null);
+    // The losing promise gets a noop catch (#424 race hygiene); the
+    // `.catch(() => null)` on the race keeps the deadline's rejection
+    // mapping (the named §5 residual: "invalid response" on a body-read
+    // timeout — pre-existing behavior the #424 non-goals freeze).
+    const jsonPromise = response.json();
+    jsonPromise.catch(() => undefined);
+    const body: unknown = await Promise.race([jsonPromise, deadline]).catch(() => null);
     const envelope = parseEnvelope(body);
     if (envelope === null) {
       return outcome("unavailable", "Fleet registry read returned an invalid response.");
@@ -305,7 +314,10 @@ export function createClustersRead({ getToken, fetchImpl = globalThis.fetch.bind
       if (getToken) {
         let acquired: string | null;
         try {
-          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+          // The losing promise gets a noop catch (#424 race hygiene).
+          const tokenPromise = Promise.resolve(getToken());
+          tokenPromise.catch(() => undefined);
+          acquired = await Promise.race([tokenPromise, deadline]);
         } catch {
           // Token acquisition sits inside the fail-closed boundary: a
           // rejecting provider never escapes the read as an unhandled

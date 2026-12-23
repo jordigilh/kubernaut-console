@@ -184,6 +184,11 @@ export interface InvestigationsReadFactoryOptions {
 
 const DEFAULT_INVESTIGATIONS_TIMEOUT_MS = 10_000;
 
+// Unique deadline sentinel (#424): a symbol can never collide with a wire
+// value — a 200 body that IS the string "timeout" is an invalid response,
+// never a deadline win (the executions-read TIMEOUT discipline).
+const TIMEOUT = Symbol("investigations-read-deadline");
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -456,19 +461,31 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     | { route: "detail"; rrId: string }
     | { route: "workspace"; rrId: string };
 
-  async function send(request: CasesRoute, deadlineId: { timedOut: boolean }): Promise<{ ok: boolean; status: number; body: unknown } | "timeout"> {
+  async function send(request: CasesRoute, deadlineId: { timedOut: boolean }): Promise<{ ok: boolean; status: number; body: unknown } | typeof TIMEOUT> {
     const startedAt = Date.now();
     let token = "";
     if (getToken) {
+      let tokenTimeoutId: ReturnType<typeof setTimeout> | undefined;
       try {
+        // The losing promise gets a noop catch so a late rejection after
+        // the deadline wins can never surface as unhandled (#424 race
+        // hygiene; the same guard the transport and body races carry).
+        const tokenPromise = Promise.resolve(getToken());
+        tokenPromise.catch(() => undefined);
         const acquired = await Promise.race([
-          Promise.resolve(getToken()),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.max(1, budget - (Date.now() - startedAt)))),
+          tokenPromise,
+          new Promise<null>((resolve) => {
+            tokenTimeoutId = setTimeout(() => resolve(null), Math.max(1, budget - (Date.now() - startedAt)));
+          }),
         ]);
-        if (acquired === null || Date.now() - startedAt >= budget) return "timeout";
+        if (acquired === null || Date.now() - startedAt >= budget) return TIMEOUT;
         token = acquired;
       } catch {
         return { ok: false, status: 401, body: undefined };
+      } finally {
+        // The race timer is released on EVERY exit (the executions-read
+        // discipline) so no pending timer stacks past the read.
+        if (tokenTimeoutId !== undefined) clearTimeout(tokenTimeoutId);
       }
     }
     // Race the transport AND the body parse against the deadline: an
@@ -479,11 +496,11 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     const controller = new AbortController();
     const remaining = Math.max(1, budget - (Date.now() - startedAt));
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<"timeout">((resolve) => {
+    const deadline = new Promise<typeof TIMEOUT>((resolve) => {
       timeoutId = setTimeout(() => {
         deadlineId.timedOut = true;
         controller.abort();
-        resolve("timeout");
+        resolve(TIMEOUT);
       }, remaining);
     });
     try {
@@ -515,23 +532,28 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
                 cache: "no-store",
                 signal: controller.signal,
               });
+      // The losing promise gets a noop catch (#424 race hygiene).
+      issued.catch(() => undefined);
       const read = await Promise.race([issued, deadline]);
-      if (read === "timeout") return "timeout";
+      if (read === TIMEOUT) return TIMEOUT;
       const { response, errorBody } = read;
       let body: unknown = undefined;
       if (response.ok) {
         try {
-          body = await Promise.race([response.json(), deadline]);
+          // The losing promise gets a noop catch (#424 race hygiene).
+          const jsonPromise = response.json();
+          jsonPromise.catch(() => undefined);
+          body = await Promise.race([jsonPromise, deadline]);
         } catch {
           body = undefined;
         }
       } else {
         body = errorBody;
       }
-      if (body === "timeout") return "timeout";
+      if (body === TIMEOUT) return TIMEOUT;
       return { ok: response.ok, status: response.status, body };
     } catch {
-      if (deadlineId.timedOut) return "timeout";
+      if (deadlineId.timedOut) return TIMEOUT;
       return { ok: false, status: 0, body: undefined };
     } finally {
       if (timeoutId !== undefined) clearTimeout(timeoutId);
@@ -556,7 +578,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
       request.cursor !== undefined ? { route: "list", cursor: request.cursor } : { route: "list" },
       deadlineId,
     );
-    if (response === "timeout") return { status: "unavailable", message: "The recorded-investigations read timed out." };
+    if (response === TIMEOUT) return { status: "unavailable", message: "The recorded-investigations read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, false);
       if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
@@ -614,7 +636,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     }
     const deadlineId = { timedOut: false };
     const response = await send({ route: "detail", rrId: id }, deadlineId);
-    if (response === "timeout") return { status: "unavailable", message: "The recorded-case read timed out." };
+    if (response === TIMEOUT) return { status: "unavailable", message: "The recorded-case read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, true);
       if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
@@ -652,7 +674,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     }
     const deadlineId = { timedOut: false };
     const response = await send({ route: "workspace", rrId: id }, deadlineId);
-    if (response === "timeout") return { status: "unavailable", message: "The workspace-relationship read timed out." };
+    if (response === TIMEOUT) return { status: "unavailable", message: "The workspace-relationship read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, true);
       if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
