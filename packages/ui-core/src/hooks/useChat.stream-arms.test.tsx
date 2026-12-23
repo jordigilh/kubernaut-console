@@ -492,4 +492,64 @@ describe("useChat stream-event residual arms (#199)", () => {
     expect(result.current.clearHistory()).toBe(false);
     expect(store.clearConversationSnapshot).toHaveBeenCalled();
   });
+
+  it("UT-CONSOLE-199-022: a peer-kept snapshot discard surfaces the peer-kept notice, not storage degradation", () => {
+    // Control objective: SOC2 CC6.1 / #167 conversation-history contract —
+    // the discard tri-state routes its notices correctly. Named defect: if
+    // the skipped-peer branch is misrouted (to onDegraded or dropped), a
+    // fresh peer claim (another tab keeps the drawer) is reported as a
+    // storage failure (or not at all), and the local reset still proceeds
+    // — only `failed` aborts (Round 15 A2, review 6374708954).
+    const onPeerKept = vi.fn();
+    const onDegraded = vi.fn();
+    const store = {
+      load: () => null,
+      save: () => true,
+      clearConversationSnapshot: vi.fn(() => "skipped-peer" as const),
+      close: () => {},
+      reopen: () => {},
+      isClosed: () => false,
+    };
+    const history = { store, restored: null, getDraft: () => "", onPeerKept, onDegraded };
+
+    const { result } = renderHook(() => {
+      const [session] = useState(() => createPageChatSession());
+      return useChatWithSession(session, history);
+    });
+
+    expect(result.current.clearHistory()).toBe(true);
+    expect(store.clearConversationSnapshot).toHaveBeenCalled();
+    expect(onPeerKept).toHaveBeenCalledTimes(1);
+    expect(onDegraded).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-199-023: an unreadable-claims discard surfaces the storage-degradation notice, not the peer-kept notice", () => {
+    // Control objective: SOC2 CC6.1 / #167 conversation-history contract —
+    // the discard tri-state routes its notices correctly. Named defect: if
+    // the skipped-unreadable branch is misrouted to onPeerKept, an
+    // unreadable claims map (no peer known to exist) shows the peer-kept
+    // banner — a wrong operator instruction for the wrong failure mode;
+    // the reset must still proceed (Round 15 A2, review 6374708954).
+    const onPeerKept = vi.fn();
+    const onDegraded = vi.fn();
+    const store = {
+      load: () => null,
+      save: () => true,
+      clearConversationSnapshot: vi.fn(() => "skipped-unreadable" as const),
+      close: () => {},
+      reopen: () => {},
+      isClosed: () => false,
+    };
+    const history = { store, restored: null, getDraft: () => "", onPeerKept, onDegraded };
+
+    const { result } = renderHook(() => {
+      const [session] = useState(() => createPageChatSession());
+      return useChatWithSession(session, history);
+    });
+
+    expect(result.current.clearHistory()).toBe(true);
+    expect(store.clearConversationSnapshot).toHaveBeenCalled();
+    expect(onDegraded).toHaveBeenCalledTimes(1);
+    expect(onPeerKept).not.toHaveBeenCalled();
+  });
 });

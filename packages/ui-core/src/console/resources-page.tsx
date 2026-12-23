@@ -23,6 +23,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, validRouteParameter, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
 import type { ManagedResourceRecord, ManagedScopeRecord, ResourcesReadOutcome, ResourcesRequest } from "./resources-read";
@@ -259,10 +260,10 @@ export function ResourcesPage({ route, topology, access, navigate, readResources
   };
 
   if (!access.includes("resources")) {
-    return <ReadStatePanel label="Managed resources read" state={{ status: "forbidden", message: "The managed-resources area is not available." }} />;
+    return <ForbiddenScreen label="Managed resources read" message="The managed-resources area is not available." />;
   }
 
-  return <div className="kn-console-resources" data-read-state={combined?.status ?? current.status}>
+  return <div className="kn-console-screen kn-console-resources" data-read-state={combined?.status ?? current.status}>
     <header><h1>{detail ? "Resource detail" : "Managed resources"}</h1><p>Authorized managed-resource identity and effective scope, including recorded exclusions; not every Kubernetes object.</p></header>
     {!detail && filter !== undefined && filter.trim() !== "" && request.clusterId === filter && <p>Cluster filter: {filter}</p>}
     {detail && <p><a href={listHref(filter)} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(listHref(filter)); } }}>Back to managed resources{filter !== undefined && request.clusterId === filter ? ` (${filter})` : ""}</a></p>}

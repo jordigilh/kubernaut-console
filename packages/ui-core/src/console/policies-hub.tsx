@@ -11,6 +11,7 @@
 // screen mutates, tests or deploys policy.
 
 import { ReadStatePanel } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import type { NavigationId } from "./registry";
 import type { PolicyContextReadOutcome } from "./policy-context-read";
@@ -33,7 +34,7 @@ export function PoliciesHubScreen({ route, access, navigate, readPolicyContext }
   void route; // The hub has no route parameters.
   const policyAccess = access.includes("policies");
   if (!policyAccess) {
-    return <ReadStatePanel label="Policies read" state={{ status: "forbidden", message: "The policies area is not available." }} />;
+    return <ForbiddenScreen label="Policies read" message="The policies area is not available." />;
   }
   const link = (path: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (plainClick(event)) {
@@ -44,7 +45,7 @@ export function PoliciesHubScreen({ route, access, navigate, readPolicyContext }
   const scopePath = formatConsoleRoute("policies.scope");
   const contextPath = formatConsoleRoute("policies.context");
   const auditPath = formatConsoleRoute("governance.audit");
-  return <div className="kn-console-policies-hub">
+  return <div className="kn-console-screen kn-console-policies-hub">
     <header><h1>Policies &amp; audit</h1><p>Read-only governance context. Policy ownership and scope are separate from audit access.</p></header>
     <div className="kn-console-policies-grid">
       <section className="kn-console-card">

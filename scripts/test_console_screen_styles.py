@@ -26,6 +26,18 @@ GREEN_CSS = """.kn-console-screen{padding:1rem}
 .kn-approval-console{display:flex}
 .kn-approval-panel{border:1px solid}
 .kn-workflows-page table{width:100%}
+.kn-executions-live .kn-executions-live-block>p{margin:0}
+.kn-exec-verification{display:grid}
+.kn-history-detail .kn-history-detail-view>p{margin:0}
+.kn-investigations-live table{width:100%}
+.kn-inv-workspace-view{display:grid}
+.kn-console-policies-hub .kn-console-policies-grid{display:grid}
+.kn-console-policy-context .kn-console-policy-context-grid{display:grid}
+.kn-console-policy-scope .kn-console-policy-scope-list{display:grid}
+.kn-audit-query{display:flex}
+.kn-console-resources .kn-console-resources-list{display:grid}
+.kn-console-administration .kn-console-administration-grid{display:grid}
+.kn-console-settings .kn-foundation-read>p:last-child{margin:0}
 .kn-chat{color:red}
 .kn-inv-case{display:grid}
 .kn-scope-visual{display:block}
@@ -108,17 +120,22 @@ def evaluate(manifest, css, sources=None, screen_ids=None, css_files=None, reach
 
 class GreenPathTests(unittest.TestCase):
     def test_current_manifest_and_partial_bundle_pass_landing_green(self) -> None:
-        """Today's reality: 18 pending tokens remain (17 screens plus the
-        shared kn-console-screen class; 15 tokens with no CSS yet, 3 --
-        investigations.list, workflows.catalog, workflows.detail -- with
-        partial shipped CSS tracked for their screen-level styling).
-        investigations.case and clusters.list/detail graduated in #355 (their
-        hooks are styled by the fixture-investigations / fixture-scope-visual
-        stylesheets bundled from the standalone entry)."""
+        """End state (#354 complete): every hook-contract token ships —
+        pending is empty. The graduated history: investigations.case and
+        clusters.list/detail in #355; the shared kn-console-screen shell
+        in #399 (PR 1); the workflows/executions family in #401 (PR 2);
+        investigations.list/workspace in #404 (PR 3); the governance
+        family in #408 (PR 4); resources/administration/settings in PR 5.
+        The hook contract is now hard for every screen: removing a rule
+        fails CI with no pending escape hatch left."""
         self.assertEqual(evaluate(manifest_with(), GREEN_CSS), [])
 
-    def test_fully_shipped_bundle_passes_without_pending(self) -> None:
-        self.assertEqual(evaluate(manifest_with(pending_overrides={}, drop_pending=set(manifest_with()["pending"])), FULL_CSS), [])
+    def test_fully_shipped_bundle_passes(self) -> None:
+        # #354 complete: pending is empty, so the green-path state and the
+        # fully-shipped state coincide — this pin keeps the FULL_CSS
+        # bundle (every hook with an isolated rule) passing alongside the
+        # composed GREEN_CSS above.
+        self.assertEqual(evaluate(manifest_with(), FULL_CSS), [])
 
 
 class HookContractTests(unittest.TestCase):
@@ -127,7 +144,10 @@ class HookContractTests(unittest.TestCase):
         errors = evaluate(manifest_with(), GREEN_CSS, screen_ids=ids)
         self.assertTrue(any("missing: ['settings.platform']" in e for e in errors), errors)
 
-    def test_hook_vanished_from_source_fails_even_while_pending(self) -> None:
+    def test_hook_vanished_from_source_fails(self) -> None:
+        # Shipped or pending alike, a hook class that stops mounting in
+        # source fails loudly (with pending empty since #354 completed,
+        # this exercises the hard-contract case).
         sources = {k: v.replace("kn-investigations-live", "") for k, v in SOURCES.items()}
         errors = evaluate(manifest_with(), GREEN_CSS, sources=sources)
         self.assertTrue(any("kn-investigations-live" in e and "not mounted" in e for e in errors), errors)
@@ -140,7 +160,7 @@ class HookContractTests(unittest.TestCase):
 
     def test_combinator_and_functional_pseudo_selectors_count(self) -> None:
         """Review comment 4934361635: minified combinators, id selectors and
-        functional pseudo-classes must count once a screen leaves pending."""
+        functional pseudo-classes must count as rules for shipped tokens."""
         for css in (".kn-overview>.child{}", ".kn-overview+.x{}", ".kn-overview~.y{}",
                     ":is(.kn-overview){}", ":where(.kn-overview){}", ".kn-overview#main{}"):
             self.assertEqual(CHECK.selector_rules(css, "kn-overview"), 1, css)
@@ -403,16 +423,31 @@ class HookContractTests(unittest.TestCase):
 
 
 class PendingShrinkTests(unittest.TestCase):
+    """The anti-regression rules around `pending` (a token may graduate only
+    by landing CSS; a pending entry needs an integer tracking issue),
+    exercised on a SYNTHETIC token now that #354 is complete and the real
+    manifest carries no pending entries: administration is stripped from
+    the fixture bundle to stand in for an unshipped screen."""
+
+    ADMINISTRATION_CSS = GREEN_CSS.replace(
+        ".kn-console-administration .kn-console-administration-grid{display:grid}\n", "")
+
+    def test_token_without_css_passes_while_pending(self) -> None:
+        errors = evaluate(manifest_with(pending_overrides={"administration": 354}), self.ADMINISTRATION_CSS)
+        self.assertEqual(errors, [])
+
     def test_pending_entry_removed_without_css_fails(self) -> None:
-        errors = evaluate(manifest_with(drop_pending={"administration"}), GREEN_CSS)
+        errors = evaluate(manifest_with(), self.ADMINISTRATION_CSS)
         self.assertTrue(any("administration" in e and "no rules" in e for e in errors), errors)
 
     def test_pending_entry_without_issue_number_fails(self) -> None:
-        errors = evaluate(manifest_with(pending_overrides={"administration": "later"}), GREEN_CSS)
+        errors = evaluate(manifest_with(pending_overrides={"administration": "later"}), self.ADMINISTRATION_CSS)
         self.assertTrue(any("administration" in e and "tracking issue number" in e for e in errors), errors)
 
     def test_pending_may_shrink_once_css_lands(self) -> None:
-        errors = evaluate(manifest_with(drop_pending={"administration"}), FULL_CSS)
+        # The real end state: administration ships (GREEN_CSS) and carries
+        # no pending entry — and no error.
+        errors = evaluate(manifest_with(), GREEN_CSS)
         self.assertFalse(any("administration" in e for e in errors), errors)
 
 

@@ -13,7 +13,16 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+// #420 (HIGH, sig 0e94e21e0c096de0): `React.ContextType` below previously
+// resolved through @types/react's UMD global (`export as namespace React`).
+// tsc never flagged it because a UMD-global namespace is LEGAL in type
+// position (TS2686 fires only on value usage) — the file compiles clean at
+// the 7518d5a baseline, so this was NOT a test-file-baseline miss. It is
+// still an undeclared dependency on the ambient global; the named import
+// makes the reference explicit and lint-observable.
+import type { ContextType } from "react";
 import { ChatPresenter, ChatOwnerContext, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { followupFetchStub } from "./followup-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import type { A2AEvent } from "../lib/a2a-types";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
@@ -45,47 +54,18 @@ const mockStreamA2A = vi.mocked(streamA2A);
 const mockSubscribeStatus = vi.mocked(subscribeRRStatus);
 const mockCallMcpTool = vi.mocked(callMcpTool);
 
-const INITIALIZE_RESULT = {
-  protocolVersion: "2025-03-26",
-  capabilities: {},
-  serverInfo: { name: "kubernaut-af", version: "1.0.0" },
-};
-
-type CapturedRequest = { method: string; body: Record<string, unknown>; headers: Record<string, string> };
-
 type StatusStreamOpts = Parameters<typeof subscribeRRStatus>[1];
 
-function followupTransport() {
-  const requests: CapturedRequest[] = [];
-  let override: () => Record<string, unknown> = () => ({ rr_id: "rr-test-001", answer: "as of terminal: the pod restarted" });
-  const fetchMock = vi.fn(async (_url: string | URL | RequestInfo, init?: RequestInit) => {
-    const method = String(init?.method ?? "POST");
-    // A DELETE carries no body — record it without parsing (an earlier
-    // harness version parsed unconditionally and THREW on DELETE, making
-    // every zero-DELETE assertion vacuously pass).
-    if (method === "DELETE") {
-      requests.push({ method, body: {}, headers: (init?.headers ?? {}) as Record<string, string> });
-      return new Response("{}", { status: 200 });
-    }
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    requests.push({ method, body, headers: (init?.headers ?? {}) as Record<string, string> });
-    if (body.method === "initialize") {
-      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: INITIALIZE_RESULT }), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "mcp-session-id": "sess-fu-1" },
-      });
-    }
-    if (body.method === "notifications/initialized") return new Response("{}", { status: 200 });
-    return new Response(JSON.stringify({
-      jsonrpc: "2.0",
-      id: body.id,
-      result: { content: [{ type: "text", text: JSON.stringify(override()) }] },
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
-  });
+// Grounded round-7 (F4): followupTransport delegates to the shared
+// followupFetchStub (one home for the wire-shape recording rules); the
+// initializeStatus override, mutable setAnswer, and header recording stay
+// expressible through its options.
+function followupTransport(options?: { initializeStatus?: number }) {
+  const stub = followupFetchStub({ sessionId: "sess-fu-1", ...(options?.initializeStatus !== undefined ? { initializeStatus: options.initializeStatus } : {}) });
   return {
-    requests,
-    fetchMock,
-    setAnswer: (value: Record<string, unknown>) => { override = () => value; },
+    requests: stub.requests,
+    fetchMock: stub.fetchMock,
+    setAnswer: stub.setAnswer,
   };
 }
 
@@ -123,6 +103,46 @@ async function driveToTerminal() {
   });
 }
 
+/**
+ * OCR round-2 32f64c7: ONE stub-owner factory shared by UT-010b and
+ * UT-015 — the two 60-line literals differed only in the follow-up and
+ * restored fields and could silently diverge.
+ */
+const buildStubOwner = (overrides: Record<string, unknown>) => {
+  const refs = { current: null } as unknown as { current: HTMLElement | null };
+  return {
+    messages: [], isStreaming: false, error: undefined, connectionStatus: "connected",
+    investigationStartTime: undefined, currentPhase: "complete", investigationEngaged: true,
+    rrId: "fixture/rr-1", effectiveRrId: "fixture/rr-1", statusConnection: "connected", statusMetadata: undefined,
+    bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
+    cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
+    userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
+    scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
+    handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
+    programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
+    cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
+    showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
+    handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
+    canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
+    handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
+    workflowActionTaken: false, pendingWorkflowSelection: null, pendingApprovalDecisionRars: new Set<string>(),
+    workflowResetToken: 0, handleClearHistory: () => {}, confirmClear: () => {}, handleSignOut: () => {},
+    cancelStream: () => {}, restoredReadOnly: false, restoredInterrupted: false, historyDegraded: false,
+    peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
+    followupArmed: true, followupBlocked: undefined, followupPreparing: true, followupRestoredNotice: undefined,
+    ...overrides,
+    // OCR round-4 (medium): the cast names the TARGET contract
+    // (ContextType) instead of `as never`, but it is still a deliberate
+    // escape hatch — this is a PARTIAL stub (the presenter only reads the
+    // fields it renders), so it cannot be fully type-checked without
+    // listing all 60+ fields. `as unknown as` documents that intent; the
+    // render-level assertions below are the real shape guard (a typo'd or
+    // renamed field fails the test, not the compiler).
+    // #420: `ContextType` is imported by name (see the import note above) —
+    // the cast no longer rides the React UMD global.
+  } as unknown as ContextType<typeof ChatOwnerContext>;
+};
+
 describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routing", () => {
   let statusOpts: StatusStreamOpts | undefined;
 
@@ -143,6 +163,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     cleanup();
   });
 
@@ -199,8 +220,112 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     await driveToTerminal();
     const a2aCalls = mockStreamA2A.mock.calls.length;
     expect(a2aCalls).toBeGreaterThan(0);
+    // OCR round-3 medium: dispatch a SECOND send while the pane is still non-terminal — ensureInitialized is lazy, so a single send cannot discriminate arming; a second send proves the composer stays A2A and the follow-up class never initializes.
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "another question" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(mockStreamA2A.mock.calls.length).toBe(a2aCalls + 1);
     // No follow-up session class ever initialized on a non-terminal pane.
     expect(transport.requests.filter((r) => r.body.method === "initialize")).toHaveLength(0);
+  });
+
+  it("IT-CONSOLE-397-010c: a read-only follow-up question does not disarm the latched terminal binding (CodeRabbit PR #407 Major)", async () => {
+    const transport = followupTransport();
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    const a2aBefore = mockStreamA2A.mock.calls.length;
+
+    // A READ-ONLY question on an autonomous transcript (no RCA/options/
+    // approval) makes isInvestigationEngaged false — the latch must keep
+    // the follow-up session armed (the old triple-based arming disarmed
+    // here, killing the live session mid-conversation).
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "show alerts recorded for this investigation" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => {
+      const toolCalls = transport.requests.filter((r) => r.body.method === "tools/call");
+      expect(toolCalls).toHaveLength(1);
+      expect((toolCalls[0].body.params as { arguments: { question: string } }).arguments.question).toBe("show alerts recorded for this investigation");
+    });
+    expect(mockStreamA2A.mock.calls.length).toBe(a2aBefore);
+
+    // And the NEXT question still routes to the follow-up session — the
+    // binding survived the classification flip.
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "and what did you check?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(2));
+    expect(mockStreamA2A.mock.calls.length).toBe(a2aBefore);
+  });
+
+  it("IT-CONSOLE-397-010d: a failed clear then the empty-conversation retry disarms follow-up mode (CodeRabbit PR #407 round 2 Major)", async () => {
+    const transport = followupTransport();
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+    // The follow-up session is live and latched.
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "what changed?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
+
+    // First clear FAILS at fresh-context allocation — messages are already
+    // wiped locally (useChat clears them before the failure), and the
+    // confirmClear success branch (which resets the latch) does not run.
+    const randomUUID = vi.spyOn(crypto, "randomUUID").mockImplementationOnce(() => {
+      throw new Error("randomness unavailable");
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Clear history" }));
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    await waitFor(() => expect(screen.getByText(/Unable to clear conversation history|fresh conversation context/i)).toBeVisible());
+    await act(async () => { void vi.advanceTimersByTimeAsync(600); });
+
+    // The RETRY lands in the empty-conversation branch (messages.length===0)
+    // and SUCCEEDS — it must reset the latched terminal binding exactly
+    // like confirmClear. Without the fix the latch survives over the wiped
+    // transcript and the next send would route to the follow-up session.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    const a2aBefore = mockStreamA2A.mock.calls.length;
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "a brand new investigation" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(mockStreamA2A.mock.calls.length).toBeGreaterThan(a2aBefore);
+    expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(1);
+    randomUUID.mockRestore();
   });
 
   it("IT-CONSOLE-397-012: a not-found RR never arms follow-up mode", async () => {
@@ -211,17 +336,28 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     });
 
     renderChat();
-    // isTerminal arms on the not-found path too — the arming gate must
-    // exclude it (round-2 finding 6). A SEND is attempted (a silent no-op
-    // must fail this cell — post-implementation review, test finding 2):
-    // it routes to the A2A path (the honest new-investigation alternative)
-    // and NEVER initializes a follow-up session class.
-    await act(async () => { statusOpts?.onNotFound?.(); });
-    await act(async () => { void vi.advanceTimersByTimeAsync(300); });
+    // The FIRST send creates the subscription the not-found verdict must
+    // arrive on (CodeRabbit PR #407: injecting not-found before any send
+    // was a no-op — statusOpts was still undefined, so the cell never
+    // exercised the exclusion).
     const input = screen.getByRole("textbox", { name: /type your message/i });
-    const a2aBefore = mockStreamA2A.mock.calls.length;
     await act(async () => {
       fireEvent.change(input, { target: { value: "investigate the workload" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalled();
+    // isTerminal arms on the not-found path too — the arming gate must
+    // exclude it (round-2 finding 6). A second send is ATTEMPTED and
+    // verified dispatched (never a silent no-op): it routes A2A (the
+    // honest new-investigation alternative) and NEVER initializes a
+    // follow-up session class.
+    await act(async () => { statusOpts?.onNotFound?.(); });
+    await act(async () => { void vi.advanceTimersByTimeAsync(300); });
+    const a2aBefore = mockStreamA2A.mock.calls.length;
+    expect(a2aBefore).toBeGreaterThan(0);
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate again" } });
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       await vi.advanceTimersByTimeAsync(600);
     });
@@ -240,8 +376,8 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     await driveToTerminal();
     await act(async () => { statusOpts?.onTerminal?.("Completed"); });
 
-    // 8193 UTF-8 bytes via multi-byte characters (each 'ü' is 2 bytes).
-    const oversize = "ü".repeat(4100) + "x";
+    // 8193 UTF-8 bytes — exactly one over the 8192 budget (4096 two-byte 'ü' + 1 ASCII).
+    const oversize = "ü".repeat(4096) + "x";
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: oversize } });
@@ -251,16 +387,74 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     // The refusal is typed and local — no tools/call frame was ever sent.
     await waitFor(() => expect(screen.getByText(/exceeds the follow-up 8192-byte limit/)).toBeVisible());
     expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(0);
+    // Grounded round-9 (corpus ruling — #394 §8: unsent text is not
+    // captured): no user bubble enters the transcript (the textarea
+    // holding the restored draft is excluded from the bubble check — in
+    // jsdom ByText matches it); the restored DRAFT is the sole record.
+    expect(screen.queryAllByText(oversize).filter((el) => el.tagName !== "TEXTAREA")).toHaveLength(0);
+    expect(input).toHaveValue(oversize);
+    // The refusal consumed no rate-limit budget: an immediate resubmit of
+    // a SHORTENED question dispatches (the refusal instructs exactly that).
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "shortened question" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    await waitFor(() => expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(1));
+  });
+
+  it("OCR 0aec7ac: a question of exactly 8192 UTF-8 bytes passes the budget boundary (> vs >=) and is dispatched", async () => {
+    const transport = followupTransport();
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    // Exactly 8192 UTF-8 bytes: 4096 two-byte 'ü' characters. The budget
+    // is > (over-budget refused), not >= (at-budget refused).
+    const exact = "ü".repeat(4096);
+    expect(new TextEncoder().encode(exact).byteLength).toBe(8192);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: exact } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    const toolCalls = transport.requests.filter((r) => r.body.method === "tools/call");
+    expect(toolCalls).toHaveLength(1);
+    expect((toolCalls[0].body.params as { arguments: { question: string } }).arguments.question).toBe(exact);
+    await waitFor(() => expect(screen.getByText(/as of terminal: the pod restarted/)).toBeVisible());
   });
 
   it("UT-CONSOLE-397-040: an in-flight follow-up query is aborted by the next send and its late answer never renders", async () => {
     const transport = followupTransport();
     // The first tools/call hangs until the test resolves it.
     let resolveFirst: ((value: Response) => void) | undefined;
+    // #420 (medium): the hanging wire request HONORS the threaded per-send
+    // signal — the abort is recorded when the superseding send fires it, so
+    // the abort fence is observable ON THE WIRE, not just in the transcript.
+    // (The rejection-side semantics of an aborted fetch are pinned in
+    // mcp-client.followup.test.ts's r5008691593 stalled-body cells; here the
+    // hang is deliberately KEPT alive past the abort so the fence's
+    // late-result discard half below stays discriminating.)
+    let firstCallAborted = false;
     const firstCall = new Promise<Response>((resolve) => { resolveFirst = resolve; });
     const fetchMock = vi.fn(async (url: string | URL | RequestInfo, init?: RequestInit) => {
+      // #420: a bodiless DELETE /mcp (dispose) must be recorded by the
+      // transport WITHOUT parsing — unconditional JSON.parse here would
+      // throw on it (the exact harness-bug class the transport's own
+      // guard documents, see followupTransport).
+      const method = String(init?.method ?? "POST");
+      if (method === "DELETE" || !init?.body) return transport.fetchMock(url, init);
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if (body.method === "tools/call" && (body.params as { arguments?: { question?: string } })?.arguments?.question === "slow question") {
+        const signal = init?.signal as AbortSignal | undefined;
+        if (signal?.aborted) firstCallAborted = true;
+        else signal?.addEventListener("abort", () => { firstCallAborted = true; }, { once: true });
         return firstCall;
       }
       return transport.fetchMock(url, init);
@@ -280,8 +474,9 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       await vi.advanceTimersByTimeAsync(1500);
     });
-    // A second send supersedes the hanging one (the branch's abortRef
-    // controller aborts it — the pane-close/dispose fence of the same seam).
+    // A second send supersedes the hanging one: its abort fence aborts the
+    // IN-FLIGHT wire request via the threaded per-send signal and the late
+    // result is discarded (UT-040 pins both halves).
     transport.setAnswer({ rr_id: "rr-test-001", answer: "second answer" });
     await act(async () => {
       fireEvent.change(input, { target: { value: "fast question" } });
@@ -289,6 +484,9 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
       await vi.advanceTimersByTimeAsync(1500);
     });
     await waitFor(() => expect(screen.getByText(/second answer/)).toBeVisible());
+    // #420: the wire-abort half of the pin — the superseding send's abort
+    // fence fired the in-flight request's per-send signal.
+    await waitFor(() => expect(firstCallAborted).toBe(true));
 
     // The first query resolves LATE with its own answer — the abort fence
     // keeps it out of the transcript entirely.
@@ -305,16 +503,10 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   });
 
   it("IT-CONSOLE-397-041: an authentication rejection (replayed principal) renders forbidden honestly and never reaches A2A (AC-6)", async () => {
-    const transport = followupTransport();
-    const fetchMock = vi.fn(async (url: string | URL | RequestInfo, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      if (body.method === "initialize") {
-        // A different principal replaying the session id: 403.
-        return new Response("{}", { status: 403, headers: { "Content-Type": "application/json" } });
-      }
-      return transport.fetchMock(url, init);
-    });
-    vi.stubGlobal("fetch", fetchMock);
+    // Grounded round-5: the SHARED transport with the initialize-status
+    // override — no bespoke fetchMock harness (sibling parity).
+    const transport = followupTransport({ initializeStatus: 403 });
+    vi.stubGlobal("fetch", transport.fetchMock);
     mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
     });
@@ -342,38 +534,25 @@ describe("UT-CONSOLE-397-010b: the armed-but-unpublished window disables the sen
     // transient that RTL's act flushes synchronously, so the presenter
     // state is pinned via the same minimal-owner harness as UT-015; the
     // owner-side submitInput guard (ChatContainer "Preparing the follow-up
-    // session") backstops a keyboard-path send.
-    const refs = { current: null } as unknown as { current: HTMLElement | null };
-    const stub = {
-      messages: [], isStreaming: false, error: undefined, connectionStatus: "connected",
-      investigationStartTime: undefined, currentPhase: "complete", investigationEngaged: true,
-      rrId: "fixture/rr-1", effectiveRrId: "fixture/rr-1", statusConnection: "connected", statusMetadata: undefined,
-      bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
-      cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
-      userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
-      scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
-      handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
-      programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
-      cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
-      showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
-      handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
-      canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
-      handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
-      workflowActionTaken: false, pendingWorkflowSelection: null, pendingApprovalDecisionRars: new Set<string>(),
-      workflowResetToken: 0, handleClearHistory: () => {}, confirmClear: () => {}, handleSignOut: () => {},
-      cancelStream: () => {}, restoredReadOnly: false, restoredInterrupted: false, historyDegraded: false,
-      peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
-      followupArmed: true, followupBlocked: undefined, followupPreparing: true, followupRestoredNotice: undefined,
-    };
-    render(
-      <ChatOwnerContext.Provider value={stub as never}>
+    // session") backstops a keyboard-path send. CodeRabbit PR #407: a
+    // NONEMPTY input for both arms so toBeDisabled pins the preparing
+    // term, not !input.trim().
+    const buildOwner = (input: string, preparing: boolean) =>
+      buildStubOwner({ input, followupPreparing: preparing });
+    const view = render(
+      <ChatOwnerContext.Provider value={buildOwner("a question", true)}>
         <ChatPresenter />
       </ChatOwnerContext.Provider>,
     );
-    fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "a question" } });
     const button = screen.getByRole("button", { name: "Send message" });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute("data-followup-preparing", "true");
+    view.rerender(
+      <ChatOwnerContext.Provider value={buildOwner("a question", false)}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
     cleanup();
   });
 });
@@ -422,13 +601,16 @@ describe("UT-CONSOLE-397-040b: follow-up class disposal mirrors the investigatio
     await waitFor(() => expect(screen.getByText(/as of terminal: the pod restarted/)).toBeVisible());
     transport.requests.length = 0;
 
-    // Pane close: BOTH session classes dispose; the follow-up class's
-    // DELETE carries its own held id (sess-fu-1) on a current lifecycle.
+    // #420: pane close tears down BOTH session classes, but only the
+    // follow-up class is wire-observable here — the investigation client
+    // rides the module-mocked callMcpTool (its fetch is never stubbed into
+    // this transport), so exactly ONE DELETE can appear on the wire: the
+    // follow-up class's own disposal, carrying its held id (sess-fu-1) on
+    // a current lifecycle.
     unmount();
     const deletes = transport.requests.filter((r) => r.method === "DELETE");
     expect(deletes).toHaveLength(1);
     expect(deletes[0].headers["Mcp-Session-Id"]).toBe("sess-fu-1");
-    expect(deletes[0].headers["Mcp-Session-Id"]).not.toBe("sess-fu");
   });
 });
 
@@ -436,42 +618,23 @@ describe("UT-CONSOLE-397-015: the restored-terminal composer renders the honest 
   it("a restored terminal conversation with no live rrId explains why follow-up is impossible (#167 residual)", async () => {
     // Presenter-surface cell: the owner computes followupRestoredNotice
     // (restoredReadOnly ∧ chatPhase complete ∧ no live rrId); the presenter
-    // renders it as an alert. The stub owner carries the minimal state.
-    const refs = { current: null } as unknown as { current: HTMLElement | null };
-    const stub = {
-      messages: [], isStreaming: false, error: undefined, connectionStatus: "connected",
-      investigationStartTime: undefined, currentPhase: "complete", investigationEngaged: true,
-      rrId: "fixture/rr-1", effectiveRrId: undefined, statusConnection: "idle", statusMetadata: undefined,
-      bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
-      cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
-      userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
-      scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
-      handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
-      programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
-      cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
-      showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
-      handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
-      canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
-      handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
-      workflowActionTaken: false, pendingWorkflowSelection: null, pendingApprovalDecisionRars: new Set<string>(),
-      workflowResetToken: 0, handleClearHistory: () => {}, confirmClear: () => {}, handleSignOut: () => {},
-      cancelStream: () => {}, restoredReadOnly: true, restoredInterrupted: false, historyDegraded: false,
-      peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
-      followupArmed: false, followupBlocked: undefined,
-      followupRestoredNotice: "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).",
-    };
-    // The composer itself stays usable (a NEW investigation is the honest
-    // The composer itself stays usable (a NEW investigation is the honest
-    // alternative path): typing enables the send button — the restored note
-    // blocks nothing. (The stub owner's setInput drives a rerender with the
-    // updated input.)
-    const buildOwner = (input: string) => ({ ...(stub as Record<string, unknown>), input } as never);
+    // renders it as an alert. The stub owner carries the minimal state via
+    // the shared buildStubOwner factory.
+    const buildOwner = (input: string) => buildStubOwner({
+      effectiveRrId: undefined,
+      statusConnection: "idle",
+      restoredReadOnly: true,
+      followupArmed: false,
+      followupPreparing: false,
+      followupRestoredNotice: "Follow-up questions need a live-observed investigation; this restored conversation cannot open one yet (reload-safe restoration is not yet available).",
+      input,
+    });
     const view = render(
       <ChatOwnerContext.Provider value={buildOwner("")}>
         <ChatPresenter />
       </ChatOwnerContext.Provider>,
     );
-    const note = await screen.findByText(/cannot open one/);
+    const note = await screen.findByText(/cannot open one yet/);
     expect(note).toBeVisible();
     expect(note).toHaveTextContent(/live-observed investigation/);
     fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "start something new" } });

@@ -74,7 +74,8 @@ export function ClustersPage({ route, topology, access, navigate, readClusters }
   // outcome renders as loading — never as plausible data for the new route.
   const sameRequest = live !== null
     && live.request.kind === request.kind
-    && (request.kind === "list" || live.request.clusterId === request.clusterId);
+    && (request.kind === "list"
+      || (live.request.kind === "detail" && live.request.clusterId === request.clusterId));
   const current: ClustersReadOutcome = live === null || !sameRequest ? { status: "loading" } : live.outcome;
   useEffect(() => {
     if (!readClusters) return;

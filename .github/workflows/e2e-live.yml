@@ -610,7 +610,12 @@ jobs:
         include:
           - service: must-gather
             dockerfile: cmd/must-gather/Dockerfile
-            context: cmd/must-gather
+            # DD-PLATFORM-013 (kubernaut#2893): repo-root context so the
+            # redactor-builder stage can COPY go.mod and
+            # pkg/shared/sanitization — mirrors upstream ci-pipeline.yml's
+            # own must-gather entry; the narrow cmd/must-gather context
+            # broke when the nightly pinned the refactored Dockerfile.
+            context: .
           - service: mock-llm
             dockerfile: test/services/mock-llm/go.Dockerfile
             context: .

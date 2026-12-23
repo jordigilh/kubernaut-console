@@ -22,9 +22,33 @@
  * for the investigations.case hook contract. The list-view chrome (table
  * suite, buttons, notices) stays fixture-scoped: the live list screen's styling
  * remains pending #354, tracked by its own kn-investigations-live hook. */
-:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase { display: inline-block; padding: .3rem .5rem; border-radius: 4px; background: var(--kn-canvas, #F4F7FB); font-weight: 700; }
+/* #354 follow-up (owner ruling 2026-12-21): the phase chips are UNIFIED
+ * on the executions family's pill language (.kn-exec-phase, the mock's
+ * .pill treatment: tint background, link ink, primary edge, uppercase) —
+ * same PhaseValue data, one vocabulary across the operations tables. The
+ * rule keeps its #355 dual-wrapper scope: the class mounts on BOTH the
+ * fixture root and the live .kn-investigations-live list. */
+:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 0.1rem 0.45rem;
+  border-radius: 4px;
+  background: var(--kn-tint, #e4f7f7);
+  color: var(--kn-link, #06636d);
+  border: 1px solid var(--kn-primary, #087f8c);
+}
 :is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-case { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: .75rem; margin: 1rem 0; }
+/* #354 PR 3: the case grid's paragraph reset keeps its span, but the
+ * not-supplied note — a direct child of the same grid — keeps the
+ * honesty-note treatment's bottom margin; without this (0,3,1)
+ * override the reset's (0,2,1) margin: 0 flattened it
+ * (review r(PR3)-4). Only the margin changes: the note still spans the
+ * grid and its other treatment comes from investigations-page.css. */
 :is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-case > p { grid-column: 1 / -1; margin: 0; }
+:is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-case > p.kn-inv-not-supplied { margin: 0 0 0.75rem; }
 :is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-scope { padding: 1rem; border: 1px solid var(--kn-edge, #D9E2EE); border-radius: 6px; }
 :is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-scope h3 { margin: 0 0 .75rem; font-size: 1rem; }
 :is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-scope dl { margin: 0; }

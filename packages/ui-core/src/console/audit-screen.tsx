@@ -18,10 +18,10 @@
 // separately per event; the acting human (acting_user) is shown for recorded
 // decisions.
 
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { validAuditEventReference } from "./audit-adapter";
 import { groupAuditEventsByPhase } from "./audit-phases";
-import { projectFollowupTranscript } from "./followup-transcript";
+import { projectFollowupTranscript, type FollowupExchange } from "./followup-transcript";
 import { NotLiveReadyScreen } from "./console-screens";
 import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
 import { screenHeadings } from "./screen-content";
@@ -80,6 +80,12 @@ function Field({ label, value }: { label: string; value?: string }) {
   return <p>{label}: {value || "Unknown"}</p>;
 }
 
+// Grounded round-7 (F7) / round-9: ONE rule for follow-up payload fields —
+// undefined skips the field (the caller's guard), "" names the record
+// anomaly, anything else renders verbatim. Shared by the event-detail
+// sweep and the transcript exchange so neither can drift.
+const followupValue = (value: string): string => (value === "" ? "empty on the record" : value);
+
 function AuditEventFields({ event }: { event: AuditEventRecord }) {
   return <>
     <Field label="Event ID" value={event.id} />
@@ -100,6 +106,21 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     <Field label="Namespace" value={event.namespace} />
     <Field label="Legal hold" value={event.legalHold === undefined ? undefined : event.legalHold ? "Yes" : "No"} />
     <Field label="Retention days" value={event.retentionDays === undefined ? undefined : String(event.retentionDays)} />
+    {/* OCR round-4 (sibling sweep): the #397 follow-up payload columns render
+     * in the typed-event detail too — the same fields the transcript
+     * projection pairs on, surfaced individually per event. Rendered ONLY
+     * when present so ordinary events gain no "Unknown" noise rows.
+     * Grounded round-5: the adapter PRESERVES "" as a record anomaly —
+     * Field's `value || "Unknown"` would collapse it to "Unknown" and mask
+     * the anomaly, so the empty value is named explicitly instead (every
+     * column, one rule — no sibling drift). */}
+    {event.question !== undefined && <Field label="Follow-up question" value={followupValue(event.question)} />}
+    {event.answer !== undefined && <Field label="Follow-up answer" value={followupValue(event.answer)} />}
+    {event.contextAsOf !== undefined && <Field label="Context as of" value={followupValue(event.contextAsOf)} />}
+    {event.mcpSessionId !== undefined && <Field label="Follow-up session" value={followupValue(event.mcpSessionId)} />}
+    {event.refusalReason !== undefined && <Field label="Refusal reason" value={followupValue(event.refusalReason)} />}
+    {event.boundPrincipal !== undefined && <Field label="Bound principal" value={followupValue(event.boundPrincipal)} />}
+    {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={followupValue(event.requestedRrId)} />}
   </>;
 }
 
@@ -197,8 +218,30 @@ export function AuditTrailScreen({ route, read, auditAccess = false, trailIncomp
  * partial trail an unpaired question may simply have its answer on an
  * unloaded page — the section must never fabricate a cause.
  */
+/**
+ * OCR round-4 (medium): the exchange-kind selection ladder as ONE
+ * declarative helper — the same kinds renderFollowupAnswer switches on;
+ * no nested ternaries in JSX.
+ */
+function followupExchangeKind(exchange: FollowupExchange): "unanswered" | "refused" | "empty" | "answered" {
+  if (exchange.answerNotRecorded) return "unanswered";
+  if (exchange.refused) return "refused";
+  if (exchange.answerEmptyOnRecord) return "empty";
+  return "answered";
+}
+
+// Grounded round-9 (corpus ruling): this section is the COMPLETE Q&A
+// reconstruction (FedRAMP AU-2/AU-3, SOC2 CC7.2 — "Q&A reconstructable from
+// the unified audit store"), NOT a view over the loaded-events list: the
+// phase groups above honor the search/outcome filters; the transcript
+// deliberately receives the UNFILTERED loaded events so a user filter can
+// never silently hide an exchange from the on-screen reconstruction. It is
+// a distinct titled region — nothing is silently hidden (screen-contracts).
 function FollowupTranscriptSection({ events, incomplete }: { events: readonly AuditEventRecord[]; incomplete: boolean }) {
-  const transcript = projectFollowupTranscript(events);
+  // OCR round-4 (medium): the projection is pure over `events` — memoize
+  // on identity so a parent re-render (unrelated state) does not re-pair
+  // the whole transcript on every render.
+  const transcript = useMemo(() => projectFollowupTranscript(events), [events]);
   if (transcript.status === "absent") return null;
   if (transcript.status === "degraded") {
     return (
@@ -216,24 +259,77 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
       <h2>Terminal follow-up Q&amp;A</h2>
       <ul>
         {transcript.exchanges.map((exchange) => (
-          <li key={exchange.anchorEventId} data-followup-exchange={exchange.answerNotRecorded ? "unanswered" : exchange.refused ? "refused" : exchange.answerEmptyOnRecord ? "empty" : "answered"}>
-            <Field label="Question" value={exchange.question} />
-            {exchange.answerNotRecorded
-              ? <p role="note">{incomplete
-                  ? "The trail is not fully loaded; the answer may exist on unloaded pages — load more to complete the trail."
-                  : "The answer was not recorded for this question (the session ended before it was delivered)."}</p>
-              : exchange.refused
-                ? <p role="alert">Refused: {exchange.refusalReason || "the question is outside the recorded as-of-terminal context."}</p>
-                : exchange.answerEmptyOnRecord
-                  ? <p role="alert">The answer content is empty on the record.</p>
-                  : <Field label="Answer" value={exchange.answer} />}
-            {exchange.contextAsOf && <Field label="Context as of" value={exchange.contextAsOf} />}
-            {exchange.mcpSessionId && <Field label="Follow-up session" value={exchange.mcpSessionId} />}
+          <li key={exchange.anchorEventId} data-followup-exchange={followupExchangeKind(exchange)}>
+            {/* Grounded round-8: the empty-string anomaly rule applies here too — a preserved "" question is named, never masked as Unknown (Field value || "Unknown"). */}
+            {exchange.question === "" ? <p>Question: empty on the record</p> : <Field label="Question" value={exchange.question} />}
+            {renderFollowupAnswer(exchange, incomplete)}
+            {/* Round-12 (CodeRabbit review 6461539705): explicit ambiguity
+             * presentation — an identical-text group whose demand-eligible
+             * attempts outnumber its text-bearing consumers has no derivable
+             * per-attempt attribution (no exchange-level link in this read).
+             * Tests SELECT by the dedicated data attribute; role="note" is
+             * kept for a11y (the incomplete hedge and unanswered prose
+             * already use the role). */}
+            {exchange.attributionAmbiguous === true && (
+              <p role="note" data-followup-ambiguity="true">
+                The identical question text was attempted more times than it is determinately answered on the record; which attempt this{" "}
+                {exchange.answerNotRecorded === true ? "unanswered entry" : "outcome"} belongs to is not derivable from
+                the loaded trail (no exchange-level link in this read — kubernaut#2899).
+              </p>
+            )}
+            {/* Grounded round-9: the empty-string anomaly rule — a preserved ""
+                contextAsOf/mcpSessionId is NAMED, never masked as absent. */}
+            {exchange.contextAsOf !== undefined && <Field label="Context as of" value={followupValue(exchange.contextAsOf)} />}
+            {exchange.mcpSessionId !== undefined && <Field label="Follow-up session" value={followupValue(exchange.mcpSessionId)} />}
           </li>
         ))}
       </ul>
     </section>
   );
+}
+
+/**
+ * OCR round-2 1953089e: the answer arm's nested ternaries extracted into
+ * one declarative helper — the exchange kind decides the rendering, the
+ * caller stays JSX-only.
+ */
+function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
+  // Grounded round-5: the kind is computed ONCE — this ladder switches on
+  // followupExchangeKind, the same helper that sets data-followup-exchange,
+  // so the attribute and the rendered prose cannot drift apart.
+  switch (followupExchangeKind(exchange)) {
+    case "unanswered":
+      // Grounded round-11 (O2): the incomplete hedge hoisted ABOVE the
+      // sessionDisposed split — one copy of the prose, no drift.
+      if (incomplete) {
+        return <p role="note">The trail is not fully loaded; the answer may exist beyond the loaded records.</p>;
+      }
+      // Grounded round-9: when the loaded trail carries the session's
+      // disposal, name it — never hedge ("may still be open") against the
+      // record on screen (AC-6 honesty).
+      return (
+        <p role="note">{exchange.sessionDisposed
+          ? "No answer is recorded for this question in the loaded trail; the follow-up session was disposed."
+          : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
+      );
+    case "refused": {
+      // Grounded round-5: the adapter PRESERVES an empty-string refusal
+      // reason as a record anomaly — the `||` fallback collapsed it back to
+      // the generic prose and masked the anomaly. Mirror the answer arm's
+      // honesty: a present-but-empty reason gets its own named note.
+      if (exchange.refusalReason !== undefined && exchange.refusalReason !== "") {
+        return <p role="alert">Refused: {exchange.refusalReason}</p>;
+      }
+      if (exchange.refusalReason === "") {
+        return <p role="alert">Refused: the refusal reason is empty on the record.</p>;
+      }
+      return <p role="alert">Refused: the question is outside the recorded as-of-terminal context.</p>;
+    }
+    case "empty":
+      return <p role="alert">The answer content is empty on the record.</p>;
+    case "answered":
+      return <Field label="Answer" value={exchange.answer} />;
+  }
 }
 
 /** Typed event detail with sanitized attribution; returns to the same scoped list. */

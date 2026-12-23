@@ -2,7 +2,7 @@ import { Component, createContext, useContext, useEffect, useLayoutEffect, useRe
 import { createPortal } from "react-dom";
 import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
-import { callMcpTool, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
+import { callMcpTool, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
@@ -22,7 +22,7 @@ import {
   type RestoredChatHistory,
 } from "../lib/chat-history-store";
 import { isInvestigationEngaged } from "../lib/query-intent";
-import { createAbandonmentCancelSender, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
+import { createAbandonmentCancelSender, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
 import { findApprovalMessageIndex } from "../lib/approval-dedup";
 import { maxChatPhase } from "../lib/phase-rank";
 import { generateConversationId } from "../lib/investigation-pane-registry";
@@ -97,6 +97,11 @@ const RESTORED_READ_ONLY_ERROR = "This conversation was restored from this brows
 export const APPROVAL_RESYNC_INTERVAL_MS = 30_000;
 /** Per-RR bound for the resync watchdog: stops even if nothing ever lands. */
 export const APPROVAL_PICKUP_WATCHDOG_MS = 600_000;
+
+// Grounded round-10: ONE literal for the blocked-session message — the
+// presenter's persistent banner and the keyboard-path setError share it so
+// the two adjacent alerts can never drift apart.
+const followupBlockedMessage = (reason: string): string => `The follow-up session is unavailable (${reason}).`;
 
 function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const draftRef = useRef(history?.restored?.draft ?? history?.seedDraft ?? "");
@@ -307,7 +312,24 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // as a boolean projection so a reconnecting/error blip cannot run
   // cleanup → dispose() → DELETE /mcp on a possibly adopted cross-tab
   // session (UT-CONSOLE-397-042).
-  const followupArmed = effectiveRrId !== undefined && isTerminal && statusConnection !== "not_found" && !neverConnectedNotFound;
+  //
+  // CodeRabbit PR #407 (Major): the terminal binding is LATCHED — arming
+  // once observed, it must not derive its lifetime from classification of
+  // the LATEST question. isInvestigationEngaged keys on the last user
+  // message: a read-only follow-up question ("show alerts...") on an
+  // autonomous transcript (no RCA/options/approval) would otherwise clear
+  // effectiveRrId and disarm the live session mid-conversation. The latch
+  // clears only on an explicit conversation change (confirmClear) or owner
+  // teardown; the server re-verifies every query (not_terminal) regardless.
+  const [terminalRrId, setTerminalRrId] = useState<string | undefined>();
+  useEffect(() => {
+    if (effectiveRrId === undefined || !isTerminal || statusConnection === "not_found" || neverConnectedNotFound) return;
+    if (terminalRrId !== effectiveRrId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setTerminalRrId(effectiveRrId);
+    }
+  }, [effectiveRrId, isTerminal, statusConnection, neverConnectedNotFound, terminalRrId]);
+  const followupArmed = terminalRrId !== undefined;
   const [followupClient, setFollowupClient] = useState<McpClient | null>(null);
   // Typed session-class rejections (followup_unavailable / not_terminal /
   // missing_rr_id) block the composer with the honest reason — availability
@@ -319,7 +341,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setFollowupClient(null);
       return;
     }
-    const rrId = effectiveRrId;
+    const rrId = terminalRrId;
     const client = new McpClient({
       baseUrl: configCtx?.backendUrl,
       fetchFn: configCtx?.fetchFn,
@@ -339,10 +361,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setFollowupBlocked(undefined);
     return () => client.dispose();
-    // Boolean projections deliberately: a raw statusConnection dep would
-    // dispose the session on every reconnect blip.
+    // Deps: boolean projections deliberately (a raw statusConnection dep
+    // would dispose the session on every reconnect blip); the latch itself
+    // is terminalRrId — arming is the boolean triple in the state effect
+    // above, so a not_found verdict or the #295 pre-connect latch never
+    // re-runs this effect (OCR round-2 43e4889).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [configCtx?.backendUrl, configCtx?.fetchFn, configCtx?.requireBackendIncarnation, authProvider, lifecycle, effectiveRrId, effectiveRrId !== undefined, isTerminal, statusConnection !== "not_found", neverConnectedNotFound]);
+  }, [configCtx?.backendUrl, configCtx?.fetchFn, configCtx?.requireBackendIncarnation, authProvider, lifecycle, terminalRrId]);
   // #167: the draft is owner-layer state seeded from a validated restore.
   // The ref is the pagehide-flush source of truth (never a stale closure).
   const [input, setInputState] = useState(() => history?.restored?.draft ?? history?.seedDraft ?? "");
@@ -352,12 +377,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // from a restored snapshot and threaded through saves so the record
   // survives subsequent persistence of the same conversation.
   const abandonmentCancelledRef = useRef<string[] | null>(null);
+  // ensureSeeded (OCR review): EVERY read/write site of the marker ref seeds
+  // from the validated restore first — persistSnapshot, the pagehide
+  // dispatch, and the pane-close abandonment all call this before touching
+  // the ref. Without it, a handler's `?? []` first-write would make the ref
+  // non-null BEFORE the restored markers are loaded, permanently dropping
+  // them from every later save. Called only from event/unload contexts —
+  // never during render (React concurrent-rendering discipline).
+  const historyRef = useRef(history);
+  useEffect(() => { historyRef.current = history; });
+  const ensureAbandonmentSeeded = useCallback(() => {
+    if (abandonmentCancelledRef.current === null && historyRef.current?.restored) {
+      abandonmentCancelledRef.current = [...historyRef.current.restored.abandonmentCancelledRrIds];
+    }
+  }, []);
   const persistSnapshot = useCallback(() => {
     if (!history?.store) return;
     // Minimization guard (CodeRabbit round 4): an untouched empty tab must
     // never flush an empty snapshot over another tab's saved history —
     // same rule as the message-change save effect.
     if (messages.length === 0 && draftRef.current === "") return;
+    ensureAbandonmentSeeded();
     const conversationId = getConversationId();
     if (conversationId) history.store.save({
       conversationId,
@@ -370,7 +410,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // whatever the same conversation stored.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
     });
-  }, [history, getConversationId, messages, currentPhase]);
+  }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one
   // captured when the edit happened (a stream settling inside the debounce
   // window must not be overwritten by the older transcript).
@@ -774,16 +814,55 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // resync must not reset the 30s countdown).
   }, [watchdogArmed, effectiveRrId, isStreaming, sawExecutionPhase, statusPhase, isTerminal, neverConnectedNotFound, approvalDenied, interactiveShapeBlocksWatchdog, hasRenderedApproval, resync]);
 
+  // OCR round-2 25be9c7: both conversation-clear success branches reset the
+  // latched follow-up state; one helper keeps them from drifting.
+  const clearFollowupState = useCallback(() => {
+    setTerminalRrId(undefined);
+    setFollowupBlocked(undefined);
+  }, []);
+
   // #397: typed session-class rejections disable the follow-up composer with
   // the honest reason (the owner surfaces followupBlocked; the presenter
   // disables the send affordance). Refusals and per-question errors do NOT
-  // block — the composer stays enabled for the next question.
+  // block — the composer stays enabled for the next question. Owner
+  // decision (2026-12-21, corpus-grounded): the blocking set is the
+  // session-class trio only — per-action denials follow the corpus AC-6
+  // pattern (IT-CONSOLE-CANCEL-002: denied action renders its error, the
+  // affordance stays), and unauthenticated loss fences the whole lifecycle
+  // making composer state moot. Prefix-matched for prose-embedded tolerance.
   const handleFollowupOutcome = useCallback((outcome: FollowupSendOutcome) => {
-    if (outcome.kind === "error"
-      && (outcome.message === "followup_unavailable" || outcome.message === "not_terminal" || outcome.message === "missing_rr_id")) {
-      setFollowupBlocked(outcome.message);
+    if (outcome.kind === "error") {
+      // OCR round-4: the matcher is the shared isFollowupBlockingRejection
+      // helper (one shape, boundary = non-identifier delimiter).
+      const blocked = isFollowupBlockingRejection(outcome.message);
+      if (blocked) setFollowupBlocked(outcome.message);
     }
   }, []);
+
+  // Grounded round-11 (O3): the shared dispatch tail. Clears the composer,
+  // anchors the scroll, restores the draft when the send did NOT dispatch
+  // (pre-dispatch bail: rate limit, stale lifecycle, the SI-10 byte
+  // refusal) AND when the dispatch REJECTS (wired-callback failures —
+  // never unhandled, always logged for diagnosability before the
+  // user-facing message). logLabel/userMessage are parameterized so the
+  // follow-up and A2A branches keep their distinct surfaces without
+  // duplicating the contract.
+  const dispatchWithDraftRestore = (text: string, dispatch: () => Promise<boolean>, logLabel: string, userMessage: string): void => {
+    setInput("");
+    if (inputRef.current) inputRef.current.style.height = "auto";
+    userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
+    void dispatch()
+      .then((dispatched) => { if (!dispatched) setInput(text); })
+      .catch((err: unknown) => {
+        console.error(logLabel, err);
+        setInput(text);
+        setError(userMessage);
+      });
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    });
+  };
 
   const submitInput = (text: string) => {
     if (!canSendMessage()) {
@@ -798,7 +877,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // message silently.
     if (followupArmed) {
       if (followupBlocked) {
-        setError(`The follow-up session is unavailable (${followupBlocked}).`);
+        setError(followupBlockedMessage(followupBlocked));
         return;
       }
       if (!followupClient) {
@@ -815,18 +894,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setRestoredReadOnly(false);
         setCurrentPhase(undefined);
       }
-      setInput("");
-      if (inputRef.current) inputRef.current.style.height = "auto";
-      userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
-      // #397 (post-implementation review, async-lifecycle finding 4): a
-      // pre-dispatch bail (stale lifecycle, the 500ms rate limit) must not
-      // silently lose the typed question — restore the draft.
-      void sendMessage(text, { followup: { client: followupClient, rrId: effectiveRrId!, onOutcome: handleFollowupOutcome } })
-        .then((dispatched) => { if (!dispatched) setInput(text); });
-      requestAnimationFrame(() => {
-        const el = scrollRef.current;
-        if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-      });
+      // Grounded round-11 (O3): ONE dispatch tail — the follow-up and A2A
+      // branches share dispatchWithDraftRestore (clear, scroll, draft
+      // restore on pre-dispatch bail AND on rejection, diagnosable error
+      // logging) so the contract cannot drift between siblings.
+      dispatchWithDraftRestore(
+        text,
+        () => sendMessage(text, { followup: { client: followupClient, rrId: terminalRrId!, onOutcome: handleFollowupOutcome } }),
+        "follow-up dispatch failed",
+        "The follow-up query failed unexpectedly; ask again in a moment.",
+      );
       return;
     }
     setInvestigationCancelled(false);
@@ -837,14 +914,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setRestoredReadOnly(false);
       setCurrentPhase(undefined);
     }
-    setInput("");
-    if (inputRef.current) inputRef.current.style.height = "auto";
-    userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
-    sendMessage(text);
-    requestAnimationFrame(() => {
-      const el = scrollRef.current;
-      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    });
+    // Grounded round-11 (O3): the A2A sibling routes through the SAME
+    // dispatchWithDraftRestore — one contract, two branch-specific
+    // messages.
+    dispatchWithDraftRestore(
+      text,
+      () => sendMessage(text),
+      "message dispatch failed",
+      "The message failed to send; try again.",
+    );
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -964,6 +1042,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // while an active interactive investigation exists, through the same gate
   // state as the explicit Cancel action. Stop (stream abort, above) and
   // Cancel (MCP kubernaut_cancel, above) keep their own paths and evidence.
+  // Referential-stability contract (OCR review): this memo keys on the
+  // authProvider OBJECT. The production host passes a referentially stable
+  // provider (App.tsx's sharedAuthProvider is module-level; KubernautChat
+  // preserves it field-wise through rebuilt context values), so the memo —
+  // and with it the prewarmed token and the sentRrIds idempotency set —
+  // survives re-renders. A genuinely NEW provider (auth method swap) is the
+  // one legitimate rebuild: the armed-prewarm effect below depends on the
+  // sender, so it re-registers and re-prewarms immediately. An UNSTABLE
+  // provider (new object every render) would churn both — hosts must not
+  // do that.
   const abandonmentSender: AbandonmentCancelSender = useMemo(
     () => createAbandonmentCancelSender({
       baseUrl: configCtx?.backendUrl,
@@ -1017,6 +1105,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // after this one): the ref feeds the flush's save input, and the
         // store method re-reads the just-flushed snapshot when the flush
         // ran first.
+        ensureAbandonmentSeeded();
         const recorded = abandonmentCancelledRef.current ?? [];
         if (!recorded.includes(gate.rrId)) abandonmentCancelledRef.current = [...recorded, gate.rrId];
         gate.store?.recordAbandonmentCancelled(gate.rrId);
@@ -1046,18 +1135,25 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (!(abandonmentLifecycleRef.current?.isCurrent() ?? true)) return;
     const dispatched = abandonmentSender.send(gate.rrId);
     if (dispatched) {
+      ensureAbandonmentSeeded();
       const recorded = abandonmentCancelledRef.current ?? [];
       if (!recorded.includes(gate.rrId)) abandonmentCancelledRef.current = [...recorded, gate.rrId];
       gate.store?.recordAbandonmentCancelled(gate.rrId);
     }
-  }, [abandonmentSender]);
+  }, [abandonmentSender, ensureAbandonmentSeeded]);
   // Prewarm the bearer token while the page is alive: the unload handler
   // cannot await getToken, and the oauth2-proxy cookie path (empty token)
   // carries the request when no browser token exists. Re-prewarm on
-  // visibilitychange→hidden (CodeRabbit final pass): a multi-hour armed
-  // investigation with an expiring-token host would otherwise attach a
+  // visibilitychange→hidden AND on a lightweight interval while armed (OCR
+  // review): a multi-hour FOREGROUND armed investigation never fires
+  // visibilitychange, and an expiring-token host would otherwise attach a
   // stale Authorization header at unload and lose the cancellation to a 401
-  // where the cookie path alone would have delivered it.
+  // where the cookie path alone would have delivered it. The interval does
+  // NOT claim freshness for a tab hidden for hours (browsers throttle
+  // background timers) — that path relies on the hide-time re-prewarm, and
+  // a refresh failure drops the token so send() falls back to the cookie
+  // path. refreshToken is re-entrancy safe (last-started refresh owns the
+  // write), so the interval and visibilitychange can overlap.
   useEffect(() => {
     if (!abandonmentArmed) return;
     void abandonmentSender.refreshToken();
@@ -1065,21 +1161,21 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (document.visibilityState === "hidden") void abandonmentSender.refreshToken();
     };
     document.addEventListener("visibilitychange", onHidden);
-    return () => document.removeEventListener("visibilitychange", onHidden);
+    const prewarmTimer = window.setInterval(
+      () => void abandonmentSender.refreshToken(),
+      ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS,
+    );
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.clearInterval(prewarmTimer);
+    };
   }, [abandonmentArmed, abandonmentSender]);
   // M-6: a restored transcript whose investigation had a cancellation
   // requested on abandonment renders that fact honestly; the restore path
   // itself already attempts nothing (presentation-only rrIds).
-  // Seed ONCE per owner lifetime (implementation review): the history memo
-  // re-creates on a later degradation flip, and an unlatched re-seed would
-  // resurrect the restored markers after clearConversation's [] reset.
-  const abandonmentSeedDoneRef = useRef(false);
-  useEffect(() => {
-    if (history?.restored && !abandonmentSeedDoneRef.current) {
-      abandonmentSeedDoneRef.current = true;
-      abandonmentCancelledRef.current = history.restored.abandonmentCancelledRrIds;
-    }
-  }, [history]);
+  // The marker ref needs no post-mount latch: persistSnapshot lazy-seeds it
+  // at read time (see the #340 M-6 comment there), and clearConversation's
+  // [] reset keeps once-per-owner semantics across a degradation flip.
   const restoredAbandonmentCancelled = useMemo(() => {
     if (!history?.restored) return false;
     const cancelled = history.restored.abandonmentCancelledRrIds;
@@ -1670,6 +1766,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // (the empty conversation is not restored). The live-RR guard
           // (sessionResetRef) keeps restored rrIds inert until re-observed.
           setRestoredReadOnly(false);
+          // CodeRabbit PR #407 round 2 (Major): a failed first clear wipes
+          // messages locally, so the RETRY lands here — this branch must
+          // reset the follow-up state exactly like confirmClear, or the
+          // latched terminal binding survives over a wiped transcript with
+          // a fresh context.
+          clearFollowupState();
         }
       } catch {
         // #294: the only throwable here is the #167 scoped-history sweep;
@@ -1688,6 +1790,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setError(null);
         // Round 16 R16-9: same reset on the confirmed clear.
         setRestoredReadOnly(false);
+        // CodeRabbit PR #407 (Major): the latched terminal RR binding is
+        // an explicit conversation-change boundary — New conversation
+        // disarms follow-up mode so the fresh conversation starts clean.
+        clearFollowupState();
       }
     } catch {
       setError("Unable to clear conversation history from this browser. Retry clearing history.");
@@ -2023,7 +2129,7 @@ export interface PaneOwnerHandle {
  */
 export class PanePresenterBoundary extends Component<
   { children: ReactNode; inactive?: boolean; fallbackTarget?: HTMLElement | null },
-  { failed: boolean },
+  { failed: boolean }
 > {
   state = { failed: false };
 
@@ -2426,11 +2532,15 @@ export function ChatPresenter() {
        * alerts; the composer is disabled (not hidden) while blocked. */}
       {followupArmed && followupBlocked && (
         <div className="kn-error" role="alert" data-followup-blocked={followupBlocked}>
-          The follow-up session is unavailable ({followupBlocked}).
+          {followupBlockedMessage(followupBlocked)}
         </div>
       )}
+      {/* Grounded round-9: the restored-terminal notice is INFORMATIONAL
+          ("reload-safe restoration is not yet available") — a polite note,
+          never the assertive error alert reserved for the blocked-session
+          error above (WCAG 4.1.3; AU-2 presentation adjunct). */}
       {followupRestoredNotice && (
-        <div className="kn-error" role="alert" data-followup-restored-note="true">{followupRestoredNotice}</div>
+        <div className="kn-note" role="note" data-followup-restored-note="true">{followupRestoredNotice}</div>
       )}
 
       {/* Input Bar */}

@@ -724,6 +724,7 @@ export async function waitForInvestigationSummaryOrFailure(page: Page): Promise<
 // that script directly rather than guessed. Kind runs select `kubectl`; an
 // OpenShift run can select `oc` with LIVE_E2E_KUBE_TOOL.
 const PLATFORM_NS = "kubernaut-system";
+export { PLATFORM_NS };
 // Keep the API request and the child process bounded independently. The
 // request deadline does not cover a wedged kubectl/oc client or exec plugin.
 const KUBE_REQUEST_TIMEOUT = "30s";
@@ -733,7 +734,7 @@ function kubeArgs(args: string[], kubeconfig?: string): string[] {
   return ["--request-timeout", KUBE_REQUEST_TIMEOUT, ...(kubeconfig ? ["--kubeconfig", kubeconfig] : []), ...args];
 }
 
-function execKube(args: string[]): string {
+export function execKube(args: string[]): string {
   const kubeconfig = process.env.LIVE_E2E_HUB_KUBECONFIG ?? process.env.HUB_KUBECONFIG;
   return execFileSync(process.env.LIVE_E2E_KUBE_TOOL ?? "oc", kubeArgs(args, kubeconfig), {
     encoding: "utf-8",

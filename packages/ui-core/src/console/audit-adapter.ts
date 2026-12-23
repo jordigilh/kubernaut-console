@@ -99,10 +99,30 @@ const optionalString = (value: unknown): string | undefined => (typeof value ===
  * projection; the whole-page fail-closed (mapPage's catch) is the honest
  * outcome (AC-6 fail-closed, mirroring the required-field discipline).
  */
+// Grounded round-10: ONE frozen list of the #397 follow-up payload
+// columns — the fail-closed presence gate and the record mapping both
+// derive from it (the ApiAuditEvent interface's seven optional fields are
+// its wire-side mirror).
+const FOLLOWUP_PAYLOAD_KEYS = ["question", "answer", "context_as_of", "mcp_session_id", "refusal_reason", "bound_principal", "requested_rr_id"] as const;
+// wire key → record field (the names differ on three columns).
+const FOLLOWUP_PAYLOAD_COLUMNS = [
+  ["question", "question"],
+  ["answer", "answer"],
+  ["context_as_of", "contextAsOf"],
+  ["mcp_session_id", "mcpSessionId"],
+  ["refusal_reason", "refusalReason"],
+  ["bound_principal", "boundPrincipal"],
+  ["requested_rr_id", "requestedRrId"],
+] as const;
+
 function followupString(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") throw new Error("malformed followup payload");
-  return value.length > 0 ? value : undefined;
+  // OCR round-3 (medium 20/low 8): an EMPTY STRING is preserved on
+  // followup-typed rows — an upstream bug writing "" answers is a record
+  // anomaly the projection flags (answerEmptyOnRecord), never silently
+  // dropped to "absent" (which would masquerade as version skew).
+  return value;
 }
 
 /**
@@ -148,11 +168,25 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // WITHOUT a followup type (a redaction layer dropping the discriminator)
   // is malformed — it would silently vanish the transcript's exchanges.
   const typeText = typeof api.type === "string" ? api.type : undefined;
-  const isFollowupTyped = typeText !== undefined && typeText.startsWith("apifronted.followup.");
-  const followupPayloadPresent = [api.question, api.answer, api.context_as_of, api.mcp_session_id, api.refusal_reason, api.bound_principal, api.requested_rr_id]
-    .some((value) => value !== undefined && value !== null && value !== "");
+  // Grounded round-11 (O5): a NON-EMPTY suffix is required — the bare
+  // "apifronted.followup." (trailing dot, empty subtype) is malformed,
+  // not a family member; a payload-carrying row under it fails the page
+  // closed. Sibling gate: followup-transcript.ts isFollowupEvent.
+  const isFollowupTyped = typeText !== undefined
+    && typeText.startsWith("apifronted.followup.")
+    && typeText.length > "apifronted.followup.".length;
+  // OCR round-3 (low 8): "" IS payload — a redaction layer that BLANKS a
+  // column must not bypass the fail-closed gate; only null/undefined are
+  // absent.
+  // Grounded round-10: the seven columns derive from ONE frozen list —
+  // the gate and the mapping below cannot drift apart (an eighth column
+  // added to the mapping but forgotten here would silently bypass the
+  // fail-closed gate).
+  const followupPayloadPresent = FOLLOWUP_PAYLOAD_KEYS
+    .some((key) => api[key] !== undefined && api[key] !== null);
   if (followupPayloadPresent && !isFollowupTyped) throw new Error("malformed followup payload");
-  const payloadString = isFollowupTyped ? followupString : optionalString;
+
+
   // Frozen contract: actor.kind "human" ⟺ actor_type=user and actor.name IS
   // the acting user identity. acting_user is payload lineage (acting_user/
   // created_by/delegated_user) and is additionally set for service actors
@@ -185,13 +219,10 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
     legalHold: typeof api.legal_hold === "boolean" ? api.legal_hold : undefined,
     retentionDays: typeof api.retention_days === "number" ? api.retention_days : undefined,
     // #397 follow-up payload columns: scoped validate-and-throw (see above).
-    question: payloadString(api.question),
-    answer: payloadString(api.answer),
-    contextAsOf: payloadString(api.context_as_of),
-    mcpSessionId: payloadString(api.mcp_session_id),
-    refusalReason: payloadString(api.refusal_reason),
-    boundPrincipal: payloadString(api.bound_principal),
-    requestedRrId: payloadString(api.requested_rr_id),
+    // Grounded round-10/11 (O6): always followupString — the gate above
+    // throws for ANY present value on a non-followup row, so the optional
+    // arm was unreachable; the mapping names the function directly.
+    ...Object.fromEntries(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey, recordKey]) => [recordKey, followupString(api[wireKey])])) as Pick<AuditEventRecord, typeof FOLLOWUP_PAYLOAD_COLUMNS[number][1]>,
   };
 }
 

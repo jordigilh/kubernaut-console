@@ -81,36 +81,15 @@
   "shared": [
     "kn-console-screen"
   ],
-  "pending": {
-    "investigations.list": 354,
-    "investigations.workspace": 354,
-    "workflows.catalog": 356,
-    "workflows.detail": 356,
-    "workflows.executions": 354,
-    "executions.detail": 354,
-    "outcomes.verification": 354,
-    "resources.list": 354,
-    "resources.detail": 354,
-    "governance.policies": 354,
-    "policies.context": 354,
-    "policies.scope": 354,
-    "governance.audit": 354,
-    "audit.event": 354,
-    "administration": 354,
-    "settings.console": 354,
-    "settings.access": 354,
-    "kn-console-screen": 354,
-    "executions.history": 381
-  },
+  "pending": {},
   "unbundled": {
     "console/fixture-governance-visual.css": 355,
     "console/fixture-workflows.css": 355
   },
   "notes": {
-    "governance.audit/audit.event": "The audit screens have no dedicated mount hook yet; kn-audit-query (the live query form) is the closest live mount class. The #354 family issue tracks adding a proper screen-level hook.",
+    "governance.audit/audit.event": "Owner ruling #354 §5-C: the audit screens are styled via the existing .kn-console-screen[data-audit-screen] attribute selectors plus the declared kn-audit-query hook rules (audit-screen.css, PR 4) — no dedicated class hook was added; the form/load-more/error surfaces render outside the section and carry their own control treatment there. Note: the event route never paints the query form, so its hook accounting is nominal (source + CSS presence); the .kn-console-requested-reference class also mounts on the data-not-live wrapper (console-screens.tsx), where the attribute-scoped note treatment does not reach it — accepted residue of the ruling.",
     "clusters": "kn-scope-visual mounts via fixture-scope.tsx and is bundled from the standalone entry via fixture-scope-visual.css (#355 graduated clusters.list/clusters.detail).",
-    "investigations.list": "The #355 dual-wrapper :is() scope gives kn-investigations-live its first rules (the shared kn-inv-phase chips render in the live list table), but the screen's table/button chrome remains unstyled; the proper screen-level styling stays tracked by #354, so the token stays pending.",
-    "investigations.workspace": "The workspace screen's conversation section renders a kn-inv-scope inside .kn-investigations-live, so the #355 dual-wrapper scope styles it incidentally; its own hook kn-inv-workspace-view keeps 0 rules and the token stays pending #354.",
-    "unbundled disposition": "fixture-investigations.css and fixture-scope-visual.css ship via packages/standalone/src/index.css (#355): fixture-scope-visual.css styles the clusters screens' kn-scope-visual mount (clusters-page always renders FixtureScope), and fixture-investigations.css styles the kn-inv-case/kn-inv-scope/kn-inv-phase classes on BOTH the live .kn-investigations-live case view and the .kn-investigation-fixture fallback (dual-wrapper :is() scope; the live workspace view's kn-inv-scope status section picks the scope styling up incidentally while pending #354). fixture-workflows.css and fixture-governance-visual.css stay unbundled (#355): their components (FixtureWorkflows, FixtureGovernance) are mounted only by the fixture-console demo, which the standalone bundle never renders, and they style kn-workflow-fixture/kn-governance-visual -- not hook-contract classes (workflows screens are styled by workflows-page.css; governance screens remain pending #354)."
+    "investigations": "#354 PR 3 graduated investigations.list/workspace: the live list/case/workspace screens carry their own screen-level sheet (investigations-page.css) for the table chrome, affordance and notes, composed with the #355 dual-wrapper fixture rules (fixture-investigations.css styles kn-inv-case/kn-inv-scope/kn-inv-phase on BOTH the fixture root and the live .kn-investigations-live wrapper) and the chat-surface terminal-history rules. The case view's hook (kn-inv-case) keeps its rules from the dual-wrapper scope; the workspace conversation seam keeps its styling in the standalone entry (panel seat) and investigation-chat-surface.css (terminal history). RESOLVED (owner ruling 2026-12-21): the phase-chip vocabulary was unified on the executions pill language — .kn-inv-phase restyled in fixture-investigations.css to the .kn-exec-phase/.pill treatment (tint bg, link ink, primary edge, uppercase), pinned equal by investigations-page.css.test.ts.",
+    "unbundled disposition": "fixture-investigations.css and fixture-scope-visual.css ship via packages/standalone/src/index.css (#355): fixture-scope-visual.css styles the clusters screens' kn-scope-visual mount (clusters-page always renders FixtureScope), and fixture-investigations.css styles the kn-inv-case/kn-inv-scope/kn-inv-phase classes on BOTH the live .kn-investigations-live case view and the .kn-investigation-fixture fallback (dual-wrapper :is() scope; the live workspace view's kn-inv-scope status section picks the scope styling up). fixture-workflows.css and fixture-governance-visual.css stay unbundled (#355): their components (FixtureWorkflows, FixtureGovernance) are mounted only by the fixture-console demo, which the standalone bundle never renders, and they style kn-workflow-fixture/kn-governance-visual -- not hook-contract classes (every hook-contract screen now ships its screen-level styles: the shared shell plus the per-screen sheets from #399/#401/#404/#408 and PR 5)."
   }
 }

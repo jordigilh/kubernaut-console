@@ -19,6 +19,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, validRouteParameter, type ConsoleRoute } from "./routes";
 import type { NavigationId, Topology } from "./registry";
 import type { ManagedResourceRecord } from "./resources-read";
@@ -217,13 +218,13 @@ export function PolicyScopePage({ route, topology, access, navigate, readPolicyS
   };
 
   if (!access.includes("policies")) {
-    return <ReadStatePanel label="Policy-scope read" state={{ status: "forbidden", message: "The policies area is not available." }} />;
+    return <ForbiddenScreen label="Policy-scope read" message="The policies area is not available." />;
   }
 
   const hubPath = formatConsoleRoute("governance.policies");
   const inventoryHref = (item: PolicyScopeItemRecord) => formatConsoleRoute("resources.detail", { resourceId: item.resource.id }, request.clusterId === undefined ? {} : { cluster: request.clusterId });
 
-  return <div className="kn-console-policy-scope" data-read-state={combined?.status ?? current.status}>
+  return <div className="kn-console-screen kn-console-policy-scope" data-read-state={combined?.status ?? current.status}>
     <header><h1>Scope policy</h1><p>Server-effective inclusion/exclusion precedence and provenance, supplied by the policy-scope read — not computed here.</p></header>
     <p><a href={hubPath} onClick={(event) => { if (plainClick(event)) { event.preventDefault(); navigate(hubPath); } }}>Back to policies</a></p>
     {filter !== undefined && filter.trim() !== "" && request.clusterId === filter && <p>Cluster filter: {filter}</p>}

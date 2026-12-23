@@ -22,6 +22,7 @@
 
 import { useState } from "react";
 import { ReadStatePanel, type ReadStatus } from "./foundation";
+import { ForbiddenScreen } from "./console-screens";
 import { formatConsoleRoute, type ConsoleRoute } from "./routes";
 import { useReadOutcome } from "./use-read-outcome";
 import { plainClick } from "./plain-click";
@@ -62,9 +63,9 @@ export interface SettingsConsoleScreenProps {
 export function SettingsConsoleScreen({ route, access, navigate, theme, onPreviewTheme }: SettingsConsoleScreenProps) {
   void route; // No route parameters.
   if (!access.includes("administration")) {
-    return <ReadStatePanel label="Console settings" state={{ status: "forbidden", message: "The administration area is not available." }} />;
+    return <ForbiddenScreen label="Console settings" message="The administration area is not available." />;
   }
-  return <div className="kn-console-settings" data-screen="settings.console">
+  return <div className="kn-console-screen kn-console-settings" data-screen="settings.console">
     <header><h1>Console settings</h1><p>Browser-local preferences. Owned by this browser; separate from platform configuration and identity.</p></header>
     <AdministrationBackLink navigate={navigate} />
     <ReadStatePanel label="Console preferences" state={{ status: "ready" }}>
@@ -96,13 +97,13 @@ export function SettingsAccessScreen({ route, access, navigate, readAccessContex
   const [retryNonce, setRetryNonce] = useState(0);
   const outcome = useReadOutcome(admin ? readAccessContext : undefined, retryNonce);
   if (!admin) {
-    return <ReadStatePanel label="Access context" state={{ status: "forbidden", message: "The administration area is not available." }} />;
+    return <ForbiddenScreen label="Access context" message="The administration area is not available." />;
   }
   const effective: AccessContextReadOutcome = readAccessContext === undefined
     ? { status: "unavailable", message: "No trusted identity read is wired in this host; the access context stays unknown." }
     : outcome;
   const data = effective.data;
-  return <div className="kn-console-settings" data-screen="settings.access">
+  return <div className="kn-console-screen kn-console-settings" data-screen="settings.access">
     <header><h1>Access context</h1><p>Trusted identity and capability context from the verified session, separate from display fields.</p></header>
     <AdministrationBackLink navigate={navigate} />
     <ReadStatePanel
@@ -114,7 +115,13 @@ export function SettingsAccessScreen({ route, access, navigate, readAccessContex
         <p>Trusted principal: {data.principalKey}</p>
         <p>Verified session generation: {data.authSessionRecorded ? "recorded" : "not recorded"}</p>
         <p>Trusted capabilities: Unknown — no trusted capability source is wired yet.</p>
-        <p>Display name: {data.displayName ?? "not supplied"} · Email: {data.email ?? "not supplied"} — display fields are not trusted identity or capability evidence.</p>
+        <p>Display name: {data.displayName ?? "not supplied"} · Email: {data.email ?? "not supplied"}</p>
+        {/* #354 PR 5 (OCR review): the disclaimer is its own closing note —
+         * mixing recorded display values into the qualification paragraph
+         * painted the values with the annotation treatment, inverting the
+         * family's AU-2/AU-3 demarcation (recorded content must not read
+         * as an honesty note). */}
+        <p>Display fields are not trusted identity or capability evidence.</p>
       </>}
     </ReadStatePanel>
     <p>No role assignment, token or credential management exists here. Sign-out is owned by the host session, not this screen.</p>

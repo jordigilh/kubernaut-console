@@ -1,0 +1,20 @@
+/* #354 (PR 4): the governance family — the policies hub screen.
+   The shared console-screen shell (foundation.css, PR 1) provides the page
+   heading, the read-panel card, control theming, link chips and the shared
+   .kn-console-card vocabulary (the class mounts on the hub, the
+   policy-context engine cards and the administration grid — its single
+   definition lives in the shell sheet, where every host that styles any
+   screen already loads it; moved from this sheet in PR 5's OCR round so a
+   host importing only administration-page.css is not dependent on
+   import-order luck). This sheet adds the hub grid. Token discipline as
+   the family (#175: WCAG 1.4.3, FedRAMP AC-6/AC-12 presentation adjuncts,
+   SOC2 CC6.1, OWASP ASVS V14.1). */
+
+/* The mock's card grid (navigation.html .metrics / .context-grid): cards
+   flow into as many equal columns as the width allows, collapsing to one
+   on narrow screens. */
+.kn-console-policies-hub .kn-console-policies-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 1rem;
+}
