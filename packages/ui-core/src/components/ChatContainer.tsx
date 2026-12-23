@@ -1,6 +1,6 @@
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
+import { FRESH_CONTEXT_ERROR, isSettledMergingOutcome, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
@@ -1872,7 +1872,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     followupRestoredNotice: (() => {
       if (!(restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined)) return undefined;
       const base = "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).";
-      if (resyncOutcome.kind === "applied" || resyncOutcome.kind === "recorded" || resyncOutcome.kind === "truncated") {
+      if (isSettledMergingOutcome(resyncOutcome)) {
         // Accurate for every settled read outcome (gate round: the earlier
         // prose named only partial/stale, but truncated ALSO covers
         // truncated-ready reads where SOME content loaded and the rest was
@@ -2488,7 +2488,7 @@ export function ChatPresenter() {
           : "This conversation was restored from this browser. "}${restoredAbandonmentCancelled
           ? "A cancellation request was sent for this investigation when the console page closed; the request's outcome is not confirmed in the browser. "
           : ""}`;
-        const settledMerging = resyncOutcome?.kind === "applied" || resyncOutcome?.kind === "recorded" || resyncOutcome?.kind === "truncated";
+        const settledMerging = isSettledMergingOutcome(resyncOutcome);
         const gap = settledMerging
           ? "A transcript catch-up read restores the message timeline, but investigation and verification-step indicators are only available on the live stream and stay absent here. "
           : "";
@@ -2554,9 +2554,10 @@ export function ChatPresenter() {
         </div>
       )}
       {/* Grounded round-9: the restored-terminal notice is INFORMATIONAL
-          ("reload-safe restoration is not yet available") — a polite note,
-          never the assertive error alert reserved for the blocked-session
-          error above (WCAG 4.1.3; AU-2 presentation adjunct). */}
+          (it names #167 as the tracked fix for reload-safe restoration) —
+          a polite note, never the assertive error alert reserved for the
+          blocked-session error above (WCAG 4.1.3; AU-2 presentation
+          adjunct). */}
       {followupRestoredNotice && (
         <div className="kn-note" role="note" data-followup-restored-note="true">{followupRestoredNotice}</div>
       )}

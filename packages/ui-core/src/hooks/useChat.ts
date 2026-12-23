@@ -595,6 +595,14 @@ export type ResyncOutcome =
   | { kind: "unavailable"; message: string }
   | { kind: "failed"; message: string };
 
+/** #402 (OCR round): the settled-MERGING-read membership — ONE definition
+ * shared by the hook's followupRestoredNotice and the presenter's common
+ * restored notice (a duplicated three-way || invited drift). These are
+ * the outcomes of a read that RAN and MERGED content; none/unavailable/
+ * failed either precede the read or carry their own notes. */
+export const isSettledMergingOutcome = (outcome: ResyncOutcome): boolean =>
+  outcome.kind === "applied" || outcome.kind === "recorded" || outcome.kind === "truncated";
+
 // AC-7's ONE bounded retry tail: half TAIL_DEFAULT (the 503 heuristic —
 // the response-budget read may fit at a smaller window; one retry, never
 // a loop). TRUNC-gated (gate round): an odd future TAIL_DEFAULT would

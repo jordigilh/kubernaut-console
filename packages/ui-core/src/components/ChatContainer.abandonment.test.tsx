@@ -31,11 +31,12 @@ const SESSION_ID_SEGMENT = SESSION_EVENTS_PATH.indexOf("{sessionID}");
 if (SESSION_ID_SEGMENT < 0) throw new Error("pinned route lost its {sessionID} template");
 const SESSION_ROUTE_PREFIX = SESSION_EVENTS_PATH.slice(0, SESSION_ID_SEGMENT);
 
-/** The one-read assertion block shared by IT-340-018/019 (gate round: two
- * ten-line copies invited drift): every session-scoped call must address
- * THIS conversation's exact read URL, and the EXACT bound is 1 (the
- * restore deterministically fires one read — the mock serves a malformed
- * 200, no 503 retry; <=2 would accept zero reads, which no title claims). */
+/** The one-read assertion block shared by the three restored-cell bounds
+ * IT-340-018/019/021 (gate round: ten-line copies invited drift): every
+ * session-scoped call must address THIS conversation's exact read URL, and
+ * the EXACT bound is 1 (the restore deterministically fires one read —
+ * the mock serves a malformed 200, no 503 retry; <=2 would accept zero
+ * reads, which no title claims). */
 function expectExactlyOneSessionRead(fetchSpy: ReturnType<typeof vi.fn>): void {
   const sessionCalls = fetchSpy.mock.calls.filter(([url]) => String(url).startsWith(SESSION_ROUTE_PREFIX));
   expect(sessionCalls.length).toBe(1);

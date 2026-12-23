@@ -3387,6 +3387,32 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(active.timestamp).toBe(1);
   });
 
+  it("UT-CONSOLE-402-032: restampActive's cross-contamination strip — a DIFFERENT key without its own serverTime drops the previous key's stamp (OCR round: the guard had no probe)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Key A with a valid time: the active carries A's full pair.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-a" },
+      });
+      // (2) Key B with a NON-shape time: the stamp gate stamps the id only
+      // — restampActive must STRIP A's serverTime (a cross-contaminated
+      // pair the save-side predicate would reject half of).
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "not-a-timestamp" },
+        metadata: { type: "status", message_id: "mid-b" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const active = result.current.messages.at(-1)!;
+    expect(active.serverMessageId).toBe("mid-b");
+    // A's time did NOT ride along on B's key.
+    expect(active.serverTime).toBeUndefined();
+  });
+
   it("UT-CONSOLE-402-029: adoption crossing a sole-carrier active — adopting key B while the active carries adopted key A re-materializes A too (gate HIGH: the adoption branch's own deletion hole)", async () => {
     vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
       // (1) Re-delivery of restored key A: adopted into the active.
