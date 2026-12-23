@@ -512,3 +512,111 @@ describe("IT-CONSOLE-313-BUDGET-3: the deadline sentinel cannot collide with a t
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer timeout");
   });
 });
+
+// #429 fold B: the audit-adapter's non-trim-gated `string` helper folds onto
+// the #402 canonical nonEmptyString (packages/ui-core/src/lib/non-empty-string.ts)
+// — TRIM-gated, passing values untrimmed. A whitespace-only string is now as
+// empty as "" (the family decision non-empty-string.ts names). Every flip is
+// toward fail-closed or honest degradation. Control objectives: FedRAMP
+// AU-2/AU-3 (audit evidence is validated, never fabricated from whitespace),
+// SI-10 (input validation at the adapter gate), ASVS V5.1/V4.
+describe("UT-CONSOLE-429-AUD-101: the nonEmptyString fold — whitespace-only fields fail closed or degrade honestly", () => {
+  it("fails the whole page closed on whitespace-only event identity and required fields (malformed event)", async () => {
+    // Pre-fold these were RECORDED verbatim: validRouteParameter(" ") is true
+    // (routes.ts rejects only ""/./..), so a whitespace id even rendered.
+    for (const override of [
+      { id: " " },
+      { time: " " },
+      { action: " " },
+      { outcome: " " },
+      { actor: { kind: "human", name: " " } },
+    ] as Array<Record<string, unknown>>) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+        jsonResponse(apiPage({ events: [{ ...apiEvent, ...override }] })));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read).toMatchObject({ status: "unavailable", message: /malformed/ });
+    }
+  });
+
+  it("fails the page closed on whitespace-only correlation_id and case_id (pre-fold they were truthy and rendered)", async () => {
+    for (const override of [{ correlation_id: " " }, { case_id: " " }]) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage(override)));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read).toMatchObject({ status: "unavailable", message: /malformed page/ });
+    }
+  });
+
+  it("degrades whitespace-only version/category/completeness to Unknown and drops a whitespace actingUser", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({
+        completeness: " ",
+        events: [{ ...apiEvent, version: " ", category: " ", acting_user: " " }],
+      })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    const event = read.lifecycle?.events[0];
+    expect(event?.version).toBe("Unknown");
+    expect(event?.category).toBe("Unknown");
+    expect(event?.actingUser).toBeUndefined();
+    expect(read.completeness).toBe("Unknown");
+  });
+
+  it("withholds a whitespace-only nextCursor (conservative has-more without a token) and never surfaces it", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({ paging: { total: 2, limit: 50, offset: 0, has_more: true, next_cursor: " " } })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.hasMore).toBe(true);
+    expect(read.nextCursor).toBeUndefined();
+  });
+
+  it("falls back from a whitespace-only body message to the pinned state-only default", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "missing", message: " " }));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read).toMatchObject({ status: "missing", message: "No lifecycle resolves for this correlation ID in scope." });
+  });
+
+  it("falls back from whitespace-only problem detail/title on a 400 to the plain rejection message", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({ title: " ", detail: " " }, 400));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read).toMatchObject({ status: "unavailable", message: "The audit lifecycle read rejected the request." });
+  });
+
+  it("parity: a whitespace-only state stays the honest unknown state, and a whitespace-only 404 state stays undeployed", async () => {
+    const unknown = await adapterWith(vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: " " }))).read("corr-1");
+    expect(unknown).toMatchObject({ status: "unavailable", message: "The audit lifecycle read returned an unknown state." });
+    const notFound = await adapterWith(vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: " " }, 404))).read("corr-1");
+    expect(notFound).toMatchObject({ status: "unavailable", message: "The audit lifecycle read is not available in this deployment." });
+  });
+});
+
+// #429 fold C: the plain-literal STATE_MAP folds onto the null-prototype map
+// (the #428-fixed __proto__ prototype-chain defect, session-transcript-read.ts
+// reference). A body with state "__proto__" resolved to Object.prototype — a
+// truthy non-status that sailed past the undefined check. Vocabulary is NOT
+// folded: the audit family's eight wire keys (including `missing`) stay.
+// Control objectives: ASVS V5.1 (anti-prototype-pollution), AU-2/AU-3.
+describe("UT-CONSOLE-429-AUD-102: the null-prototype STATE_MAP fold", () => {
+  it("fails closed on state __proto__ (pre-fold it sailed past the undefined check as Object.prototype)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({ state: "__proto__" })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read).toMatchObject({ status: "unavailable", message: "The audit lifecycle read returned an unknown state." });
+    expect(read.lifecycle).toBeUndefined();
+  });
+
+  it("parity: every vocabulary key still maps, including the audit family's `missing` wire label", async () => {
+    const expected = {
+      success: "ready", empty: "empty", partial: "partial", stale: "stale",
+      unavailable: "unavailable", forbidden: "forbidden", not_found: "missing", missing: "missing",
+    } as const;
+    for (const [state, status] of Object.entries(expected)) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+        jsonResponse(state === "success" || state === "empty" || state === "partial" || state === "stale"
+          ? apiPage({ state, events: state === "empty" ? [] : [apiEvent] })
+          : { state }));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read.status).toBe(status);
+    }
+  });
+});
