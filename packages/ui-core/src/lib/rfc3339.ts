@@ -1,16 +1,32 @@
 /**
- * #402: the shared RFC3339 timestamp-shape pattern. Matches the family's
- * existing pattern (clusters-read.ts:46 and six verbatim siblings — their
- * consolidation is #424-class family debt, out of this PR's diff). NOTE:
- * like the family pattern, this accepts the space-separator and lowercase-z
- * permissive forms; stricter RFC3339-only enforcement would diverge from
- * the family and is a family-wide decision, not a per-module one.
+ * #402: the shared RFC3339 timestamp pattern — ONE definition (OCR round:
+ * the shape was encoded twice, a bare regex and a captured near-copy; the
+ * captured form below IS the shape — anchored, group-bearing — and the
+ * exported name keeps its import surface). Matches the family's existing
+ * pattern (clusters-read.ts:46 and six verbatim siblings — their
+ * consolidation is #424-class family debt, out of this PR's diff).
+ *
+ * SPEC-EDGE DISPOSITIONS (OCR round, named residuals):
+ * - The space-separator and lowercase-z permissive forms are ACCEPTED
+ *   (the family pattern's forms; stricter RFC3339-only enforcement would
+ *   diverge from the family — a family-wide decision, not per-module).
+ * - The COMMA fraction separator (RFC3339 §5.6 permits "10:00:00,123")
+ *   is REJECTED: the family pattern rejects it, and accepting it here
+ *   would diverge from every sibling — same family-wide decision class.
+ * - LEAP SECONDS (second === 60, e.g. "1990-12-31T23:59:60Z") are
+ *   REJECTED: every consumer computes epoch milliseconds via Date.parse,
+ *   which cannot represent a leap second (it yields NaN — the
+ *   finite-parse half would reject the value even if the calendar check
+ *   admitted it); accepting an unrepresentable form would make the
+ *   predicate internally inconsistent. The upstream (kubernaut#2903)
+ *   emits no leap-second timestamps.
+ *
  * OUT-OF-RANGE and IMPOSSIBLE-CALENDAR values (2026-13-45T99:99:99Z;
  * 2026-02-30 — which the native parse silently normalizes to March 2):
- * rejected by isValidRFC3339Timestamp, the FULL predicate every bridge-time
- * consumer applies (CodeRabbit). Probed at both seams.
+ * rejected by isValidRFC3339Timestamp, the FULL predicate every
+ * bridge-time consumer applies. Probed at both seams.
  */
-export const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+export const RFC3339_SHAPE = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
 /**
  * #402 (CodeRabbit): the FULL timestamp predicate — shape AND finite parse
@@ -24,9 +40,10 @@ export const RFC3339_SHAPE = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([
  * message validator and pair predicate) uses THIS one definition.
  */
 export function isValidRFC3339Timestamp(value: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})/.exec(value);
+  // The ONE shape definition supplies both the structure test and the
+  // captured fields (OCR round: no second encoding of the pattern).
+  const match = RFC3339_SHAPE.exec(value);
   if (!match) return false;
-  if (!RFC3339_SHAPE.test(value)) return false;
   // The FINITE-PARSE half (fresh-eyes round: the calendar check alone let
   // shape-valid but unparseable OFFSETS like +25:00 through — Date.parse
   // rejects them, and the pre-fix callers' isFinite checks are all
@@ -43,6 +60,8 @@ export function isValidRFC3339Timestamp(value: string): boolean {
   const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
   if (day > daysInMonth) return false;
+  // second === 60 (leap seconds) is REJECTED here AND by the finite-parse
+  // half above — see the file header's disposition.
   if (hour > 23 || minute > 59 || second > 59) return false;
   return true;
 }
