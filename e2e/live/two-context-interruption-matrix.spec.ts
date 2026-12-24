@@ -1,3 +1,4 @@
+import https from "node:https";
 import { test, expect } from "@playwright/test";
 import {
   REAL_INVESTIGATION_TIMEOUT_MS,
@@ -139,40 +140,71 @@ const denyPersonaProvisioned = Boolean(process.env.LIVE_E2E_KEYCLOAK_USERNAME);
  * route directly, no UI login. This helper mints that token from the
  * lane's realm with the same password grant the deny-persona preflight
  * (kind-verify-deny-persona.sh) uses — public client `kubernaut-console`,
- * no client secret — and mirrors keycloak-token.mjs's narrowly-scoped,
- * live-E2E-only TLS bypass (the lane's Keycloak serves a self-signed cert;
- * the runner's /etc/hosts maps the realm host to the kind loopback).
+ * no client secret — over a per-request TLS agent (the lane's Keycloak
+ * serves a self-signed cert; the runner's /etc/hosts maps the realm host
+ * to the kind loopback).
  */
 async function mintDenyPersonaAccessToken(username: string, password: string): Promise<string> {
   const realmUrl = process.env.LIVE_E2E_KEYCLOAK_URL;
   if (!realmUrl) {
     throw new Error("LIVE_E2E_KEYCLOAK_URL is not set — the deny persona's access token cannot be minted on this lane");
   }
-  const previous = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  // Scoped TLS bypass: a per-request https.Agent with rejectUnauthorized
+  // disabled for THIS token request only — the lane's Keycloak serves a
+  // self-signed cert and /etc/hosts maps the realm host to the kind
+  // loopback. No process-global NODE_TLS_REJECT_UNAUTHORIZED mutation:
+  // that would disable TLS validation for every concurrent fetch in this
+  // worker while the token request is in flight (keycloak-token.mjs uses
+  // the env mutation; this spec runs alongside live page traffic, so the
+  // bypass stays request-scoped).
+  const tokenUrl = new URL(`${realmUrl.replace(/\/+$/, "")}/protocol/openid-connect/token`);
+  const agent = new https.Agent({ rejectUnauthorized: false });
+  const body = new URLSearchParams({
+    grant_type: "password",
+    client_id: "kubernaut-console",
+    username,
+    password,
+  }).toString();
   try {
-    const response = await fetch(`${realmUrl.replace(/\/+$/, "")}/protocol/openid-connect/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "password",
-        client_id: "kubernaut-console",
-        username,
-        password,
-      }),
+    return await new Promise<string>((resolve, reject) => {
+      const req = https.request(
+        tokenUrl,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Content-Length": Buffer.byteLength(body).toString(),
+          },
+          agent,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer) => chunks.push(chunk));
+          res.on("end", () => {
+            const text = Buffer.concat(chunks).toString("utf8");
+            if (res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300) {
+              try {
+                const json = JSON.parse(text) as { access_token?: string };
+                if (json.access_token) {
+                  resolve(json.access_token);
+                } else {
+                  reject(new Error(`deny persona token response carried no access_token: ${text.slice(0, 300)}`));
+                }
+              } catch {
+                reject(new Error(`deny persona token response was not JSON: ${text.slice(0, 300)}`));
+              }
+            } else {
+              reject(new Error(`deny persona token request failed: HTTP ${res.statusCode} ${text.slice(0, 300)}`));
+            }
+          });
+        },
+      );
+      req.on("error", reject);
+      req.write(body);
+      req.end();
     });
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new Error(`deny persona token request failed: HTTP ${response.status} ${text.slice(0, 300)}`);
-    }
-    const json = (await response.json()) as { access_token?: string };
-    if (!json.access_token) {
-      throw new Error(`deny persona token response carried no access_token: ${JSON.stringify(json).slice(0, 300)}`);
-    }
-    return json.access_token;
   } finally {
-    if (previous === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previous;
+    agent.destroy();
   }
 }
 
