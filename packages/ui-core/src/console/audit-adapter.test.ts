@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAuditLifecycleAdapter, FOLLOWUP_PAYLOAD_COLUMNS, FOLLOWUP_PAYLOAD_KEYS, type AuditLifecyclePageRead } from "./audit-adapter";
+import { createAuditLifecycleAdapter, FOLLOWUP_PAYLOAD_COLUMNS, type AuditLifecyclePageRead } from "./audit-adapter";
 
 const apiEvent = {
   id: "evt-1",
@@ -77,12 +77,16 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     });
   });
 
-  it("OCR escalation: FOLLOWUP_PAYLOAD_KEYS and FOLLOWUP_PAYLOAD_COLUMNS carry the same wire keys (drift pin — the gate/mapping consistency the comment names)", () => {
-    // The claim is probed, not assumed: a wire key added to one list but
-    // not the other fails this cell before it can silently bypass the
-    // fail-closed gate or throw on an ungated row.
-    expect(new Set(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey]) => wireKey))).toEqual(new Set(FOLLOWUP_PAYLOAD_KEYS));
-    expect(FOLLOWUP_PAYLOAD_COLUMNS).toHaveLength(FOLLOWUP_PAYLOAD_KEYS.length);
+  it("OCR escalation: EVERY payload column in the frozen list is gated — a non-followup row carrying any one of them fails the page closed (single-list probe)", async () => {
+    // The gate reads the SAME COLUMNS list as the mapping; this probe
+    // pins that no column can ride outside the fail-closed family.
+    for (const [wireKey] of FOLLOWUP_PAYLOAD_COLUMNS) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+        events: [{ ...apiEvent, id: `evt-gate-${wireKey}`, type: "approval.decided.event", [wireKey]: "x" }],
+      })));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read.status, wireKey).toBe("unavailable");
+    }
   });
 
   it("#438 / r5040284803: followup_exchange_id passes through as followupExchangeId — nonempty link, preserved empty legacy shape", async () => {

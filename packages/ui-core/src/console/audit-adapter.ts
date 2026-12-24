@@ -102,16 +102,17 @@ const optionalString = (value: unknown): string | undefined => (typeof value ===
  * projection; the whole-page fail-closed (mapPage's catch) is the honest
  * outcome (AC-6 fail-closed, mirroring the required-field discipline).
  */
-// Grounded round-10: the #397 follow-up payload columns live in TWO frozen
-// lists — the fail-closed presence gate reads KEYS, the record mapping
-// reads COLUMNS — and their consistency is PINNED by a dedicated cell
-// (audit-adapter.test.ts, "KEYS/COLUMNS consistency"), not true by
-// construction: a wire key added to one list but not the other fails that
-// cell (a mapping-only key would throw on an ungated row; a gate-only key
-// would silently vanish from records).
-export const FOLLOWUP_PAYLOAD_KEYS = ["question", "answer", "context_as_of", "mcp_session_id", "refusal_reason", "bound_principal", "requested_rr_id", "followup_exchange_id"] as const;
-// wire key → record field (the names differ on three columns).
-// Consistency with FOLLOWUP_PAYLOAD_KEYS is pinned by test, not assumed.
+// Grounded round-10 → OCR escalation round: the #397 follow-up payload
+// columns live in ONE frozen list — the fail-closed presence gate and the
+// record mapping BOTH read it below, so a column added here is
+// automatically both gated and mapped (no second list to drift). The
+// ApiAuditEvent interface's optional fields are its wire-side mirror and
+// are type-checked at build (a wire key missing there is a tsc error at
+// the api[wireKey] reads). The every-column-gated probe lives in
+// audit-adapter.test.ts.
+// wire key → record field (the names differ on three columns). The
+// single frozen list: the presence gate above and the mapping below both
+// read it.
 export const FOLLOWUP_PAYLOAD_COLUMNS = [
   ["question", "question"],
   ["answer", "answer"],
@@ -186,13 +187,12 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // OCR round-3 (low 8): "" IS payload — a redaction layer that BLANKS a
   // column must not bypass the fail-closed gate; only null/undefined are
   // absent.
-  // Grounded round-10 (OCR round-1 #436: count refreshed): the gate reads
-  // the KEYS list and the mapping below reads the COLUMNS list — their
-  // consistency is pinned by the dedicated drift cell (a ninth column
-  // added to the mapping but forgotten here would silently bypass the
-  // fail-closed gate; the cell fails first).
-  const followupPayloadPresent = FOLLOWUP_PAYLOAD_KEYS
-    .some((key) => api[key] !== undefined && api[key] !== null);
+  // Grounded round-10 → OCR escalation round: the gate reads the SAME
+  // frozen COLUMNS list as the mapping below — a column added to the list
+  // is gated and mapped together; the only remaining mirror is the
+  // ApiAuditEvent interface, which tsc enforces at the api[wireKey] reads.
+  const followupPayloadPresent = FOLLOWUP_PAYLOAD_COLUMNS
+    .some(([wireKey]) => api[wireKey] !== undefined && api[wireKey] !== null);
   if (followupPayloadPresent && !isFollowupTyped) throw new Error("malformed followup payload");
 
 

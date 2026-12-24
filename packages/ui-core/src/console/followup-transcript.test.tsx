@@ -793,11 +793,16 @@ describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS que
   });
 
   it("an exchange-linked pair never flags attribution ambiguity even in a repeated-text group (determinate, not a guess)", () => {
-    // Same fixture shape as the round-12 ambiguous group, but the answer
-    // carries query B's exchange id: attribution is EXACT, so neither the
-    // outcome nor the leftover attempt may flag.
+    // OCR escalation round: DISCRIMINATING shape — q1 is LEGACY (no id),
+    // q2 carries ex-2, and the answer links to q2 by id while carrying
+    // the shared question text. Under the pre-#438 code the answer
+    // text-matches q1 (earliest same-text unconsumed) and the group's
+    // attempts (2) outnumber its consumers (1), flagging BOTH exchanges.
+    // With the exact link: the answer pairs q2 determinately, q1 renders
+    // determinately unanswered, and NO exchange flags — the no-flag
+    // assertion is live only because q1 joins the ambiguity accounting.
     const read = projectFollowupTranscript([
-      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-1" }),
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
       followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z", followupExchangeId: "ex-2" }),
       followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z", followupExchangeId: "ex-2" }),
     ]);
@@ -809,6 +814,17 @@ describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS que
     }
     expect(read.exchanges.find((e) => e.answer !== undefined)).toMatchObject({ anchorEventId: "evt-a" });
     expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ anchorEventId: "evt-q1" });
+  });
+
+  it("OCR escalation: a WHITESPACE-PADDED exchange id NORMALIZES — the probe and the link are the same trimmed value on both rows", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-pad", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: " ex-1 " }),
+      followupEvent("evt-a-pad", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "scaled to 3", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-1" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
   });
 
   it("an EMPTY exchange id is the documented legacy shape — FIFO pairing applies unchanged (never corruption)", () => {

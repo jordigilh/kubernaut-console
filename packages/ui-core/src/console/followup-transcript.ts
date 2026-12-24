@@ -125,10 +125,14 @@ const isFollowupEvent = (event: AuditEventRecord): boolean =>
  */
 const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
   const id = event.followupExchangeId;
-  // OCR escalation round: a WHITESPACE-ONLY id is degenerate, not a
-  // link — the server generates opaque non-degenerate ids; " " reads as
-  // no link and keeps the legacy FIFO path.
-  return typeof id === "string" && id.trim().length > 0 ? id : undefined;
+  if (typeof id !== "string") return undefined;
+  // OCR escalation round: the id is NORMALIZED (trimmed) — the probe and
+  // the returned link are the same value, so a whitespace-padded id
+  // (" ex-1 ") links consistently with its unpadded counterpart instead
+  // of half-counting as a link. Whitespace-only is degenerate: no link,
+  // the legacy FIFO path applies.
+  const trimmed = id.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 };
 
 /**
