@@ -857,6 +857,37 @@ describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS que
     expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ anchorEventId: "evt-q-s1", mcpSessionId: "sess-1" });
   });
 
+  it("OCR round-2 (r6489551771): a session-LESS outcome still joins its unique link on a MULTI-session trail — missing metadata is never a conflict", () => {
+    // The outcome omits mcpSessionId (the contract permits omission); its
+    // linked query sits in sess-1 while sess-2 is also on record
+    // (crossBucketSafe false — the round-1 pool scoping would have split
+    // this pair). The unique id link joins them; the conflict guard only
+    // fires on two explicitly DIFFERENT session ids.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-s1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "sess-1 question", time: "2026-02-01T10:00:00Z", mcpSessionId: "sess-1", followupExchangeId: "ex-1" }),
+      followupEvent("evt-fill-s2", FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: "2026-02-01T10:01:00Z", mcpSessionId: "sess-2" }),
+      followupEvent("evt-a-nosess", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "the answer", time: "2026-02-01T10:05:00Z", mcpSessionId: undefined, followupExchangeId: "ex-1" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "sess-1 question", answer: "the answer", anchorEventId: "evt-a-nosess", mcpSessionId: "sess-1" });
+  });
+
+  it("OCR round-2 (r6489551771): a DUPLICATE exchange id across two queries is corrupt — the link fails closed, never picks one", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-d1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "first", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-D" }),
+      followupEvent("evt-q-d2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "second", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-D" }),
+      followupEvent("evt-a-d", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "ambiguous", time: "2026-02-01T10:02:00Z", followupExchangeId: "ex-D" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "ambiguous", question: undefined });
+    expect(read.exchanges.filter((e) => e.answerNotRecorded === true)).toHaveLength(2);
+  });
+
   it("OCR round-1 (determinism consistency): id-bearing attempts never inflate a repeated-text group's ambiguity — only genuinely ambiguous legacy attempts flag", () => {
     // qA (linked, ex-1) and qB (legacy) share text; a1 answers qA by the
     // exact link, a2 answers qB by FIFO. Both pairings are determinate —

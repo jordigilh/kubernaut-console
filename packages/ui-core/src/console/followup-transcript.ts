@@ -317,10 +317,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // identical question text outnumbers its text-bearing consumers;
   // TEXTLESS pairings made here are not demand for that count (the
   // finding scopes the flag to the text-bearing arm).
-  // #438 (OCR round-1): the scope is SHARED by the exchange-id branch —
-  // the exact link never cross-pairs across the session boundary the
-  // FIFO path respects (a cross-session id collision fails closed as
-  // unmatched, never fabricates).
+  // #438 (OCR round-1: shared with the exchange-id branch initially; OCR
+  // round-2 r6489551771 moved the exact link to a conflict-only session
+  // check — see resolveOutcomeQuery. The FIFO path keeps this pool
+  // scoping.)
   const candidateScopeOf = (event: AuditEventRecord): AuditEventRecord[] =>
     event.mcpSessionId === undefined
       ? (crossBucketSafe ? orderedQueries : orderedQueries.filter((q) => (q.mcpSessionId ?? "") === ""))
@@ -371,11 +371,19 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   const resolveOutcomeQuery = (event: AuditEventRecord): { query?: AuditEventRecord; pairedById: boolean } => {
     const exchangeId = exchangeIdOf(event);
     if (exchangeId !== undefined) {
-      // #438 (OCR round-1, session-scope sibling sweep): the exact link
-      // searches the SAME session-scoped candidate pool the FIFO path
-      // uses — a cross-session id collision fails closed as unmatched
-      // (never fabricates a cross-bucket pairing).
-      const query = candidateScopeOf(event).find((q) => !consumedQueries.has(q.id) && exchangeIdOf(q) === exchangeId);
+      // #438 (OCR round-2, bot architecture r6489551771): the exact link
+      // must not depend on OPTIONAL session metadata or on which sessions
+      // the loaded trail happens to show — the FIFO pool scoping above
+      // would split a linked pair once a continuation reveals a second
+      // session. The session guard is therefore a CONFLICT check only:
+      // two explicitly DIFFERENT session ids on the linked rows are a
+      // corrupt record and fail closed as unmatched; a missing session on
+      // either side never conflicts with an otherwise unique link. A
+      // duplicate id across candidate queries is likewise corrupt — only
+      // a UNIQUE unconsumed link pairs.
+      const linked = orderedQueries.filter((q) => !consumedQueries.has(q.id) && exchangeIdOf(q) === exchangeId
+        && !(q.mcpSessionId !== undefined && event.mcpSessionId !== undefined && q.mcpSessionId !== event.mcpSessionId));
+      const query = linked.length === 1 ? linked[0] : undefined;
       if (query !== undefined) consumedQueries.add(query.id);
       return { query, pairedById: query !== undefined };
     }
