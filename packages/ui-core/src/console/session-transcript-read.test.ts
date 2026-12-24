@@ -1,6 +1,6 @@
 import { jsonResponse, expectedReadUrl } from "../lib/resync-test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, MISSING_FALLBACK_MESSAGE, EMPTY_RESULT_MESSAGE, MALFORMED_PAGE_MESSAGE, UNAVAILABLE_MESSAGE, FORBIDDEN_FALLBACK_MESSAGE, AUTH_REQUIRED_MESSAGE, type SessionTranscriptRead } from "./session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, DEFAULT_TRANSCRIPT_TIMEOUT_MS, MISSING_FALLBACK_MESSAGE, EMPTY_RESULT_MESSAGE, MALFORMED_PAGE_MESSAGE, UNAVAILABLE_MESSAGE, FORBIDDEN_FALLBACK_MESSAGE, AUTH_REQUIRED_MESSAGE, genericUnavailableMessage, type SessionTranscriptRead } from "./session-transcript-read";
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
@@ -412,7 +412,10 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
     const teapot = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ type: "about:blank", title: "Teapot", status: 418 }, 418));
     const teapotResult = await readWith(teapot);
     expect(teapotResult.status).toBe("unavailable");
-    expect(teapotResult.message).toBe("The session transcript read is unavailable (HTTP 418).");
+    // Composed from the adapter's exported helper (OCR round, #447 review:
+    // the hand-built literal broke the file's own "no test hand-builds the
+    // user-facing string" convention every other pinned constant follows).
+    expect(teapotResult.message).toBe(genericUnavailableMessage(418));
     expect(teapotResult.mayRetryWithSmallerTail).toBeFalsy();
   });
 
@@ -693,6 +696,11 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
       // The events CAME THROUGH (gate round: status-only could not tell a
       // mapping from a silent drop).
       expect(acceptedResult.events).toHaveLength(1);
+      // timeMs pins the NORMALIZED instant (OCR round, #447 review): both
+      // permissive forms resolve to the SAME epoch as the canonical form —
+      // the fix's contract (a raw-parse regression diverges here on engines
+      // whose native parse rejects the permissive forms).
+      expect(acceptedResult.events![0]!.timeMs).toBe(Date.parse("2026-12-21T10:00:00Z"));
     }
   });
 

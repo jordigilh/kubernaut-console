@@ -3,7 +3,7 @@ import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
-import { isValidRFC3339Timestamp } from "../lib/rfc3339";
+import { isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
@@ -2201,7 +2201,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // between under the server's inclusive filter). Lexicographic
             // comparison is equally wrong (differing precision mis-orders).
             if (!m.serverTime) continue;
-            const ms = Date.parse(m.serverTime);
+            // The NORMALIZED parse (OCR round, #447 review — sibling sweep of
+            // the mapEvent finding): serverTime was validated by the pair
+            // predicate, whose finite-parse half runs on the normalized
+            // value; parsing raw here would reintroduce the
+            // engine-dependence the predicate disclaims.
+            const ms = Date.parse(normalizeRFC3339(m.serverTime));
             if (!Number.isFinite(ms)) continue;
             if (ms > floorMs || (ms === floorMs && floor !== undefined && compareTimeFractions(m.serverTime, floor) > 0)) { floorMs = ms; floor = m.serverTime; }
           }

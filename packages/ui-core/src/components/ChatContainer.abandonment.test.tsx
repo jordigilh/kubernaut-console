@@ -142,14 +142,17 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
-  // cleanup() FIRST (CI round: unmounting while the scroll stubs are still
-  // in place — restoring before cleanup left a window where a late passive
-  // effect called the now-deleted scrollTo on jsdom's stubless prototype
-  // on the slower runner). The abandonment suite relies on testing-library
-  // auto-cleanup for its renders; the explicit call makes the ordering
-  // guarantee independent of the auto-cleanup timing.
+  // cleanup() FIRST (OCR round, #447 review): vi.unstubAllGlobals() ran
+  // before it, restoring jsdom's REAL fetch while components were still
+  // mounted — an effect-cleanup path touching fetch during the unmount
+  // could hit the real transport (unhandled rejection / live network
+  // attempt) instead of the mock. cleanup() unmounts first; the unstub and
+  // the scroll-stub restore follow (CI round: restoring the scroll stubs
+  // before cleanup left a window where a late passive effect called the
+  // now-deleted scrollTo on jsdom's stubless prototype on the slower
+  // runner).
   cleanup();
+  vi.unstubAllGlobals();
   restoreScrollStubs();
 });
 

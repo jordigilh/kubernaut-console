@@ -38,6 +38,20 @@
 export const RFC3339_SHAPE = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
 /**
+ * #402 (OCR round, #447 review): the permissive-form NORMALIZATION — exported
+ * so every consumer that computes epoch milliseconds from a value THIS
+ * predicate validated parses the SAME normalized string the predicate's
+ * finite-parse half used. Parsing the raw value reintroduces the exact
+ * engine-dependence the predicate's header disclaims: on an engine whose
+ * native Date.parse rejects the space separator or lowercase t/z, a value
+ * the predicate ADMITTED would yield a NaN timeMs. ONE definition, used by
+ * the predicate internally and by every consumer's Date.parse.
+ */
+export function normalizeRFC3339(value: string): string {
+  return value.replace(" ", "T").replace(/z$/, "Z").replace(/^(\d{4}-\d{2}-\d{2})t/, "$1T");
+}
+
+/**
  * #402 (CodeRabbit): the FULL timestamp predicate — shape AND finite parse
  * AND calendar validity. A NORMALIZABLE impossibility (2026-02-30) passes
  * the shape and the native parse (which silently rolls it to March 2) —
@@ -60,7 +74,7 @@ export function isValidRFC3339Timestamp(value: string): boolean {
   // round: the shape deliberately admits the space separator and lowercase
   // t/z — relying on V8's lenient Date.parse for those makes the predicate
   // engine-dependent; normalization makes the parse deterministic).
-  const normalized = value.replace(" ", "T").replace(/z$/, "Z").replace(/^(\d{4}-\d{2}-\d{2})t/, "$1T");
+  const normalized = normalizeRFC3339(value);
   if (!Number.isFinite(Date.parse(normalized))) return false;
   const year = Number(match[1]);
   const month = Number(match[2]);
