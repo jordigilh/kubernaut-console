@@ -200,6 +200,12 @@ async function mintDenyPersonaAccessToken(username: string, password: string): P
         },
       );
       req.on("error", reject);
+      // Match the sibling preflight's curl --max-time 20: a hung or
+      // unresponsive token endpoint must fail the cell in bounded time,
+      // not stall it until the Playwright budget expires.
+      req.setTimeout(20_000, () => {
+        req.destroy(new Error("deny persona token request timed out after 20s"));
+      });
       req.write(body);
       req.end();
     });
