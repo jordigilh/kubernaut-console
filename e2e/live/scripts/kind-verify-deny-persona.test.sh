@@ -8,8 +8,10 @@
 # Stub payloads (canned HTTP bodies, bindings JSON) are passed to the stubs
 # via environment variables so the stub files themselves stay free of nested
 # quoting. Each case asserts the exit code and the ::error::/success message
-# fragment. Cases 1-2 (usage/no-port) never reach the credential transport;
-# every other case rides the token-endpoint path, so the stdin-transport
+# fragment. Cases 1, 1b-1d, and 2 (usage/credential-env/no-port) never reach
+# the credential transport; every other case rides the token-endpoint path,
+# with credentials supplied via LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD
+# (env-borne per owner disposition 2026-12-23), so the stdin-transport
 # contract (credential body on STDIN, --data @-, --resolve host:port:127.0.0.1)
 # is asserted through the curl stub's stdin log.
 #
@@ -55,7 +57,7 @@ while [[ $# -gt 0 ]]; do
       [[ "${2:-}" == "@-" ]] || { echo "stub curl: credential not on stdin: ${2:-}" >&2; exit 3; }
       data_at_dash=1; shift 2 ;;
     --data-binary)
-      echo "stub curl: --data-binary rejected (only --data @- keeps the password field intact)" >&2
+      echo "stub curl: --data-binary rejected (--data-binary is byte-preserving; the pin locks the --data @- convention, which strips the trailing newline of the here-string)" >&2
       exit 3 ;;
     -o)
       [[ "${2:-}" == "-" ]] || { echo "stub curl: -o must be -: ${2:-}" >&2; exit 3; }
@@ -161,25 +163,32 @@ BINDINGS_OK='{"items":[{"metadata":{"name":"demo-console-reader-rbac"},"subjects
 BINDINGS_MISSING='{"items":[{"metadata":{"name":"demo-console-reader-rbac"},"subjects":[{"kind":"ServiceAccount","name":"other"}],"roleRef":{"name":"demo-console-reader"}}]}'
 
 KC_URL="https://keycloak:8443/realms/kubernaut-demo"
-ARGS=(--hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "$KC_URL"
-      --deny-username "reader-user" --deny-password 'reader-pass-123!')
+ARGS=(--hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "$KC_URL")
+# Credentials ride the environment (owner disposition 2026-12-23), never argv.
+DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD='reader-pass-123!')
 
 PASS=0
 FAIL=0
 FAILED_NAMES=()
 
-# run_case <name> <expected-exit> <output-fragment> [--stdin <credential-fragment>] -- <env assignments...> -- <args...>
+# run_case <name> <expected-exit> <output-fragment> [--stdin <credential-fragment>]
+#   [--no-deny-env] -- <env assignments...> -- <args...>
+# Credentials default to DENY_ENV; --no-deny-env drops them so a case can pin
+# the unset/empty-env usage failure.
 run_case() {
   local name="$1" expected="$2" fragment="$3"; shift 3
   local stdin_fragment=""
   if [[ "${1:-}" == "--stdin" ]]; then stdin_fragment="$2"; shift 2; fi
+  local -a envs=("${DENY_ENV[@]}")
+  if [[ "${1:-}" == "--no-deny-env" ]]; then envs=(); shift; fi
   [[ "${1:-}" == "--" ]] && shift
-  local -a envs=()
-  while [[ "$1" != "--" ]]; do envs+=("$1"); shift; done
+  while [[ "${1:-}" != "--" ]]; do envs+=("$1"); shift; done
   shift
   rm -f "$STDIN_LOG"
   local out code
-  out="$(env "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
+  # -u keeps the parent shell from leaking LIVE_E2E_DENY_* into cases that
+  # pin the unset/empty-env failure; each case supplies them via envs.
+  out="$(env -u LIVE_E2E_DENY_USERNAME -u LIVE_E2E_DENY_PASSWORD "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
   code=$?
   local ok=1
   [[ "$code" -eq "$expected" ]] || ok=0
@@ -208,11 +217,28 @@ echo "=== deny-persona preflight probe: $(basename "$SCRIPT_UNDER_TEST") ==="
 # 1. No args → usage, exit 2 (never reaches the credential transport).
 run_case "missing-arg usage" 2 "M-10" -- --
 
+# 1b. Credentials ride the environment (owner disposition 2026-12-23):
+#     LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD unset → usage exit 2,
+#     never the credential transport.
+run_case "unset deny env vars" 2 "M-10" --no-deny-env -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+
+# 1c. Empty deny env vars → usage exit 2 (missing and empty are the same
+#     failure).
+run_case "empty deny env vars" 2 "M-10" --no-deny-env -- \
+  LIVE_E2E_DENY_USERNAME="" LIVE_E2E_DENY_PASSWORD="" \
+  CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+
+# 1d. --deny-password is never accepted: the flags are gone, so it must hit
+#     the unknown-arg usage exit 2 (credentials are env-borne only).
+run_case "--deny-password rejected (unknown arg)" 2 "unknown arg: --deny-password" -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- \
+  "${ARGS[@]}" --deny-password 'reader-pass-123!'
+
 # 2. Keycloak URL without a port fails loudly (not as "network").
 run_case "no port in keycloak URL" 1 "carries no port" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- \
-  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://keycloak/realms/kubernaut-demo" \
-  --deny-username "reader-user" --deny-password 'reader-pass-123!'
+  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://keycloak/realms/kubernaut-demo"
 
 # 3. curl network failure fails the preflight.
 run_case "curl network failure" 1 "failed (network)" -- \
@@ -271,8 +297,7 @@ run_case "happy path end-to-end" 0 "M-10 will run" \
 # network failure (a userinfo-bearing URL would bypass the host assert).
 run_case "userinfo in keycloak URL" 1 "bad URL shape" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- \
-  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://user:secret@keycloak:8443/realms/kubernaut-demo" \
-  --deny-username "reader-user" --deny-password 'reader-pass-123!'
+  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://user:secret@keycloak:8443/realms/kubernaut-demo"
 
 # 16. Bindings JSON without an .items array (tool emitted garbage, exit 0) →
 # parse failure, explicitly NOT binding drift.

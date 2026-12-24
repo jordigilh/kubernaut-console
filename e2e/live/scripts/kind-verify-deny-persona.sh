@@ -21,8 +21,10 @@
 #      anything else = error).
 #
 # Usage:
-#   kind-verify-deny-persona.sh --hub-kubeconfig <kc> --keycloak-url <url> \
-#     --deny-username <user> --deny-password <pass>
+#   LIVE_E2E_DENY_USERNAME=<user> LIVE_E2E_DENY_PASSWORD=<pass> \
+#     kind-verify-deny-persona.sh --hub-kubeconfig <kc> --keycloak-url <url>
+#   (the credentials are env-borne, never argv — owner disposition
+#   2026-12-23; the workflow exports them at the job level)
 set -euo pipefail
 
 usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//' | sed -n '2,20p'; exit 2; }
@@ -30,17 +32,20 @@ usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//' | sed -n '2,20p'; exit 2; }
 
 need_value() { [[ $# -ge 2 ]] || { echo "$1 needs a value" >&2; usage; }; }
 
-HUB_KUBECONFIG="" KEYCLOAK_URL="" DENY_USERNAME="" DENY_PASSWORD=""
+HUB_KUBECONFIG="" KEYCLOAK_URL=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --hub-kubeconfig) need_value "$@"; HUB_KUBECONFIG="$2"; shift 2 ;;
     --keycloak-url) need_value "$@"; KEYCLOAK_URL="$2"; shift 2 ;;
-    --deny-username) need_value "$@"; DENY_USERNAME="$2"; shift 2 ;;
-    --deny-password) need_value "$@"; DENY_PASSWORD="$2"; shift 2 ;;
     *) echo "unknown arg: $1" >&2; usage ;;
   esac
 done
-[[ -n "${HUB_KUBECONFIG}" && -n "${KEYCLOAK_URL}" && -n "${DENY_USERNAME}" && -n "${DENY_PASSWORD}" ]] || usage
+[[ -n "${HUB_KUBECONFIG}" && -n "${KEYCLOAK_URL}" ]] || usage
+# Credentials are env-borne (owner disposition 2026-12-23): missing or empty
+# is a usage failure, same as a missing flag value.
+DENY_USERNAME="${LIVE_E2E_DENY_USERNAME:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
+DENY_PASSWORD="${LIVE_E2E_DENY_PASSWORD:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
+[[ -n "${DENY_USERNAME}" && -n "${DENY_PASSWORD}" ]] || usage
 
 # 1. The persona authenticates against the same realm (token endpoint).
 #    The realm URL arrives as https://keycloak:8443/realms/kubernaut-demo.
@@ -53,9 +58,11 @@ KC_HOSTPORT="$(awk -F/ '{print $3}' <<<"${REALM_URL}")"
 [[ "${KC_HOSTPORT}" != *"@"* ]] || { echo "::error::deny persona preflight: keycloak URL carries userinfo (@) — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 [[ -n "${KC_HOSTPORT%%:*}" ]] || { echo "::error::deny persona preflight: keycloak URL carries no host — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 KC_HOST="${KC_HOSTPORT%%:*}"; KC_PORT="${KC_HOSTPORT##*:}"
-# The credential rides stdin (--data @-), never curl's argv, so it is not
-# visible in the runner's process list (the script's own contract: the
-# persona's credentials are never recorded or exposed).
+# The persona PASSWORD rides curl's stdin (--data @-), never curl's argv,
+# so it is not visible in the runner's process list. The short-lived
+# ACCESS_TOKEN does ride kubectl's argv (--token) on the single-tenant
+# ephemeral runner — that is the only credential on any argv (the script's
+# own contract: the persona's credentials are never recorded or exposed).
 TOKEN_JSON="$(curl -ksS --max-time 20 -o - -w '\n%{http_code}' \
   --resolve "${KC_HOST}:${KC_PORT}:127.0.0.1" \
   --data @- \

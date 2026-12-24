@@ -57,7 +57,7 @@ on:
         type: string
         default: "300000"
       workspace_flip:
-        description: "#339 J-3..J-7 workspace leg — 'true' to run against the #310 workspace conversation host built from the pinned console ref (owner-directed origin-main build)"
+        description: "#339 J-3..J-7 workspace leg — 'true' gates the workspace leg (skip-allowlisted without it) and flips the JOURNEY_RECORD posture line; the #310 workspace conversation host ships from the pinned origin-main console build either way"
         required: false
         type: string
         default: "false"
@@ -138,7 +138,7 @@ on:
         type: string
         default: "300000"
       workspace_flip:
-        description: "#339 J-3..J-7 workspace leg — set true to run against the #310 workspace conversation host built from the pinned console ref (owner-directed origin-main build; JOURNEY_RECORD records the posture)"
+        description: "#339 J-3..J-7 workspace leg — true gates the workspace leg (skip-allowlisted without it) and flips the JOURNEY_RECORD posture line; the #310 workspace conversation host ships from the pinned origin-main console build either way"
         required: false
         type: boolean
         default: false
@@ -1420,9 +1420,9 @@ jobs:
           # grants, so the cell runs rather than degrading mid-suite.
           e2e/live/scripts/kind-verify-deny-persona.sh \
             --hub-kubeconfig "${HUB_KUBECONFIG}" \
-            --keycloak-url "$(jq -er '.urls.keycloak' "${LIVE_E2E_SETUP_MANIFEST}")" \
-            --deny-username "${LIVE_E2E_DENY_USERNAME}" \
-            --deny-password "${LIVE_E2E_DENY_PASSWORD}"
+            --keycloak-url "$(jq -er '.urls.keycloak' "${LIVE_E2E_SETUP_MANIFEST}")"
+          # (the deny-persona credentials ride the job-level env:
+          # LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD)
 
       - name: Create fresh live fault fixtures
         id: fixtures
@@ -1576,7 +1576,7 @@ jobs:
             printf -- '- **Operator pin**: %s\n' "${OPERATOR_SHA}"
             printf -- '- **Demo-scenarios pin**: %s\n' "${SCENARIOS_SHA}"
             printf -- '- **Deny persona (M-10)**: reader-user — same realm, group /console-remediation-reader only (role pseudonym; credentials never recorded)\n'
-            printf -- '- **kubernaut#2899**: recorded OPEN at qualification-lane authoring time — verify current state at run time; while open, #407 transcript projection degrades honestly (expected)\n'
+            printf -- '- **kubernaut#2899**: recorded OPEN at qualification-lane authoring time — verify current state at run time\n'
           } > "${JOURNEY_RECORD}"
 
       - name: Gather browser failure artifacts into the diagnostics tree
