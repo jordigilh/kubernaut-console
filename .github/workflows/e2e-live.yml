@@ -57,6 +57,10 @@ on:
         type: string
         default: "300000"
       workspace_flip:
+        # Deliberately type: string here (and boolean in the dispatch
+        # block below): the flip export's GitHub expression accepts both
+        # (== true || == 'true'), and callers pass plain strings —
+        # type: choice is invalid for workflow_call inputs.
         description: "#339 J-3..J-7 workspace leg — 'true' gates the workspace leg (skip-allowlisted without it) and flips the JOURNEY_RECORD posture line; the #310 workspace conversation host ships from the pinned origin-main console build either way"
         required: false
         type: string
@@ -1561,8 +1565,9 @@ jobs:
         # so the qualification record travels with the run's evidence
         # (owner disposition 2026-12-22: the flip surface is an
         # origin-main build, not a tagged qualified release). Own
-        # always() step with errexit — the diagnostics collector runs
-        # under set +e and must not swallow a record-emission failure.
+        # always() step with `shell: bash` (errexit + pipefail) — the
+        # neighboring diagnostics collector runs under set +e and must
+        # not swallow a record-emission failure.
         if: always()
         run: |
           # Early-failure runs (checkout/build/provision) never export
