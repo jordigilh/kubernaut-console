@@ -139,7 +139,14 @@ const nsS = () => fixtureNamespace("console-e2e-339-s");
  * LIVE_E2E_KEYCLOAK_USERNAME is the OWNER session's credential — gating
  * on it (the pre-OCR shape) described the wrong consumer.
  */
-const denyPersonaProvisioned = Boolean(process.env.LIVE_E2E_KEYCLOAK_URL);
+// The deny persona is staged only on the disposable kind demo lane
+// (LIVE_E2E_SETUP_MANIFEST, the #214 disposableKindLane marker), and the
+// mint needs the lane's realm URL. The v15 OpenShift lane exports
+// LIVE_E2E_KEYCLOAK_URL for keycloak-token.mjs but does not stage
+// reader-user — gating on the URL alone would run M-10 there and fail
+// instead of skipping.
+const denyPersonaProvisioned =
+  Boolean(process.env.LIVE_E2E_SETUP_MANIFEST) && Boolean(process.env.LIVE_E2E_KEYCLOAK_URL);
 
 /**
  * Owner ruling D (2026-12-24): the deny persona (reader-user) CANNOT pass
