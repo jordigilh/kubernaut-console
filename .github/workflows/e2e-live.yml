@@ -1606,7 +1606,10 @@ jobs:
             printf -- '- **Kubernaut pin**: %s\n' "${KUBERNAUT_SHA}"
             printf -- '- **Operator pin**: %s\n' "${OPERATOR_SHA}"
             printf -- '- **Demo-scenarios pin**: %s\n' "${SCENARIOS_SHA}"
-            printf -- '- **Deny persona (M-10)**: %s — same realm, group /console-remediation-reader only (role pseudonym; credentials never recorded)\n' "${LIVE_E2E_DENY_USERNAME}"
+            # Role label, never the configured account name: a repo
+            # variable can override LIVE_E2E_DENY_USERNAME with a real
+            # account name, and the record must stay pseudonymous.
+            printf -- '- **Deny persona (M-10)**: reader persona — same realm, group /console-remediation-reader only (role pseudonym; credentials and account names never recorded)\n'
             printf -- '- **kubernaut#2899**: recorded OPEN at qualification-lane authoring time — verify current state at run time\n'
           } > "${JOURNEY_RECORD}"
 
