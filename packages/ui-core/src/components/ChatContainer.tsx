@@ -1,6 +1,6 @@
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FRESH_CONTEXT_ERROR, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
+import { FRESH_CONTEXT_ERROR, isSettledMergingOutcome, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
@@ -118,7 +118,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
     [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -1838,6 +1838,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: (history?.degraded ?? false) || rekeyDegraded, peerKept,
+    /** #402 (D7): the resync outcome — drives the honest notes. */
+    resyncOutcome,
     pendingWorkflowSelection,
     // R18-4: owner-held in-flight approval decisions by RAR.
     pendingApprovalDecisionRars,
@@ -1859,10 +1861,29 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     followupPreparing: followupArmed && !followupClient,
     // #397 residual §12.4: a restored terminal conversation has no
     // live-observed rrId, so a follow-up session cannot be bound; the note
-    // says why (#167 is the tracked fix).
-    followupRestoredNotice: restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined
-      ? "Follow-up questions need a live-observed investigation; this restored conversation cannot open one yet (reload-safe restoration is not yet available)."
-      : undefined,
+    // says why (#167 is the tracked fix). #402 (plan §8): the catch-up-read
+    // sentence is CONDITIONAL on a resync having actually run — an outcome
+    // of "none" never mentions it (gate finding: the unconditional append
+    // claimed a read that never happened). "applied" includes the zero-delta
+    // case (a read ran and loaded nothing new) — the sentence states the
+    // read's CONTENT never counts as live-observed, true for zero-delta too.
+    // Resynced rrIds are still not live-observed (D10): a resync never arms
+    // follow-up mode.
+    followupRestoredNotice: (() => {
+      if (!(restoredReadOnly && chatPhase === "complete" && effectiveRrId === undefined)) return undefined;
+      const base = "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167).";
+      // The settled-merging membership and its "does not count as
+      // live-observed" rationale live in ONE place (OCR round: the
+      // rationale was duplicated with the common restored notice below) —
+      // isSettledMergingOutcome's doc comment carries the shared contract;
+      // the truncated case holds because truncated-ready reads loaded SOME
+      // content and cut the rest — nothing from the read is live-observed
+      // in any settled shape.
+      if (isSettledMergingOutcome(resyncOutcome)) {
+        return base + " Recorded progress from the catch-up read does not count as live-observed.";
+      }
+      return base;
+    })(),
   };
 }
 
@@ -2199,7 +2220,28 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
   );
 }
 
-/** Presentation may unmount while its owning provider remains mounted. */
+/** #402 (D7): one resync honest note — the shared surface for the
+ * unavailable/failed, truncated, recorded AND the pre-#402
+ * history-storage-degraded, draft-restored and peer-kept notices (gate
+ * rounds: those hand-rolled the identical DOM and were folded in). The
+ * .kn-chat .kn-restored-notice CSS rule is the single padding source.
+ * role=status, announced text per WCAG 1.3.1/4.1.2; the composer stays
+ * usable in every state. */
+function ResyncNote({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="kn-restored-notice" role="status">
+      <div className="kn-approval-denied-card">
+        <strong>{title}</strong>
+        <p>{text}</p>
+      </div>
+    </div>
+  );
+}
+
+/** The owner-delivery seam (ADR-014 §1). The dock keeps N owners mounted in
+ * the shared frame while exactly ONE presenter renders at a time — the
+ * presenter may unmount while its owning provider stays mounted (hide/show
+ * preserves draft and stream state). */
 export function ChatPresenter() {
   const owner = useContext(ChatOwnerContext);
   if (!owner) throw new Error("ChatPresenter requires a chat owner provider");
@@ -2214,6 +2256,7 @@ export function ChatPresenter() {
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
+    resyncOutcome,
     followupArmed, followupBlocked, followupPreparing, followupRestoredNotice,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
@@ -2347,6 +2390,25 @@ export function ChatPresenter() {
             if (msg.role === "user") {
               return <UserBubble key={msg.id} text={msg.text} timestamp={msg.timestamp} />;
             }
+            // #402 (D7): the resync seam marker renders as a distinct,
+            // labeled boundary — recorded content, stored form, never a
+            // stream-parity claim (announced text, not color-only: WCAG
+            // 1.3.1). SIBLING-SWEEP DISPOSITION (gate round): this branch
+            // sits BEFORE AgentBubble and intercepts every resyncMarker
+            // message — AgentBubble never renders one, so no AgentBubble
+            // sibling needs marker handling; restored marker messages from
+            // the snapshot flow through this same branch (the store
+            // round-trips resyncMarker: true).
+            if (msg.resyncMarker === true) {
+              // Agent-only BY CONSTRUCTION here (gate round: the user branch
+              // returned above, so a marker can never be a user entry at this
+              // point — the earlier explicit role conjunct was dead).
+              return (
+                <div key={msg.id} className="kn-resync-marker" role="note">
+                  <p>{msg.text}</p>
+                </div>
+              );
+            }
             // CodeRabbit 4962342070: read the optional name into a local and
             // use a direct truthiness check before calling has() — the
             // Boolean(...)/optional-chain form does not narrow for the right
@@ -2410,50 +2472,68 @@ export function ChatPresenter() {
         </div>
       )}
 
-      {/* #167 (D7): restored conversations render disconnected and read-only. */}
-      {restoredReadOnly && messages.length > 0 && (
-        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>Restored from this browser</strong>
-            <p>
-              {restoredInterrupted
-                ? "The live connection was interrupted before this conversation was saved. "
-                : "This conversation was restored from this browser. "}
-              {restoredAbandonmentCancelled
-                ? "A cancellation request was sent for this investigation when the console page closed; the request's outcome is not confirmed in the browser. "
-                : ""}
-              Cached content does not prove the investigation is still running. Send a message to reconnect — nothing is resent automatically.
-            </p>
-          </div>
-        </div>
-      )}
+      {/* #167 (D7): restored conversations render disconnected and read-only.
+       * #402 (CodeRabbit): the catch-up read's known gap is stated on the
+       * COMMON restored notice — a transcript read reconstructs only the
+       * text timeline; the investigation and verification-step INDICATORS
+       * are stream-only and unreconstructable, so they stay absent even
+       * after a successful (zero-delta) read. Stated here rather than only
+       * on the outcome notes because a zero-delta read renders NO outcome
+       * note at all — this notice is the one surface every restored
+       * conversation shows. CONDITIONAL on a SETTLED MERGING read (OCR
+       * round: the unconditional form claimed a read that had not run or
+       * had failed — the unavailable/failed outcomes carry their own
+       * notes, mirroring the followupRestoredNotice conditional above). */}
+      {restoredReadOnly && messages.length > 0 && (() => {
+        const prefix = `${restoredInterrupted
+          ? "The live connection was interrupted before this conversation was saved. "
+          : "This conversation was restored from this browser. "}${restoredAbandonmentCancelled
+          ? "A cancellation request was sent for this investigation when the console page closed; the request's outcome is not confirmed in the browser. "
+          : ""}`;
+        const settledMerging = isSettledMergingOutcome(resyncOutcome);
+        const gap = settledMerging
+          ? "A transcript catch-up read restores the message timeline, but investigation and verification-step indicators are only available on the live stream and stay absent here. "
+          : "";
+        return (
+          <ResyncNote title="Restored from this browser" text={`${prefix}${gap}Cached content does not prove the investigation is still running. Send a message to reconnect — nothing is resent automatically.`} />
+        );
+      })()}
       {restoredReadOnly && messages.length === 0 && input.trim() !== "" && (
-        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>Draft restored from this browser</strong>
-            <p>An unsent draft was restored. It is not sent automatically.</p>
-          </div>
-        </div>
+        <ResyncNote title="Draft restored from this browser" text="An unsent draft was restored. It is not sent automatically." />
+      )}
+      {/* #402 (D7): the resync honest notes — every unreachable or
+       * unrecoverable state renders its note; the chat is never shown as an
+       * empty-but-successful transcript, and the composer stays usable in
+       * every state. DELIBERATELY not gated on restoredReadOnly (gate
+       * round): the outcome describes the conversation's recorded-progress
+       * state and stays TRUE after the user reconnects (a live send does
+       * not retroactively make the unavailable tail available); the note
+       * retires with the conversation (IT-402-024's reset probe). */}
+      {resyncOutcome?.kind === "unavailable" && (
+        <ResyncNote title="Recorded progress unavailable" text={resyncOutcome.message} />
+      )}
+      {/* The `failed` outcome carries its OWN title (gate round: it is a
+       * distinct class — the snapshot's exact-mode stamp is inconsistent
+       * (no floor), a LOCAL invariant violation, not a server
+       * unavailability — sharing the unavailable title misclassified it). */}
+      {resyncOutcome?.kind === "failed" && (
+        <ResyncNote title="Recorded progress not merged" text={resyncOutcome.message} />
+      )}
+      {resyncOutcome?.kind === "truncated" && (
+        <ResyncNote title="Recorded progress incomplete" text="Some earlier progress since this conversation was last viewed is not shown. Content may repeat what is already shown." />
+      )}
+      {resyncOutcome?.kind === "recorded" && (
+        <ResyncNote title="Recorded progress added" text="Progress recorded on the server was added to this conversation. It predates exact merge keys, so content may repeat what is already shown." />
       )}
       {historyDegraded && (
-        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>History storage unavailable</strong>
-            <p>This browser is not persisting conversation history. It will not survive a reload.</p>
-          </div>
-        </div>
+        <ResyncNote title="History storage unavailable" text="This browser is not persisting conversation history. It will not survive a reload." />
       )}
       {/* Round 15 A2 (review 6374708954): a destructive op was skipped
        * because another tab holds this conversation — the local action
        * proceeded; the drawer was kept. Distinct from the degraded banner:
        * storage is healthy. */}
       {peerKept && (
-        <div className="kn-restored-notice" role="status" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>Kept for another tab</strong>
-            <p>This conversation is open in another tab, so it was kept in browser storage instead of being discarded here.</p>
-          </div>
-        </div>
+        <ResyncNote title="Kept for another tab" text="This conversation is open in another tab, so it was kept in browser storage instead of being discarded here." />
       )}
 
       <PhaseIndicator
@@ -2476,9 +2556,10 @@ export function ChatPresenter() {
         </div>
       )}
       {/* Grounded round-9: the restored-terminal notice is INFORMATIONAL
-          ("reload-safe restoration is not yet available") — a polite note,
-          never the assertive error alert reserved for the blocked-session
-          error above (WCAG 4.1.3; AU-2 presentation adjunct). */}
+          (it names #167 as the tracked fix for reload-safe restoration) —
+          a polite note, never the assertive error alert reserved for the
+          blocked-session error above (WCAG 4.1.3; AU-2 presentation
+          adjunct). */}
       {followupRestoredNotice && (
         <div className="kn-note" role="note" data-followup-restored-note="true">{followupRestoredNotice}</div>
       )}

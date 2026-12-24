@@ -3144,3 +3144,397 @@ describe("useChat", () => {
     });
   });
 });
+
+describe("useChat #402 keyed merge (D4)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    // Belt-and-braces real timers: vi's timer mode is file-global state, so
+    // an explicit reset keeps this block self-contained against
+    // execution-order changes (OCR round, #447 review: the earlier prose
+    // claimed the sibling `useChat` describe runs under fake timers — it
+    // does not; every timer call in this file is useRealTimers, so this
+    // reset is file-global hygiene, not protection from a leaked regime).
+    vi.useRealTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  // UT-CONSOLE-402-008 was removed with the mergeServerKeyedMessage helper:
+  // production only ever appends UNKNOWN keys (the resync commit filters
+  // known keys; the stream-side replacement lives in updateAgent's
+  // adoption), so the helper's replace branch was dead code and the append
+  // inlined. The keyed-semantics pins live in UT-402-009/010 (stream stamp
+  // + adoption) and IT-402-012 (known-key skip) / IT-013 (zero-delta
+  // idempotency).
+
+  it("UT-CONSOLE-402-026: a valid stamp AFTER rejected shapes still lands (the sequence robustness pin — the REJECTION discrimination lives in 027/030, gate round: 026's own assertions cannot fail on a broken guard since the valid stamp overwrites whatever the rejected shapes stamped)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        // Wrong-typed: never stamps (027 proves the nothing).
+        metadata: { type: "status", message_id: 42 },
+      });
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        // Empty: never stamps (027 proves the nothing).
+        metadata: { type: "status", message_id: "" },
+      });
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:02Z" },
+        // A valid stamp AFTER the rejected shapes: the ONLY one applied.
+        metadata: { type: "status", message_id: "mid-valid" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const agent = result.current.messages.at(-1)!;
+    expect(agent.serverMessageId).toBe("mid-valid");
+    expect(agent.serverTime).toBe("2026-12-21T10:00:02Z");
+  });
+
+  it("UT-CONSOLE-402-027: a turn carrying ONLY rejected shapes stamps NOTHING (the discriminating twin of 026 — gate round: negative assertions after a toBe pin were tautological)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:03Z" },
+        // Wrong-typed: never stamps.
+        metadata: { type: "status", message_id: 42 },
+      });
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:04Z" },
+        // Empty: never stamps.
+        metadata: { type: "status", message_id: "" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const agent = result.current.messages.at(-1)!;
+    // No rejected shape stamped: the entry carries NO bridge identity —
+    // 026's positive pin plus this negative twin closes the guard's both
+    // halves (a rejected shape can neither stamp itself nor displace a
+    // valid one).
+    expect(agent.serverMessageId).toBeUndefined();
+    expect(agent.serverTime).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-402-030: the stamp gate's near-miss shapes — a whitespace-only id never stamps; a non-RFC3339 serverTime stamps the id but NOT the time (gate round: the new gates had no probes)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Whitespace-only id: rejected by the trim gate — nothing stamps.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "   " },
+      });
+      options.onComplete();
+    });
+    const first = renderHook(() => useTestChat());
+    await act(async () => { await first.result.current.sendMessage("hello"); });
+    const firstAgent = first.result.current.messages.at(-1)!;
+    expect(firstAgent.serverMessageId).toBeUndefined();
+    expect(firstAgent.serverTime).toBeUndefined();
+    first.unmount();
+
+    // (2) A VALID id with a NON-shape timestamp: the id stamps (it routes
+    // the keyed merge), the serverTime does NOT (a half-pair the save-side
+    // all-or-nothing predicate drops anyway — better never stamped).
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "not-a-timestamp" },
+        metadata: { type: "status", message_id: "mid-shape" },
+      });
+      options.onComplete();
+    });
+    const second = renderHook(() => useTestChat());
+    await act(async () => { await second.result.current.sendMessage("hello"); });
+    const secondAgent = second.result.current.messages.at(-1)!;
+    expect(secondAgent.serverMessageId).toBe("mid-shape");
+    expect(secondAgent.serverTime).toBeUndefined();
+    second.unmount();
+
+    // (3) The COMBINED-rejection probe (OCR round: the earlier "isolating
+    // the parse half" framing retired — the calendar check now rejects
+    // Feb-30 structurally too, so no single value isolates one layer; a
+    // shape-valid value with VALID calendar fields always parses in V8).
+    // This value fails BOTH remaining layers (the overflowing clock fields
+    // fail the parse; the Feb-30 date fails the calendar): the id still
+    // stamps, the time does not.
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-02-30T25:61:61Z" },
+        metadata: { type: "status", message_id: "mid-parse" },
+      });
+      options.onComplete();
+    });
+    const third = renderHook(() => useTestChat());
+    await act(async () => { await third.result.current.sendMessage("hello"); });
+    const thirdAgent = third.result.current.messages.at(-1)!;
+    expect(thirdAgent.serverMessageId).toBe("mid-parse");
+    expect(thirdAgent.serverTime).toBeUndefined();
+    third.unmount();
+  });
+
+  it("UT-CONSOLE-402-009: stream metadata carrying message_id stamps the active agent message (serverMessageId + serverTime from the event timestamp)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-live-1" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const agent = result.current.messages.at(-1)!;
+    expect(agent.serverMessageId).toBe("mid-live-1");
+    expect(agent.serverTime).toBe("2026-12-21T10:00:00Z");
+  });
+
+  it("UT-CONSOLE-402-010: the adoption — a stream re-delivery of an already-merged key ADOPTS the keyed entry as the active message; unkeyed updates keep flowing and no orphan remains (lifecycle-review findings 1/2)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:01:00Z" },
+        metadata: { type: "output", message_id: "mid-tail-1" },
+      });
+      // The artifact-text path carries NO key — it must still reach the
+      // adopted message (the orphaned-placeholder defect this pins).
+      options.onEvent({
+        kind: "artifact-update", taskId: "t1", contextId: "ctx",
+        artifact: { artifactId: "a1", parts: [{ kind: "text", text: " live artifact text" }], metadata: {} },
+        lastChunk: true,
+        append: true,
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    // Seed the resync-merged tail event BEFORE the stream re-delivers it,
+    // with stored text the stream's live text must supersede.
+    act(() => result.current.setMessages([
+      { id: "tail-msg", role: "agent", text: "recorded tail copy", timestamp: 1, serverMessageId: "mid-tail-1", serverTime: "2026-12-21T10:00:00Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const keyed = result.current.messages.filter((m) => m.serverMessageId === "mid-tail-1");
+    // One entry per key; the adopted entry carries the live artifact text
+    // (stream copy wins) — the stored copy is REPLACED, not duplicated: the
+    // stored text is gone and the live text is present (both halves of the
+    // precedence pinned — gate finding: `toContain` alone cannot tell
+    // replacement from concatenation).
+    expect(keyed).toHaveLength(1);
+    expect(keyed[0]!.text).toContain("live artifact text");
+    expect(keyed[0]!.text).not.toContain("recorded tail copy");
+    expect(result.current.messages.filter((m) => m.text === "").length).toBe(0);
+  });
+
+  it("UT-CONSOLE-402-028: multi-key adoption within one turn — each NEW distinct key RE-MATERIALIZES the active's previous key (gate HIGH: restamping silently deleted it; gate round: the three-key sequence)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Re-delivery of the restored key: the entry is ADOPTED as the
+      // active message.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-adopted" },
+      });
+      // (2) A NEW distinct key with no matching entry: the active takes it —
+      // the adopted key must NOT vanish.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        metadata: { type: "status", message_id: "mid-newkey" },
+      });
+      // (3) A THIRD distinct key (gate round: the second-key edge was
+      // probed, the chain was not): the second key's content must
+      // re-materialize exactly as the first's did — the adoption marker
+      // (the adopted timestamp) persists through every restamp, so NO key
+      // is ever the sole carrier on the active when a new key arrives.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:02Z" },
+        metadata: { type: "status", message_id: "mid-thirdkey" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    act(() => result.current.setMessages([
+      { id: "restored-msg", role: "agent", text: "adopted recorded copy", timestamp: 1, serverMessageId: "mid-adopted", serverTime: "2026-12-21T09:59:00Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    // Every key survives as its own entry; the active carries the LATEST
+    // key (last-key-wins floor identity) — nothing silently deleted.
+    const agents = result.current.messages.filter((m) => m.role === "agent");
+    expect(agents).toHaveLength(3);
+    const byKey = new Map(agents.map((m) => [m.serverMessageId, m]));
+    expect(byKey.get("mid-adopted")!.text).toBe("adopted recorded copy");
+    expect(byKey.get("mid-newkey")).toBeDefined();
+    expect(byKey.get("mid-thirdkey")).toBeDefined();
+    // The active (the LAST-restamped entry) carries the third key — pinned
+    // WITHOUT a tautological key-lookup (gate round): the id-distinctness
+    // pins below plus the marker pin identify it structurally.
+    const active = agents.find((m) => m.serverMessageId === "mid-thirdkey")!;
+    expect(active.id).not.toBe(byKey.get("mid-adopted")!.id);
+    expect(active.id).not.toBe(byKey.get("mid-newkey")!.id);
+    expect(active.serverTime).toBe("2026-12-21T10:00:02Z");
+    // Distinct ids everywhere — no aliasing between active and copies.
+    expect(new Set(agents.map((m) => m.id)).size).toBe(3);
+    // The marker pinned DIRECTLY (gate round): the active's timestamp is
+    // the RESTORED entry's timestamp — the adoption marker the fall-through
+    // and the adoption branch both branch on — never the placeholder's.
+    expect(active.timestamp).toBe(1);
+  });
+
+  it("UT-CONSOLE-402-032: restampActive's cross-contamination strip — a DIFFERENT key without its own serverTime drops the previous key's stamp (OCR round: the guard had no probe)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Key A with a valid time: the active carries A's full pair.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-a" },
+      });
+      // (2) Key B with a NON-shape time: the stamp gate stamps the id only
+      // — restampActive must STRIP A's serverTime (a cross-contaminated
+      // pair the save-side predicate would reject half of).
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "not-a-timestamp" },
+        metadata: { type: "status", message_id: "mid-b" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("hello"); });
+    const active = result.current.messages.at(-1)!;
+    expect(active.serverMessageId).toBe("mid-b");
+    // A's time did NOT ride along on B's key.
+    expect(active.serverTime).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-402-029: adoption crossing a sole-carrier active — adopting key B while the active carries adopted key A re-materializes A too (gate HIGH: the adoption branch's own deletion hole)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Re-delivery of restored key A: adopted into the active.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-a" },
+      });
+      // (2) Re-delivery of restored key B: the ADOPTION branch consumes the
+      // placeholder — A's sole-carrier content must re-materialize first.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        metadata: { type: "status", message_id: "mid-b" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    act(() => result.current.setMessages([
+      { id: "restored-a", role: "agent", text: "recorded copy A", timestamp: 1, serverMessageId: "mid-a", serverTime: "2026-12-21T09:59:00Z" },
+      { id: "restored-b", role: "agent", text: "recorded copy B", timestamp: 2, serverMessageId: "mid-b", serverTime: "2026-12-21T09:59:01Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    // All three: A re-materialized, the active adopted onto B, and no
+    // deletion of either recorded copy.
+    const agents = result.current.messages.filter((m) => m.role === "agent");
+    expect(agents).toHaveLength(2);
+    const aEntries = agents.filter((m) => m.serverMessageId === "mid-a");
+    const bEntries = agents.filter((m) => m.serverMessageId === "mid-b");
+    expect(aEntries).toHaveLength(1);
+    expect(bEntries).toHaveLength(1);
+    expect(aEntries[0]!.text).toBe("recorded copy A");
+    // The corruption pin (gate HIGH): B's entry must carry B's OWN recorded
+    // copy — the placeholder's inherited text (A's content) must not spread
+    // over it when the adoption consumes the placeholder.
+    expect(bEntries[0]!.text).toBe("recorded copy B");
+    // The B entry is the ACTIVE (adopted): it carries B's stream copy.
+    expect(bEntries[0]!.serverTime).toBe("2026-12-21T10:00:01Z");
+    expect(aEntries[0]!.id).not.toBe(bEntries[0]!.id);
+    expect(new Set(agents.map((m) => m.id)).size).toBe(2);
+  });
+
+  it("UT-CONSOLE-402-025: the keyed-routing boundary branches — a NEW distinct key falls through to the active-message update; a keyed USER entry is never adopted (role guard)", async () => {
+    // (1) A second, distinct key with no matching entry: the active
+    // placeholder is updated in place (no adoption, no second entry).
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-fresh-1" },
+      });
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        metadata: { type: "status", message_id: "mid-fresh-2" },
+      });
+      // (2) THE ROLE GUARD, actually exercised: the stream re-delivers the
+      // KEYED USER entry's key — the guard must refuse the adoption (an
+      // agent stream message never merges into a user bubble) and fall
+      // through to the active-message update instead.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:02Z" },
+        metadata: { type: "status", message_id: "mid-user-key" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    act(() => result.current.setMessages([
+      { id: "u1", role: "user", text: "a user message", timestamp: 1, serverMessageId: "mid-user-key", serverTime: "2026-12-21T09:00:00Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    // One agent entry. The guard REFUSED the adoption (the user bubble is
+    // untouched below); the fallback then updated the ACTIVE message in
+    // place — the last keyed update stamps it with the user entry's key.
+    // The pathological duplicate-key state is the honest consequence of a
+    // pathological input (the upstream never re-delivers a user key on the
+    // agent stream); the guard's contract — agent content never merges
+    // INTO the user bubble — is what this cell pins.
+    const agents = result.current.messages.filter((m) => m.role === "agent");
+    expect(agents).toHaveLength(1);
+    expect(agents[0]!.serverMessageId).toBe("mid-user-key");
+    // The user entry survives UNTOUCHED — its identity and role intact.
+    const userEntries = result.current.messages.filter((m) => m.serverMessageId === "mid-user-key" && m.role === "user");
+    expect(userEntries).toHaveLength(1);
+    expect(userEntries[0]!.text).toBe("a user message");
+  });
+
+  it("UT-CONSOLE-402-031: a verification_step lands on the ADOPTED ACTIVE message, not the last agent (CodeRabbit: adoption restores the active to its original slot)", async () => {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      // (1) Re-delivery of restored key A: ADOPTED as the active — A keeps
+      // its ORIGINAL slot, BEFORE the restored B entry.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:00Z" },
+        metadata: { type: "status", message_id: "mid-a" },
+      });
+      // (2) An UNKEYED verification step: must reach the ACTIVE (A), not the
+      // LAST agent (B).
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
+        metadata: { type: "verification_step", step: "checks", step_status: "in_progress" },
+      });
+      options.onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    act(() => result.current.setMessages([
+      { id: "restored-a", role: "agent", text: "restored copy A", timestamp: 1, serverMessageId: "mid-a", serverTime: "2026-12-21T09:59:00Z" },
+      { id: "restored-b", role: "agent", text: "restored copy B", timestamp: 2, serverMessageId: "mid-b", serverTime: "2026-12-21T09:59:01Z" },
+    ]));
+    await act(async () => { await result.current.sendMessage("hello"); });
+    // A (the active) carries the verification step; B (the last agent)
+    // does not — the pre-fix last-agent scan would have hit B.
+    const entryA = result.current.messages.find((m) => m.serverMessageId === "mid-a");
+    const entryB = result.current.messages.find((m) => m.serverMessageId === "mid-b");
+    expect(entryA!.verificationSteps).toHaveLength(1);
+    expect(entryA!.verificationSteps![0]!.step).toBe("checks");
+    expect(entryB!.verificationSteps).toBeUndefined();
+  });
+});

@@ -90,6 +90,24 @@ beforeEach(async () => {
   otherKeys = other;
 });
 
+/** Gate round: the raw-snapshot probe pattern was repeated per cell — ONE
+ * generic reader plus ONE named view shape. The storage param is
+ * STRUCTURAL (the suites' MemoryStorage double does not implement the
+ * full Storage interface — the minimum getItem surface is all the reader
+ * needs); the named view carries every field the 007 cells read (draft
+ * included), and cells needing STILL more keep their own wider inline
+ * shapes. */
+type RawSnapshotView = { messages: Array<Record<string, unknown>>; draft?: string; stitchingProvenance?: string };
+
+function readRawSnapshot<T>(storage: { getItem(key: string): string | null }, keys: { snapshot: string }): T {
+  const raw = storage.getItem(keys.snapshot);
+  // Descriptive failure (gate round: the non-null assertion crashed with
+  // an opaque JSON.parse(null) when a save silently failed — this names
+  // the real cause: the snapshot was never written).
+  if (raw === null) throw new Error(`raw snapshot absent under ${keys.snapshot} — the save never landed`);
+  return JSON.parse(raw) as T;
+}
+
 describe("deriveChatHistoryKeys (ADR-014 §2 conversation-keyed drawers)", () => {
   it("derives distinct drawers per conversation and per session, sharing the session's drawer segment", async () => {
     const rotated = await deriveChatHistoryKeys({ ...SCOPE, session: "sess-2" }, CONVERSATION_A);
@@ -2913,4 +2931,520 @@ describe("CodeRabbit #391 round-2: denial-vs-fence honesty, retained-window matc
     const store = createChatHistoryStore({ keys, storage, now: clock });
     expect(store.load()).toBeNull();
   });
+});
+
+describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenance stamp (D3/D4/D5/D6 — the allowlist extension)", () => {
+  // Control objectives: AC-6 (fail-closed), SI-10 (input validation). The
+  // named line-level defect (round-1 finding 2): the store's exhaustive
+  // allowlist strips unknown message fields — without this extension
+  // serverMessageId/serverTime never reach rest and D3's floor strategy
+  // silently breaks.
+  //
+  // The raw storage.getItem/setItem writes in this block are DELIBERATE:
+  // they simulate tampered snapshots (wrong-typed, empty, unpaired, wrongly
+  // stamped) that a real save path could never produce — the only way to
+  // probe the LOAD-side validation is to write bytes the saver would refuse.
+  // The save-side probes at the end of 007 use the store's own save() for
+  // the symmetric path (gate finding).
+
+  /** The canonical valid RFC3339 serverTime (gate round: the literal was
+   * repeated ~20 times across these cells — one constant, no drift). */
+  const VALID_TIME = "2026-12-21T10:00:00Z";
+
+  it("UT-CONSOLE-402-005: serverMessageId, serverTime and resyncMarker survive save → load (the round-trip cell)", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({
+      conversationId: CONVERSATION_A,
+      messages: [
+        message({ serverMessageId: "mid-1", serverTime: VALID_TIME }),
+        message({ resyncMarker: true, text: "Recorded content below this point." }),
+      ],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages[0]!.serverMessageId).toBe("mid-1");
+    expect(restored!.messages[0]!.serverTime).toBe(VALID_TIME);
+    expect(restored!.messages[1]!.resyncMarker).toBe(true);
+  });
+
+  it("UT-CONSOLE-402-006: the stamping invariant — provenance is stamped ONLY when the save carries ≥1 bridge id", async () => {
+    const stamped = createChatHistoryStore({ keys, storage, now: clock });
+    // The save SUCCEEDED before the raw parse (gate round: a silently
+    // failed save left getItem null and JSON.parse(null) parsing "null").
+    expect(stamped.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-1", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const persisted = readRawSnapshot<{ stitchingProvenance?: string }>(storage, keys!);
+    expect(persisted.stitchingProvenance).toBe("bridge");
+
+    // A bridge-era save of pre-bridge content is UNSTAMPED — it stays
+    // pre-change mode (D5, round-2 N1: exact mode without a floor is the
+    // duplicate-transcript path, unreachable by construction).
+    const conversationB = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    const unstamped = createChatHistoryStore({ keys: conversationB!, storage, now: clock });
+    // The save SUCCEEDED before the raw parse (gate round — same discipline
+    // as the stamped probe above).
+    expect(unstamped.save({
+      conversationId: CONVERSATION_B,
+      messages: [message({}), message({ resyncMarker: true })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const persistedB = readRawSnapshot<{ stitchingProvenance?: string }>(storage, conversationB!);
+    expect(persistedB.stitchingProvenance).toBeUndefined();
+  });
+
+  /** Bulk agent messages for the trim cells (gate round: three
+   * near-identical inline builders — one helper). */
+  const bulkMessages = (prefix: string, length: number): ChatMessage[] =>
+    Array.from({ length }, (_, i) => ({ id: `${prefix}-${i}`, role: "agent" as const, text: `${prefix} ${i}`, timestamp: i }));
+
+  // Shared UT-007 fixtures (gate round: the bundle was split into a–d
+  // cells; the write/base/msg helpers are hoisted here so every cell sees
+  // the SAME shapes).
+  const write007 = (value: unknown) => storage.setItem(keys.snapshot, JSON.stringify(value));
+  const base007 = (messages: unknown[], extra: Record<string, unknown> = {}) => ({
+    version: CHAT_HISTORY_VERSION,
+    conversationId: CONVERSATION_A,
+    savedAt: now,
+    messages,
+    draft: "",
+    phase: null,
+    interruptedAtSave: false,
+    ...extra,
+  });
+  const msg007 = (extra: Record<string, unknown>) => ({
+    id: "m-1", role: "agent", text: "hello", timestamp: 1234, ...extra,
+  });
+
+  it("UT-CONSOLE-402-007a: the load-side type matrix and the stamp enum (pre-#402 snapshots stay loadable)", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+
+    // A pre-#402 snapshot (no provenance, no bridge fields) loads unchanged —
+    // the RESTORED value is asserted, not just non-nullity (gate round).
+    write007(base007([msg007({})]));
+    const preSnapshot = store.load();
+    expect(preSnapshot).not.toBeNull();
+    expect(preSnapshot!.stitchingProvenance).toBeUndefined();
+    expect(preSnapshot!.messages).toHaveLength(1);
+
+    // Wrong-typed serverMessageId rejects the message and the snapshot.
+    write007(base007([msg007({ serverMessageId: 42 })]));
+    expect(store.load()).toBeNull();
+
+    // Wrong-typed serverTime rejects.
+    write007(base007([msg007({ serverTime: 42 })]));
+    expect(store.load()).toBeNull();
+
+    // The resync marker is true-only.
+    write007(base007([msg007({ resyncMarker: false })]));
+    expect(store.load()).toBeNull();
+
+    // A wrong-valued provenance stamp rejects the whole snapshot (it decides
+    // the stitching mode — not presentation-only).
+    write007(base007([msg007({})], { stitchingProvenance: "pre-change" }));
+    expect(store.load()).toBeNull();
+    // The enum boundary: the only legal values are undefined and "bridge";
+    // any other STRING is as invalid as the wrong-valued stamp above, and a
+    // WRONG-TYPED value likewise (gate round: the string near-misses were
+    // probed, the type near-miss was not).
+    write007(base007([msg007({})], { stitchingProvenance: "BRIDGE" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({})], { stitchingProvenance: "" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({})], { stitchingProvenance: 42 }));
+    expect(store.load()).toBeNull();
+
+    // The one legal stamp value loads — with the pair and the stamp BOTH
+    // visible on the restored value (gate round: non-nullity alone passes
+    // for any loadable shape).
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: VALID_TIME })], { stitchingProvenance: "bridge" }));
+    const legalRestored = store.load();
+    expect(legalRestored).not.toBeNull();
+    expect(legalRestored!.stitchingProvenance).toBe("bridge");
+    expect(legalRestored!.messages).toHaveLength(1);
+    expect(legalRestored!.messages[0]!.serverMessageId).toBe("mid-1");
+
+    // SAVE-side positive probe (gate finding: the symmetry probes asserted
+    // only negative properties): a GOOD pair persists and stamps.
+    const positiveStore = createChatHistoryStore({ keys, storage, now: clock });
+    // The save SUCCEEDED before the raw parse (gate round — the same
+    // discipline as the stamped probe above).
+    expect(positiveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-good", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const positiveRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(positiveRaw.messages[0]!.serverMessageId).toBe("mid-good");
+    expect(positiveRaw.messages[0]!.serverTime).toBe(VALID_TIME);
+    expect(positiveRaw.stitchingProvenance).toBe("bridge");
+    const restoredPositive = createChatHistoryStore({ keys, storage, now: clock }).load();
+    expect(restoredPositive?.stitchingProvenance).toBe("bridge");
+    expect(restoredPositive?.messages[0]!.serverMessageId).toBe("mid-good");
+  });
+  it("UT-CONSOLE-402-007b: the stamping invariant and the bidirectional cross-checks", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // The stamping-invariant boundary (gate round-3): an id WITHOUT a usable
+    // serverTime is not a complete bridge pair — the stamped form REJECTS
+    // (exact mode requires the floor), and the unstamped form with a lone id
+    // also rejects (the pair cross-check is bidirectional).
+    write007(base007([msg007({ serverMessageId: "mid-1" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverMessageId: "mid-1" })]));
+    expect(store.load()).toBeNull();
+
+    // The load-side stamping cross-check (store-review finding 4): a "bridge"
+    // stamp with zero bridge ids is the tampered invariant violation — it
+    // fails closed rather than running exact mode against no floor.
+    write007(base007([msg007({})], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+
+    // Wrong-TYPED resyncMarker rejects (the id/time type probes at the top
+    // of this cell already cover 42-as-id and 42-as-time; this completes
+    // the type matrix — both the string and the number near-misses —
+    // without duplicating them).
+    write007(base007([msg007({ resyncMarker: "yes" })]));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ resyncMarker: 42 })]));
+    expect(store.load()).toBeNull();
+
+    // Empty-string bridge fields are rejected (store-review finding 3): a
+    // tampered empty key must not enter the dedupe set or stamp the snapshot.
+    write007(base007([msg007({ serverMessageId: "" })]));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverTime: "" })]));
+    expect(store.load()).toBeNull();
+
+    // RFC3339 near-miss probes (gate round): shapes Date.parse ACCEPTS but
+    // the canonical pattern REJECTS — date-only, year-only, no timezone —
+    // must never become floor candidates. The space-separator and
+    // lowercase-z forms are ACCEPTED by the family pattern (probe the
+    // accepted boundary positively).
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026-12-21" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    // The FAMILY CONTRACT's permissive forms, pinned as REQUIRED behavior
+    // (OCR round: not implementation detail — the family pattern
+    // (clusters-read.ts:46 and siblings) deliberately accepts these, so
+    // the upstream may emit them; rejecting would drop recorded content):
+    // the space separator and the lowercase z both form valid pairs.
+    write007(base007([msg007({ serverMessageId: "mid-acc", serverTime: "2026-12-21 10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    const accSpace = store.load();
+    expect(accSpace).not.toBeNull();
+    expect(accSpace!.stitchingProvenance).toBe("bridge");
+    // The PAIR survives restoration too (gate round: the stamp alone
+    // passes for any loadable shape).
+    expect(accSpace!.messages[0]!.serverMessageId).toBe("mid-acc");
+    expect(accSpace!.messages[0]!.serverTime).toBe("2026-12-21 10:00:00Z");
+    write007(base007([msg007({ serverMessageId: "mid-acc2", serverTime: "2026-12-21T10:00:00z" })], { stitchingProvenance: "bridge" }));
+    const accLowerZ = store.load();
+    expect(accLowerZ).not.toBeNull();
+    expect(accLowerZ!.stitchingProvenance).toBe("bridge");
+    expect(accLowerZ!.messages[0]!.serverMessageId).toBe("mid-acc2");
+    expect(accLowerZ!.messages[0]!.serverTime).toBe("2026-12-21T10:00:00z");
+
+    // The unstamped-with-COMPLETE-pair rejection (gate round: the reverse
+    // cross-check direction had no probe — a pair present without the
+    // stamp is as tampered as a stamp without a pair).
+    write007(base007([msg007({ serverMessageId: "mid-unstamped", serverTime: VALID_TIME })]));
+    expect(store.load()).toBeNull();
+
+    // Pair-atomicity boundary probes (gate finding — BOTH halves): a LONE
+    // TIME is as tampered as a lone id — the LOAD-side message validator
+    // rejects a keyed half without its pair, and the SAVE-side
+    // all-or-nothing write (probed below at the save-symmetry section)
+    // never persists either half alone, in stamped OR unstamped snapshots.
+    write007(base007([msg007({ serverTime: VALID_TIME })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverTime: VALID_TIME })]));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "banana" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    // The EVERY-clause boundary (gate round): a MIXED keyed set — one
+    // COMPLETE pair beside one keyed-but-incomplete entry — fails the
+    // load-side `keyed.every(isCompleteBridgePair)` cross-check even though
+    // a complete pair exists (the some() stamp and the every() check are
+    // DIFFERENT predicates; the mixed set is where they diverge).
+    write007(base007([
+      msg007({ serverMessageId: "mid-ok", serverTime: VALID_TIME }),
+      msg007({ serverMessageId: "mid-bad" }),
+    ], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    // The WHITESPACE-ONLY id (gate round): rejected by the message
+    // validator's TRIM gate (an unkeyable blank), not the cross-check's
+    // keyed-every clause — the comment previously misattributed it.
+    write007(base007([msg007({ serverMessageId: "   ", serverTime: VALID_TIME })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    // Both halves of the unstamped branch are covered by the probes in
+    // this cell: the lone-TIME rejection immediately above and the earlier
+    // lone-ID rejection — the cross-check rejects ANY keyed message in an
+    // unstamped snapshot, so an explicit id-without-time variant would
+    // duplicate the lone-ID case.
+
+    // SAVE-side symmetry probe (gate finding): an in-memory message carrying
+    // an empty or unparseable bridge value never persists EITHER half of the
+    // pair — the save-side all-or-neither predicate drops both fields, so
+    // the stored snapshot stays loadable and unstamped (gate round: assert
+    // BOTH halves — the lone time must not persist beside the dropped id).
+    const saveStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw.stitchingProvenance).toBeUndefined();
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-1", serverTime: "banana" })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw2 = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw2.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw2.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw2.stitchingProvenance).toBeUndefined();
+    // The LONE-ID half (gate round: the comment claims "never persists
+    // EITHER half alone" but only the lone-TIME direction was probed
+    // save-side): an id without a time drops BOTH fields.
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-lone" })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw3 = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw3.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw3.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw3.stitchingProvenance).toBeUndefined();
+    // WHITESPACE-ONLY id (gate round): the trim-gated predicate rejects it
+    // like the empty string — neither half persists.
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "   ", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw4 = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw4.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw4.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw4.stitchingProvenance).toBeUndefined();
+    // The snapshot the strict save wrote still loads.
+    expect(createChatHistoryStore({ keys, storage, now: clock }).load()).not.toBeNull();
+  });
+  it("UT-CONSOLE-402-007c: the restore-trim re-derivation and the trim boundaries", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // The RESTORE-TRIM re-derivation (gate round: no probe existed): a
+    // stamped snapshot whose keyed pair sits in the OLDEST (trimmed) region
+    // re-derives to UNSTAMPED on restore — exact mode is never armed against
+    // a floor the trim removed.
+    const bulkTrimMessages: ChatMessage[] = bulkMessages("bulk", CHAT_HISTORY_MAX_MESSAGES + 5);
+    bulkTrimMessages[0] = { ...bulkTrimMessages[0]!, serverMessageId: "mid-trimmed", serverTime: VALID_TIME };
+    write007(base007(bulkTrimMessages, { stitchingProvenance: "bridge" }));
+    const trimmedRestored = store.load();
+    expect(trimmedRestored).not.toBeNull();
+    // The trim removed the only pair — the restored provenance is GONE
+    // (the re-derivation branch: exact mode is never armed against a floor
+    // the trim removed).
+    expect(trimmedRestored!.stitchingProvenance).toBeUndefined();
+    expect(trimmedRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(trimmedRestored!.messages.some((m) => m.serverMessageId !== undefined)).toBe(false);
+
+    // The TRIM-EDGE pair (gate round: the extremes were pinned, the
+    // boundary itself was not): a pair at index 5 of MAX+5 — the OLDEST
+    // slot that SURVIVES the trim — retains its provenance. The TRIMMED
+    // side of the same boundary (gate round): a pair at index 4 — the
+    // NEWEST slot the trim EVICTS — re-derives to UNSTAMPED.
+    const edgeMessages: ChatMessage[] = bulkMessages("edge", CHAT_HISTORY_MAX_MESSAGES + 5);
+    edgeMessages[5] = { ...edgeMessages[5]!, serverMessageId: "mid-edge", serverTime: VALID_TIME };
+    write007(base007(edgeMessages, { stitchingProvenance: "bridge" }));
+    const edgeRestored = store.load();
+    expect(edgeRestored).not.toBeNull();
+    expect(edgeRestored!.stitchingProvenance).toBe("bridge");
+    expect(edgeRestored!.messages.some((m) => m.serverMessageId === "mid-edge")).toBe(true);
+
+    const evictedEdgeMessages: ChatMessage[] = bulkMessages("evict-edge", CHAT_HISTORY_MAX_MESSAGES + 5);
+    evictedEdgeMessages[4] = { ...evictedEdgeMessages[4]!, serverMessageId: "mid-evict-edge", serverTime: VALID_TIME };
+    write007(base007(evictedEdgeMessages, { stitchingProvenance: "bridge" }));
+    const evictedEdgeRestored = store.load();
+    expect(evictedEdgeRestored).not.toBeNull();
+    expect(evictedEdgeRestored!.stitchingProvenance).toBeUndefined();
+    expect(evictedEdgeRestored!.messages.some((m) => m.serverMessageId === "mid-evict-edge")).toBe(false);
+
+    // The RETAINED-pair case (gate round: the probe only covered full
+    // eviction): a pair INSIDE the newest window survives the trim — the
+    // provenance is retained and exact mode arms WITH its floor.
+    const retainedMessages: ChatMessage[] = bulkMessages("keep", CHAT_HISTORY_MAX_MESSAGES + 5);
+    retainedMessages[retainedMessages.length - 1] = { ...retainedMessages[retainedMessages.length - 1]!, serverMessageId: "mid-kept", serverTime: VALID_TIME };
+    write007(base007(retainedMessages, { stitchingProvenance: "bridge" }));
+    const retainedRestored = store.load();
+    expect(retainedRestored).not.toBeNull();
+    expect(retainedRestored!.stitchingProvenance).toBe("bridge");
+    expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(true);
+  });
+  it("UT-CONSOLE-402-007d: the count-cap and byte-cap eviction stamping", async () => {
+    // The COUNT-CAP EVICTION boundary (gate round): a save whose only
+    // keyed pair would be evicted by the message cap ends UNSTAMPED. The
+    // BYTE-cap path (draft-shrink, then message-trim, then text-truncate)
+    // re-serializes through the SAME stamping predicate — probed directly
+    // below (gate round: the earlier note-only disposition left the byte
+    // path unexercised).
+    const evictStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(evictStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [
+        message({ serverMessageId: "mid-evicted", serverTime: VALID_TIME }),
+        ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => message({ id: `fill-${i}`, text: `fill ${i}`, timestamp: i + 1 })),
+      ],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const evictRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(evictRaw.stitchingProvenance).toBeUndefined();
+    // The OBSERVABLE eviction (gate round: the stamp alone doesn't prove
+    // the cap ran): the message count is capped at MAX and the evicted
+    // pair is GONE from the raw messages.
+    expect(evictRaw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(evictRaw.messages.some((m) => m.serverMessageId === "mid-evicted")).toBe(false);
+    // The RESTORED VIEW agrees (gate round: raw-bytes-only assertion).
+    const evictRestored = evictStore.load();
+    expect(evictRestored).not.toBeNull();
+    expect(evictRestored!.stitchingProvenance).toBeUndefined();
+
+    // The BYTE-CAP STAMPING probe (gate round): an oversized DRAFT forces
+    // the byte-cap shrink loop (draft-first eviction preference) while the
+    // complete pair SURVIVES — the stamping predicate still runs and the
+    // snapshot lands STAMPED through the byte path.
+    const byteStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(byteStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-byte", serverTime: VALID_TIME })],
+      draft: "x".repeat(CHAT_HISTORY_MAX_BYTES * 2),
+      phase: undefined,
+    })).toBe(true);
+    const byteRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    // The shrink loop converged UNDER the cap (seeded at 2× the cap, so
+    // the halving loop cannot cross in a single step — gate round); the
+    // stamp held through the byte path. The loop's exit condition (the
+    // serialized total under the cap) is the observable; the iteration
+    // count is not directly asserted. The PAIR SURVIVED the byte path
+    // (gate round: the stamp alone doesn't prove it).
+    expect((byteRaw.draft ?? "").length).toBeLessThan(CHAT_HISTORY_MAX_BYTES);
+    expect((byteRaw.draft ?? "").length).toBeGreaterThan(0);
+    expect(byteRaw.stitchingProvenance).toBe("bridge");
+    expect((byteRaw.messages ?? []).some((m) => m.serverMessageId === "mid-byte" && m.serverTime === VALID_TIME)).toBe(true);
+    const byteRestored = byteStore.load();
+    expect(byteRestored).not.toBeNull();
+    expect(byteRestored!.stitchingProvenance).toBe("bridge");
+    expect(byteRestored!.messages.some((m) => m.serverMessageId === "mid-byte")).toBe(true);
+
+    // The byte-path MESSAGE-TRIM stage (gate round: the draft-shrink stage
+    // alone was exercised): a save whose serialized bulk exceeds the cap
+    // with a MINIMAL draft forces the message-trim loop. The pair sits at
+    // the NEWEST end so it SURVIVES the trim — the snapshot lands stamped.
+    // The byte path's THIRD stage (text-truncate) is probed after this one.
+    const trimStore = createChatHistoryStore({ keys, storage, now: clock });
+    const bulkyMessages = Array.from({ length: 60 }, (_, i) => message({ id: `bulk-${i}`, text: "y".repeat(8192), timestamp: i }));
+    bulkyMessages.push(message({ id: "pair-newest", serverMessageId: "mid-trim-byte", serverTime: VALID_TIME, timestamp: 10_000 }));
+    expect(trimStore.save({
+      conversationId: CONVERSATION_A,
+      messages: bulkyMessages,
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const trimRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect((trimRaw.messages ?? []).length).toBeLessThan(bulkyMessages.length);
+    expect(trimRaw.stitchingProvenance).toBe("bridge");
+    expect((trimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-trim-byte")).toBe(true);
+
+    // The byte-path message-trim EVICTION direction (gate round: only the
+    // pair-SURVIVES side was probed): the pair at the OLDEST end is TRIMMED
+    // away — the re-serialized snapshot lands UNSTAMPED (the stamp derives
+    // from the final, trimmed array).
+    const evictTrimStore = createChatHistoryStore({ keys, storage, now: clock });
+    const evictBulk = Array.from({ length: 60 }, (_, i) => message({ id: `eb-${i}`, text: "w".repeat(8192), timestamp: i }));
+    evictBulk.unshift(message({ id: "pair-oldest", serverMessageId: "mid-evict-trim", serverTime: VALID_TIME, timestamp: -1 }));
+    expect(evictTrimStore.save({
+      conversationId: CONVERSATION_A,
+      messages: evictBulk,
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const evictTrimRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(evictTrimRaw.stitchingProvenance).toBeUndefined();
+    expect((evictTrimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-evict-trim")).toBe(false);
+
+    // The EXACT-CAP pass-through (gate round: the slice boundary — a save of
+    // EXACTLY MAX messages trims nothing; the pair inside stays and the
+    // stamp holds).
+    const exactStore = createChatHistoryStore({ keys, storage, now: clock });
+    const exactMessages: ChatMessage[] = bulkMessages("exact", CHAT_HISTORY_MAX_MESSAGES);
+    exactMessages[0] = { ...exactMessages[0]!, serverMessageId: "mid-exact", serverTime: VALID_TIME };
+    expect(exactStore.save({
+      conversationId: CONVERSATION_A,
+      messages: exactMessages,
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const exactRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect((exactRaw.messages ?? []).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(exactRaw.stitchingProvenance).toBe("bridge");
+
+    // The byte-path TEXT-TRUNCATION stage (gate round: the draft-shrink and
+    // message-trim stages were probed, this one only named): a SINGLE
+    // message whose text alone exceeds the cap cannot trim further — the
+    // halving loop truncates the TEXT with the explicit marker.
+    const truncateStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(truncateStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ id: "huge", text: "z".repeat(CHAT_HISTORY_MAX_BYTES * 2), timestamp: 1 })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const truncateRaw = readRawSnapshot<{ messages?: Array<{ text?: string }>; stitchingProvenance?: string }>(storage, keys!);
+    expect(truncateRaw.messages).toHaveLength(1);
+    const truncatedText = truncateRaw.messages![0]!.text ?? "";
+    expect(truncatedText).toContain("[message truncated to fit browser storage limits]");
+    expect(truncatedText.length).toBeLessThan(CHAT_HISTORY_MAX_BYTES);
+    expect(truncatedText.length).toBeGreaterThan(0);
+    // The stamp is pinned too (gate round: this is the one byte-path stage
+    // whose #402 outcome went unasserted): the single truncated message
+    // carries NO pair, so the snapshot lands UNSTAMPED — the honest
+    // outcome, not an omission.
+    expect(truncateRaw.stitchingProvenance).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-402-007e: recordAbandonmentCancelled round-trips the #402 fields byte-intact (gate round: the cancel amend-rewrite must not strip the stamp or the bridge pairs)", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-cancel", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    expect(store.recordAbandonmentCancelled("rr-cancel-1")).toBe(true);
+    // The stamp AND the pair survive the cancel's amend-rewrite, and the
+    // marker landed in the same snapshot.
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.stitchingProvenance).toBe("bridge");
+    expect(restored!.messages[0]!.serverMessageId).toBe("mid-cancel");
+    expect(restored!.messages[0]!.serverTime).toBe(VALID_TIME);
+    const raw = readRawSnapshot<{ abandonmentCancelledRrIds?: string[] }>(storage, keys!);
+    expect(raw.abandonmentCancelledRrIds).toEqual(["rr-cancel-1"]);
+  });
+
 });

@@ -1723,3 +1723,26 @@
 .kn-chat .kn-icon--inline {
   flex: none;
 }
+
+/* #402 (D7): the resync honest notes and the seam marker — scoped under the
+ * chat root like every rule in this stylesheet. The notice class is the
+ * single padding source: the pre-#402 hand-rolled blocks were folded onto
+ * the shared ResyncNote surface (gate rounds), so no inline padding
+ * remains anywhere. */
+.kn-chat .kn-restored-notice {
+  padding: 0.5rem 1rem;
+}
+
+.kn-chat .kn-resync-marker {
+  padding: 0.25rem 1rem;
+}
+
+/* The marker's reset is DELIBERATELY sibling-asymmetric (gate round): the
+ * marker renders a BARE <p> as its direct child (the UA default margin
+ * would break its tight one-line layout), while the notice's <p> sits
+ * inside the pre-existing .kn-approval-denied-card whose own layout owns
+ * its margins — resetting it here would silently alter the card's
+ * rendering. */
+.kn-chat .kn-resync-marker > p {
+  margin: 0;
+}
