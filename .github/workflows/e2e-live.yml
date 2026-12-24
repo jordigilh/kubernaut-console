@@ -1417,8 +1417,11 @@ jobs:
           # #339 M-10 (owner disposition 2026-12-22): the deny persona is the
           # SAME realm's reader-user (group /console-remediation-reader only,
           # staged by setup-demo-infra's realm import). Fail loudly HERE —
-          # before the journey — if realm drift removes the persona or its
-          # grants, so the cell runs rather than degrading mid-suite.
+          # before the journey — if realm drift breaks the deny-by-default
+          # surface (persona auth, the reader group claim, the can-i writer
+          # refusal), so the cell runs rather than degrading mid-suite.
+          # Grant-surface drift detection returns when kubernaut#2934 binds
+          # reader console access in the demo lane.
           deny_keycloak_url="$(jq -er '.urls.keycloak' "${LIVE_E2E_SETUP_MANIFEST}")" || {
             echo "::error::deny persona preflight: setup manifest carries no .urls.keycloak: ${LIVE_E2E_SETUP_MANIFEST}" >&2
             exit 1

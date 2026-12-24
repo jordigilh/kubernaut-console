@@ -7,7 +7,10 @@
 # server-side by SAR, deny-by-default (the persona holds no cancellation
 # capability, so the refusal needs no binding to ride on). This preflight
 # fails the run BEFORE the journey if realm drift removes the persona or
-# its group, so the M-10 cell runs rather than degrading mid-suite.
+# its group — the deny-by-default surface: persona auth, the reader group
+# claim, and the can-i writer refusal — so the M-10 cell runs rather than
+# degrading mid-suite. Grant-surface drift detection is out of scope
+# until kubernaut#2934 binds reader console access in the demo lane.
 #
 # Verifications (a tool error fails the preflight rather than passing):
 #   1. The deny persona can obtain a token from the SAME realm (credential
@@ -65,6 +68,11 @@ KC_HOSTPORT="$(awk -F/ '{print $3}' <<<"${REALM_URL}")"
 [[ "${KC_HOSTPORT}" != *"@"* ]] || { echo "::error::deny persona preflight: keycloak URL carries userinfo (@) — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 [[ -n "${KC_HOSTPORT%%:*}" ]] || { echo "::error::deny persona preflight: keycloak URL carries no host — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 KC_HOST="${KC_HOSTPORT%%:*}"; KC_PORT="${KC_HOSTPORT##*:}"
+# The *:* shape check above passes an EMPTY port (https://keycloak:/...)
+# and a non-numeric one: both would flow into --resolve as a broken pin
+# ("keycloak::127.0.0.1") instead of failing loudly. Pin the port
+# numerically so a bad URL shape dies at the assert, not as "network".
+[[ "${KC_PORT}" =~ ^[0-9]+$ ]] || { echo "::error::deny persona preflight: keycloak URL carries a non-numeric or empty port: ${REALM_URL}" >&2; exit 1; }
 # The persona credentials ride stdin through BOTH the jq URL-encoding and
 # the curl request (#437 CodeRabbit round: `jq --arg` put them on jq's
 # argv, visible in the process list). `printf '%s'` feeds jq an

@@ -281,6 +281,19 @@ run_case "http scheme in keycloak URL" 1 "not https" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
   --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "http://keycloak:8443/realms/kubernaut-demo"
 
+# 2c. EMPTY port (https://keycloak:/...) → its own fragment. The *:* shape
+#     check alone passes it and curl would dial without the loopback pin
+#     (--resolve "keycloak::127.0.0.1").
+run_case "empty port in keycloak URL" 1 "non-numeric or empty port" -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
+  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://keycloak:/realms/kubernaut-demo"
+
+# 2d. NON-NUMERIC port → the same numeric-port assert (the *:* shape check
+#     alone passes it too; curl would treat the garbage as part of the pin).
+run_case "non-numeric port in keycloak URL" 1 "non-numeric or empty port" -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
+  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://keycloak:not-a-port/realms/kubernaut-demo"
+
 # 3. curl network failure fails the preflight.
 run_case "curl network failure" 1 "failed (network)" -- \
   CURL_MODE=netfail KCTL_CANI=no -- "${ARGS[@]}"
