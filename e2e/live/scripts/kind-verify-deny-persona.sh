@@ -106,7 +106,7 @@ JWT_PAYLOAD_B64="$(tr '_-' '/+' <<<"${JWT_PAYLOAD_B64}")"
 PAD=$(( (4 - ${#JWT_PAYLOAD_B64} % 4) % 4 ))
 JWT_PAYLOAD_B64="${JWT_PAYLOAD_B64}$(printf '%*s' "${PAD}" '' | tr ' ' '=')"
 JWT_PAYLOAD="$(jq -R '@base64d | fromjson | if type == "object" then . else error("payload is not an object") end' <<<"${JWT_PAYLOAD_B64}" 2>/dev/null)" || {
-  echo "::error::deny persona preflight: cannot decode the token's JWT payload (base64url decode error) — a tool failure, not realm drift" >&2
+  echo "::error::deny persona preflight: cannot decode the token's JWT payload (base64url or JSON decode error) — a tool failure, not realm drift" >&2
   exit 1
 }
 GROUPS_CLAIM="$(jq '.groups // []' <<<"${JWT_PAYLOAD}")"

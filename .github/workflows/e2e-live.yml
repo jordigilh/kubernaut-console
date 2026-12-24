@@ -1567,6 +1567,11 @@ jobs:
           # evidence needs it (#339 wiring review).
           DIAG_ROOT="${LIVE_E2E_DIAGNOSTICS_ROOT:-${RUNNER_TEMP}/kubernaut-console-live-${MODE}-${GITHUB_RUN_ID}/diagnostics}"
           mkdir -p "${DIAG_ROOT}"
+          # Export the resolved root so downstream always() steps (the
+          # credentials scan) read ONE derivation instead of re-deriving it;
+          # on the normal path this re-exports the runtime-paths value
+          # unchanged, on early failures it publishes the fallback.
+          echo "LIVE_E2E_DIAGNOSTICS_ROOT=${DIAG_ROOT}" >> "${GITHUB_ENV}"
           JOURNEY_RECORD="${DIAG_ROOT}/JOURNEY_RECORD.md"
           FLIP_POSTURE="DISABLED — workspace leg skip-allowlisted"
           if [[ -n "${LIVE_E2E_310_WORKSPACE_FLIP}" ]]; then
@@ -1626,14 +1631,13 @@ jobs:
           }
           trap cleanup_credential EXIT
           scan_paths=()
-          # Same fallback derivation as the journey-record step (#437 CodeRabbit
-          # round): an early failure (for example pnpm install) leaves
-          # LIVE_E2E_DIAGNOSTICS_ROOT unset, and the record step then creates
-          # the fallback root — scan that root so the record IS scanned and the
-          # upload gate can publish it, instead of aborting on an unbound
-          # variable and withholding the evidence.
-          DIAG_ROOT="${LIVE_E2E_DIAGNOSTICS_ROOT:-${RUNNER_TEMP}/kubernaut-console-live-${MODE}-${GITHUB_RUN_ID}/diagnostics}"
-          [[ -d "${DIAG_ROOT}" ]] && scan_paths+=("${DIAG_ROOT}")
+          # LIVE_E2E_DIAGNOSTICS_ROOT comes from the runtime-paths step on
+          # the normal path, or from the journey-record step's export on
+          # early failures (that step runs first and derives the fallback
+          # root) — one derivation, no re-derivation here. Guarded so a
+          # cancelled-before-record run skips the path instead of aborting
+          # on an unbound variable.
+          [[ -d "${LIVE_E2E_DIAGNOSTICS_ROOT:-}" ]] && scan_paths+=("${LIVE_E2E_DIAGNOSTICS_ROOT}")
           [[ -f "${LIVE_E2E_SETUP_MANIFEST:-}" ]] && scan_paths+=("${LIVE_E2E_SETUP_MANIFEST}")
           [[ -f "${LIVE_E2E_REPORT:-}" ]] && scan_paths+=("${LIVE_E2E_REPORT}")
           [[ -d "test-results" ]] && scan_paths+=("test-results")
