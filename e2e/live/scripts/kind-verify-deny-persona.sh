@@ -9,8 +9,7 @@
 # journey if realm drift removes the persona, its group, or the binding,
 # so the M-10 cell runs rather than degrading mid-suite.
 #
-# Verifications (all fail-closed — a tool error is a preflight failure,
-# never a silent pass):
+# Verifications (a tool error fails the preflight rather than passing):
 #   1. The deny persona can obtain a token from the SAME realm (credential
 #      + user existence).
 #   2. The token's groups claim carries /console-remediation-reader.
@@ -29,7 +28,7 @@ set -euo pipefail
 
 # The usage window is anchored, not line-numbered: it spans the whole
 # header comment block (from line 2 to just before `set -euo pipefail`),
-# so a longer header can never silently truncate the Usage block again.
+# so a longer header does not truncate the Usage block.
 usage() { awk 'NR>1 { if ($0 ~ /^set -/) exit; sub(/^# ?/, ""); print }' "$0"; exit 2; }
 [[ $# -ge 1 ]] || usage
 
@@ -53,6 +52,7 @@ DENY_PASSWORD="${LIVE_E2E_DENY_PASSWORD:-}"  # pre-commit:allow-sensitive — en
 # 1. The persona authenticates against the same realm (token endpoint).
 #    The realm URL arrives as https://keycloak:8443/realms/kubernaut-demo.
 REALM_URL="${KEYCLOAK_URL%/}"
+[[ "${REALM_URL}" == https://* ]] || { echo "::error::deny persona preflight: keycloak URL is not https:// — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 # Pin the hostname to the loopback node mapping the way kind-preflight.sh
 # does, DERIVED from the manifest URL so a different host/port mismatches
 # loudly at the assert below instead of silently failing as "network".
@@ -65,7 +65,7 @@ KC_HOST="${KC_HOSTPORT%%:*}"; KC_PORT="${KC_HOSTPORT##*:}"
 # so it is not visible in the runner's process list. The short-lived
 # ACCESS_TOKEN does ride kubectl's argv (--token) on the single-tenant
 # ephemeral runner — that is the only credential on any argv (the script's
-# own contract: the persona's credentials are never recorded or exposed).
+# contract: the persona's credentials are not recorded or exposed).
 TOKEN_JSON="$(curl -ksS --max-time 20 -o - -w '\n%{http_code}' \
   --resolve "${KC_HOST}:${KC_PORT}:127.0.0.1" \
   --data @- \
@@ -90,18 +90,17 @@ echo "✅ deny persona ${DENY_USERNAME} authenticated against the lane's realm"
 #    persona's identity is its group, not any direct grant).
 # JWT payload segments are unpadded base64url; jq's @base64d needs padded
 # standard base64 (the #339 wiring review caught this: every run would have
-# failed with a misleading realm-drift message). Convert, then decode, and
-# keep a DECODE ERROR distinct from a missing group — a tool failure is
-# never reported as realm drift.
+# failed with a misleading realm-drift message). Convert, decode ONCE into
+# a variable, and report a decode error separately from a missing group.
 JWT_PAYLOAD_B64="$(cut -d. -f2 <<<"${ACCESS_TOKEN}")"
 JWT_PAYLOAD_B64="$(tr '_-' '/+' <<<"${JWT_PAYLOAD_B64}")"
 PAD=$(( (4 - ${#JWT_PAYLOAD_B64} % 4) % 4 ))
 JWT_PAYLOAD_B64="${JWT_PAYLOAD_B64}$(printf '%*s' "${PAD}" '' | tr ' ' '=')"
-if ! jq -e 'type == "object"' <<<"$(jq -R '@base64d | fromjson' <<<"${JWT_PAYLOAD_B64}" 2>/dev/null)" >/dev/null 2>&1; then
+JWT_PAYLOAD="$(jq -R '@base64d | fromjson | if type == "object" then . else error("payload is not an object") end' <<<"${JWT_PAYLOAD_B64}" 2>/dev/null)" || {
   echo "::error::deny persona preflight: cannot decode the token's JWT payload (base64url decode error) — a tool failure, not realm drift" >&2
   exit 1
-fi
-GROUPS_CLAIM="$(jq -R '@base64d | fromjson | .groups // []' <<<"${JWT_PAYLOAD_B64}")"
+}
+GROUPS_CLAIM="$(jq '.groups // []' <<<"${JWT_PAYLOAD}")"
 if ! jq -e --arg g "/console-remediation-reader" 'type == "array" and (index($g) != null)' <<<"${GROUPS_CLAIM}" >/dev/null; then
   echo "::error::deny persona preflight: ${DENY_USERNAME}'s token carries no /console-remediation-reader group (groups: ${GROUPS_CLAIM}) — realm drift changed the persona's group membership" >&2
   exit 1
@@ -119,22 +118,25 @@ if ! jq -e 'type == "object" and (.items | type == "array")' <<<"${BINDINGS_JSON
   exit 1
 fi
 if ! jq -e --arg g "console-remediation-reader" \
-  '[.items[] | select(.metadata.name | startswith("demo-console-reader")) | .subjects[]? | select(.kind == "Group" and .name == $g)] | length > 0' \
+  '[.items[] | select((.metadata.name // "") | startswith("demo-console-reader")) | .subjects[]? | select(.kind == "Group" and .name == $g)] | length > 0' \
   <<<"${BINDINGS_JSON}" >/dev/null; then
   echo "::error::deny persona preflight: no demo-console-reader binding carries the console-remediation-reader group — the operator binding step did not run or drifted" >&2
   exit 1
 fi
 echo "✅ demo-console-reader binding carries the reader group"
 
-# 4. Writer posture refused, fail-closed on tool errors: can-i exits 0 for
-#    yes, 1 for no; anything else is an error and fails the preflight.
-# can-i's stdout text is the contract: exit 1 IS the refusal ("no"), so the
-# substitution runs under set +e and its stdout is never clobbered — only an
-# empty/unexpected stdout (a real tool error) falls to the error branch.
+# 4. Writer posture refused: can-i exits 0 for yes, 1 for no; anything
+#    else is an error and fails the preflight. can-i's stdout text is the
+# contract: exit 1 IS the refusal ("no"), so the substitution runs under
+# set +e and its stdout is not clobbered — an empty/unexpected stdout
+# falls to the error branch, which reports kubectl's captured stderr.
+CAN_I_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/deny-persona-cani-stderr.XXXXXX")"
 set +e
 WRITE_ANSWER="$(KUBECONFIG="${HUB_KUBECONFIG}" kubectl auth can-i create remediationrequests.kubernaut.ai \
-  --token="${ACCESS_TOKEN}" 2>/dev/null)"
+  --token="${ACCESS_TOKEN}" 2>"${CAN_I_STDERR_FILE}")"
 set -e
+WRITE_STDERR="$(cat "${CAN_I_STDERR_FILE}")"
+rm -f "${CAN_I_STDERR_FILE}"
 case "${WRITE_ANSWER}" in
   yes)
     echo "::error::deny persona preflight: ${DENY_USERNAME} can create remediation requests — the persona must be reader-ONLY" >&2
@@ -144,7 +146,7 @@ case "${WRITE_ANSWER}" in
     echo "✅ deny persona ${DENY_USERNAME} is reader-only (create refused) — M-10 will run"
     ;;
   *)
-    echo "::error::deny persona preflight: can-i writer probe errored (answer: '${WRITE_ANSWER}') — a tool failure is a preflight failure, never a silent pass" >&2
+    echo "::error::deny persona preflight: can-i writer probe errored (answer: '${WRITE_ANSWER}', stderr: '${WRITE_STDERR}') — a tool failure is a preflight failure, never a silent pass" >&2
     exit 1
     ;;
 esac

@@ -1418,9 +1418,13 @@ jobs:
           # staged by setup-demo-infra's realm import). Fail loudly HERE —
           # before the journey — if realm drift removes the persona or its
           # grants, so the cell runs rather than degrading mid-suite.
+          deny_keycloak_url="$(jq -er '.urls.keycloak' "${LIVE_E2E_SETUP_MANIFEST}")" || {
+            echo "::error::deny persona preflight: setup manifest carries no .urls.keycloak: ${LIVE_E2E_SETUP_MANIFEST}" >&2
+            exit 1
+          }
           e2e/live/scripts/kind-verify-deny-persona.sh \
             --hub-kubeconfig "${HUB_KUBECONFIG}" \
-            --keycloak-url "$(jq -er '.urls.keycloak' "${LIVE_E2E_SETUP_MANIFEST}")"
+            --keycloak-url "${deny_keycloak_url}"
           # (the deny-persona credentials ride the job-level env:
           # LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD)
 
