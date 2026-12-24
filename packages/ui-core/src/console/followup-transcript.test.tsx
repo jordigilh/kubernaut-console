@@ -888,6 +888,38 @@ describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS que
     expect(read.exchanges.filter((e) => e.answerNotRecorded === true)).toHaveLength(2);
   });
 
+  it("OCR escalation: a DUPLICATE exchange id across two OUTCOMES fails closed for BOTH — symmetric with the query side", () => {
+    // Corrupt exchange family: the query side voids the match on
+    // duplicate candidate queries; the outcome side mirrors it — neither
+    // outcome pairs, the query renders determinately-retryable
+    // answerNotRecorded, and nothing is misattributed.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-dup", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-O" }),
+      followupEvent("evt-a-dup-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "first corrupt", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-O" }),
+      followupEvent("evt-a-dup-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "second corrupt", time: "2026-02-01T10:02:00Z", followupExchangeId: "ex-O" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    const answered = read.exchanges.filter((e) => e.answer !== undefined);
+    expect(answered).toHaveLength(2);
+    for (const exchange of answered) {
+      expect(exchange.question).toBeUndefined();
+    }
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "what changed?", anchorEventId: "evt-q-dup" });
+  });
+
+  it("OCR escalation: a WHITESPACE-ONLY exchange id is degenerate, not a link — the legacy FIFO path applies", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-ws", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: " " }),
+      followupEvent("evt-a-ws", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "scaled to 3", time: "2026-02-01T10:01:00Z", followupExchangeId: " " }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
+  });
+
   it("OCR round-1 (determinism consistency): id-bearing attempts never inflate a repeated-text group's ambiguity — only genuinely ambiguous legacy attempts flag", () => {
     // qA (linked, ex-1) and qB (legacy) share text; a1 answers qA by the
     // exact link, a2 answers qB by FIFO. Both pairings are determinate —

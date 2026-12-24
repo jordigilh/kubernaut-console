@@ -130,6 +130,14 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     {event.refusalReason !== undefined && <Field label="Refusal reason" value={followupValue(event.refusalReason)} />}
     {event.boundPrincipal !== undefined && <Field label="Bound principal" value={followupValue(event.boundPrincipal)} />}
     {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={followupValue(event.requestedRrId)} />}
+    {/* #438 (OCR round escalation, sibling sweep): the eighth follow-up
+     * payload column renders beside its seven siblings — the exchange id
+     * is the exact query↔outcome link an auditor needs to verify a
+     * pairing; withholding it from the typed-event detail hides the very
+     * field the projection's determinate pairing rides on. "" is the
+     * documented legacy shape and renders as the empty-string anomaly
+     * (same followupValue rule as the siblings). */}
+    {event.followupExchangeId !== undefined && <Field label="Follow-up exchange ID" value={followupValue(event.followupExchangeId)} />}
   </>;
 }
 

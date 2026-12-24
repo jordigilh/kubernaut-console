@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAuditLifecycleAdapter, type AuditLifecyclePageRead } from "./audit-adapter";
+import { createAuditLifecycleAdapter, FOLLOWUP_PAYLOAD_COLUMNS, FOLLOWUP_PAYLOAD_KEYS, type AuditLifecyclePageRead } from "./audit-adapter";
 
 const apiEvent = {
   id: "evt-1",
@@ -75,6 +75,14 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
       boundPrincipal: "operator-b",
       requestedRrId: "rr-42",
     });
+  });
+
+  it("OCR escalation: FOLLOWUP_PAYLOAD_KEYS and FOLLOWUP_PAYLOAD_COLUMNS carry the same wire keys (drift pin — the gate/mapping consistency the comment names)", () => {
+    // The claim is probed, not assumed: a wire key added to one list but
+    // not the other fails this cell before it can silently bypass the
+    // fail-closed gate or throw on an ungated row.
+    expect(new Set(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey]) => wireKey))).toEqual(new Set(FOLLOWUP_PAYLOAD_KEYS));
+    expect(FOLLOWUP_PAYLOAD_COLUMNS).toHaveLength(FOLLOWUP_PAYLOAD_KEYS.length);
   });
 
   it("#438 / r5040284803: followup_exchange_id passes through as followupExchangeId — nonempty link, preserved empty legacy shape", async () => {

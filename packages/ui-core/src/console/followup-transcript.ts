@@ -125,7 +125,10 @@ const isFollowupEvent = (event: AuditEventRecord): boolean =>
  */
 const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
   const id = event.followupExchangeId;
-  return typeof id === "string" && id.length > 0 ? id : undefined;
+  // OCR escalation round: a WHITESPACE-ONLY id is degenerate, not a
+  // link — the server generates opaque non-degenerate ids; " " reads as
+  // no link and keeps the legacy FIFO path.
+  return typeof id === "string" && id.trim().length > 0 ? id : undefined;
 };
 
 /**
@@ -321,12 +324,18 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // round-2 r6489551771 moved the exact link to a conflict-only session
   // check — see resolveOutcomeQuery. The FIFO path keeps this pool
   // scoping.)
-  const candidateScopeOf = (event: AuditEventRecord): AuditEventRecord[] =>
-    event.mcpSessionId === undefined
-      ? (crossBucketSafe ? orderedQueries : orderedQueries.filter((q) => (q.mcpSessionId ?? "") === ""))
-      : (crossBucketSafe
-        ? orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined)
-        : orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId));
+  const candidateScopeOf = (event: AuditEventRecord): AuditEventRecord[] => {
+    // OCR escalation round: flat early-return ladder — the mandatory
+    // style rule prohibits nested ternaries.
+    if (event.mcpSessionId === undefined) {
+      if (crossBucketSafe) return orderedQueries;
+      return orderedQueries.filter((q) => (q.mcpSessionId ?? "") === "");
+    }
+    if (crossBucketSafe) {
+      return orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined);
+    }
+    return orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId);
+  };
   const takeQuery = (event: AuditEventRecord, requireQuestionText?: string): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
     // otherwise match the earliest unconsumed PRECEDING query of the same
@@ -359,6 +368,24 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     }
   }
 
+  // OCR escalation round: SYMMETRIC duplicate-id corruption handling. The
+  // query side already fails closed (a duplicate id across candidate
+  // queries voids the match — linked.length !== 1); the outcome side now
+  // mirrors it — an id duplicated across OUTCOMES is a corrupt exchange
+  // family, so NO outcome under it pairs (the former asymmetry let the
+  // first outcome pair determinately while the record was corrupt).
+  const duplicateOutcomeExchangeIds = new Set<string>();
+  {
+    const seenOnce = new Set<string>();
+    for (const event of ordered) {
+      if (event.type !== FOLLOWUP_EVENT_TYPES.answerDelivered && event.type !== FOLLOWUP_EVENT_TYPES.outOfScopeRefused) continue;
+      const id = exchangeIdOf(event);
+      if (id === undefined) continue;
+      if (seenOnce.has(id)) duplicateOutcomeExchangeIds.add(id);
+      else seenOnce.add(id);
+    }
+  }
+
   // #438 / r5040284803: outcome→query resolution is EXCHANGE-ID-FIRST. A
   // nonempty followup_exchange_id is the server's exact link — it matches
   // the query carrying the SAME id and nothing else, with NO FIFO fallback
@@ -371,6 +398,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   const resolveOutcomeQuery = (event: AuditEventRecord): { query?: AuditEventRecord; pairedById: boolean } => {
     const exchangeId = exchangeIdOf(event);
     if (exchangeId !== undefined) {
+      // Corrupt exchange family: a duplicate id across outcomes fails
+      // closed for EVERY outcome under it — symmetric with the query
+      // side's unique-match rule below.
+      if (duplicateOutcomeExchangeIds.has(exchangeId)) {
+        return { query: undefined, pairedById: false };
+      }
       // #438 (OCR round-2, bot architecture r6489551771): the exact link
       // must not depend on OPTIONAL session metadata or on which sessions
       // the loaded trail happens to show — the FIFO pool scoping above
