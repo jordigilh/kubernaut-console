@@ -730,4 +730,97 @@ describe("UT-CONSOLE-397-025: repeated identical question text is attribution-am
   });
 });
 
+// #438 / CodeRabbit r5040284803 (adopted into #436): exchange-id pairing.
+// The repinned contract's followup_exchange_id is the server's EXACT
+// query↔outcome link; the projection uses it BEFORE the legacy FIFO
+// fallback and never guesses past it (AU-2/AU-3 attribution integrity).
+describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS query attempt; legacy rows keep FIFO (#438, AU-2/AU-3)", () => {
+  it("an exchange-linked textless answer pairs with the MATCHING query, not the earliest — CodeRabbit's two-query scenario", () => {
+    // Query A ("what changed?") precedes query B ("and the cronjob?"); the
+    // answer for B carries B's exchange id and no question text. FIFO would
+    // misattribute B's answer under A and render B unanswered; the link
+    // pairs it with B.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-a", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-A" }),
+      followupEvent("evt-q-b", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "and the cronjob?", time: "2026-02-01T10:03:00Z", followupExchangeId: "ex-B" }),
+      followupEvent("evt-a-b", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "the cronjob was suspended", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-B" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const answered = read.exchanges.find((e) => e.answer !== undefined);
+    expect(answered).toMatchObject({ question: "and the cronjob?", answer: "the cronjob was suspended", anchorEventId: "evt-a-b" });
+    expect(answered?.attributionAmbiguous).toBeUndefined();
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(unanswered).toMatchObject({ question: "what changed?", anchorEventId: "evt-q-a" });
+  });
+
+  it("an exchange-linked outcome whose attempt is NOT loaded stays unmatched — never FIFO-falls-back to an unrelated query", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-legacy", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "old question", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-a-unloaded", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "an answer from an unloaded page", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-NOT-LOADED" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "an answer from an unloaded page", question: undefined });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "old question" });
+  });
+
+  it("a query carrying its own exchange id is NOT FIFO-eligible for a legacy outcome — the link's attempt is reserved", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-linked", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "linked question", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-Q" }),
+      followupEvent("evt-a-legacy", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "legacy answer", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "legacy answer", question: undefined });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "linked question" });
+  });
+
+  it("an exchange-linked REFUSAL pairs with its query attempt (AC-6 refusal honesty)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-r", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "out of scope question", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-R" }),
+      followupEvent("evt-ref-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: undefined, refusalReason: "outside the terminal context", time: "2026-02-01T10:02:00Z", followupExchangeId: "ex-R" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "out of scope question", refused: true, refusalReason: "outside the terminal context", anchorEventId: "evt-ref-r" });
+  });
+
+  it("an exchange-linked pair never flags attribution ambiguity even in a repeated-text group (determinate, not a guess)", () => {
+    // Same fixture shape as the round-12 ambiguous group, but the answer
+    // carries query B's exchange id: attribution is EXACT, so neither the
+    // outcome nor the leftover attempt may flag.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-1" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z", followupExchangeId: "ex-2" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z", followupExchangeId: "ex-2" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+    expect(read.exchanges.find((e) => e.answer !== undefined)).toMatchObject({ anchorEventId: "evt-a" });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ anchorEventId: "evt-q1" });
+  });
+
+  it("an EMPTY exchange id is the documented legacy shape — FIFO pairing applies unchanged (never corruption)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: "" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "scaled to 3", time: "2026-02-01T10:01:00Z", followupExchangeId: "" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
+  });
+});
+
 afterEach(() => cleanup());

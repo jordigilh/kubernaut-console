@@ -77,6 +77,39 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     });
   });
 
+  it("#438 / r5040284803: followup_exchange_id passes through as followupExchangeId — nonempty link, preserved empty legacy shape", async () => {
+    // The exchange-level query↔outcome link (#2899 amendment): nonempty on
+    // exchange rows, "" on pre-upgrade/lifecycle rows (legacy shape, never
+    // corruption) — the adapter preserves BOTH verbatim; the projection
+    // decides what a link is.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [
+        { ...apiEvent, id: "evt-fu-x", type: "apifrontend.followup.query_received", question: "what changed?", followup_exchange_id: "ex-42" },
+        { ...apiEvent, id: "evt-fu-legacy", type: "apifrontend.followup.query_received", question: "old one", followup_exchange_id: "" },
+      ],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0]).toMatchObject({ followupExchangeId: "ex-42" });
+    expect(read.lifecycle?.events[1]).toMatchObject({ followupExchangeId: "" });
+  });
+
+  it("#438 / r5040284803: a wrong-typed followup_exchange_id fails the whole page closed; a non-followup row carrying it fails too (family gate)", async () => {
+    // The exchange id joins the #397 validate-and-throw family: a
+    // wrong-typed value never silently drops (a false "no link" would
+    // fabricate a FIFO misattribution), and the column on a
+    // non-followup-typed row is the discriminator-dropped shape.
+    const wrongTyped = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-bad-x", type: "apifrontend.followup.answer_delivered", followup_exchange_id: 42 }],
+    })));
+    expect((await adapterWith(wrongTyped).read("corr-1")).status).toBe("unavailable");
+
+    const nonFollowup = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-nofamily-x", type: "approval.decided.event", followup_exchange_id: "ex-42" }],
+    })));
+    expect((await adapterWith(nonFollowup).read("corr-1")).status).toBe("unavailable");
+  });
+
   it("Grounded round-10: a BLANKED payload column on a NON-followup row fails the page closed (the redaction-layer arm of the gate)", async () => {
     // The gate deliberately treats "" as present payload — a redaction
     // layer that blanks a column on a row whose type discriminator was

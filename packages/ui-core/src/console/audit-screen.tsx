@@ -47,6 +47,15 @@ export interface AuditEventRecord {
    */
   question?: string; answer?: string; contextAsOf?: string; mcpSessionId?: string;
   refusalReason?: string; boundPrincipal?: string; requestedRrId?: string;
+  /**
+   * #438 / CodeRabbit r5040284803 (adopted into #436): the per-exchange
+   * correlation id pairing one query_received with its at-most-one
+   * outcome (#2899 amendment). Empty on lifecycle events,
+   * pre-acceptance refusals and pre-upgrade rows (legacy shape, never
+   * corruption) — the projection treats "" as "no link" and falls back
+   * to the legacy FIFO pairing.
+   */
+  followupExchangeId?: string;
 }
 
 /** One remediation lifecycle, reconstructed from audit traces by correlation ID. */

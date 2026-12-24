@@ -62,6 +62,9 @@ interface ApiAuditEvent {
   question?: unknown; answer?: unknown; context_as_of?: unknown;
   mcp_session_id?: unknown; refusal_reason?: unknown;
   bound_principal?: unknown; requested_rr_id?: unknown;
+  // #438 / r5040284803: the exchange-level query↔outcome link (#2899
+  // amendment; "" on lifecycle/pre-acceptance/pre-upgrade rows).
+  followup_exchange_id?: unknown;
 }
 
 interface ApiAuditLifecyclePage {
@@ -103,7 +106,7 @@ const optionalString = (value: unknown): string | undefined => (typeof value ===
 // columns — the fail-closed presence gate and the record mapping both
 // derive from it (the ApiAuditEvent interface's seven optional fields are
 // its wire-side mirror).
-const FOLLOWUP_PAYLOAD_KEYS = ["question", "answer", "context_as_of", "mcp_session_id", "refusal_reason", "bound_principal", "requested_rr_id"] as const;
+const FOLLOWUP_PAYLOAD_KEYS = ["question", "answer", "context_as_of", "mcp_session_id", "refusal_reason", "bound_principal", "requested_rr_id", "followup_exchange_id"] as const;
 // wire key → record field (the names differ on three columns).
 const FOLLOWUP_PAYLOAD_COLUMNS = [
   ["question", "question"],
@@ -113,6 +116,7 @@ const FOLLOWUP_PAYLOAD_COLUMNS = [
   ["refusal_reason", "refusalReason"],
   ["bound_principal", "boundPrincipal"],
   ["requested_rr_id", "requestedRrId"],
+  ["followup_exchange_id", "followupExchangeId"],
 ] as const;
 
 function followupString(value: unknown): string | undefined {
