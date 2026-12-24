@@ -4,7 +4,7 @@ import * as Chat from "./ChatContainer";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
-import { deriveChatHistoryKeys, type ChatHistoryScope } from "../lib/chat-history-store";
+import { deriveChatHistoryKeys, CHAT_HISTORY_MAX_MESSAGES, type ChatHistoryScope } from "../lib/chat-history-store";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
 import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT, SESSION_EVENTS_PATH } from "../console/session-transcript-read";
 import { RESYNC_TAIL_RETRY } from "../hooks/useChat";
@@ -595,4 +595,80 @@ it("IT-CONSOLE-402-032: sub-millisecond timestamps order by FULL precision (Code
   const earlier = screen.getByText("fraction earlier content");
   const later = screen.getByText("fraction later content");
   expect(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+// IT-CONSOLE-402-033/034 — the EVICTION GUARD (CodeRabbit Major, #447
+// review): the resync must never evict pre-existing browser-only history.
+// The store's count cap keeps the newest CHAT_HISTORY_MAX_MESSAGES entries
+// at save; pre-fix, a full tail (or repeated unkeyed tails) displaced the
+// restored originals — unrecoverable browser-only content — while the
+// withheld/re-readable server tail is the side the guard may drop.
+// Control objectives: AC-12 (session hygiene — restore never destroys the
+// restored record), AU-2/AU-3 (recorded evidence is never silently lost),
+// ASVS V4 (fail-closed over destructive overwrite).
+
+/** Bulk restored snapshot entries (agent messages; each id/text unique). */
+const bulkRestoredMessages = (prefix: string, length: number) =>
+  Array.from({ length }, (_, i) => ({ id: `${prefix}-${i}`, role: "agent" as const, text: `${prefix} entry ${i}`, timestamp: i + 1 }));
+
+/** A complete pre-change page carrying a full-cap tail of distinct events. */
+const fullTailPage = (count: number): Record<string, unknown> => ({
+  apiVersion: TRANSCRIPT_API_VERSION,
+  kind: TRANSCRIPT_KIND,
+  state: "success",
+  session_id: CONVERSATION,
+  completeness: "complete",
+  events: Array.from({ length: count }, (_, i) => apiEvent({
+    message_id: `mid-fulltail-${i}`,
+    time: `2026-12-21T${String(10 + Math.floor(i / 60) % 24).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z`,
+    text: `full-tail turn ${i}`,
+  })),
+});
+
+it("IT-CONSOLE-402-033: a full tail never evicts the restored browser-only history — the append is capped, the oldest tail part is withheld, the truncated note renders (CodeRabbit Major)", async () => {
+  const originals = bulkRestoredMessages("orig", CHAT_HISTORY_MAX_MESSAGES - 50); // 150 of 200
+  await seedSnapshot({ messages: originals });
+  fetchMock.mockImplementation(transcriptRouteStub((id) => jsonResponse({ ...fullTailPage(200), session_id: id })));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  // The newest tail content renders (the cap keeps the NEWEST budget).
+  await waitFor(() => expect(screen.getByText("full-tail turn 199")).toBeInTheDocument());
+  await settleResync();
+  // The honest truncated note: the oldest tail part was withheld.
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  // The persisted snapshot never exceeded the cap and EVERY original
+  // survived the save (pre-fix: the 150 originals + marker + 200-event
+  // tail left only the newest ~200 entries — the originals were evicted).
+  const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys) throw new Error("key derivation unavailable in test environment");
+  const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { messages: Array<{ id: string }> };
+  expect(persisted.messages.length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_MESSAGES);
+  const persistedIds = new Set(persisted.messages.map((m) => m.id));
+  for (const original of originals) {
+    expect(persistedIds.has(original.id)).toBe(true);
+  }
+});
+
+it("IT-CONSOLE-402-034: a restored conversation already at the cap appends NOTHING — the originals stay intact, no seam marker, the truncated note renders (CodeRabbit Major)", async () => {
+  const originals = bulkRestoredMessages("cap", CHAT_HISTORY_MAX_MESSAGES); // at the cap: zero budget
+  await seedSnapshot({ messages: originals });
+  // The default route stub serves a one-event page — the guard withholds it.
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await settleResync();
+  // Nothing appended and no seam marker (pre-fix: the event + marker
+  // displaced the two oldest originals at save).
+  expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
+  // The honest note: recorded progress could not be shown without
+  // destroying the restored history.
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  // The persisted snapshot keeps EVERY original entry.
+  const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys) throw new Error("key derivation unavailable in test environment");
+  const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { messages: Array<{ id: string }> };
+  expect(persisted.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+  const persistedIds = new Set(persisted.messages.map((m) => m.id));
+  for (const original of originals) {
+    expect(persistedIds.has(original.id)).toBe(true);
+  }
 });

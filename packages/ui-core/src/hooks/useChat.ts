@@ -5,6 +5,7 @@ import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
 import { isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
+import { CHAT_HISTORY_MAX_MESSAGES } from "../lib/chat-history-store";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import {
@@ -2356,6 +2357,31 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // does not guarantee in-page ordering; the seam marker needs a
         // well-defined boundary).
         const ordered = [...(result.events ?? [])].sort(compareTranscriptEvents);
+        // EVICTION GUARD (CodeRabbit Major, #447 review): the resync must
+        // never EVICT pre-existing browser-only history. The store's count
+        // cap keeps the NEWEST CHAT_HISTORY_MAX_MESSAGES entries at save,
+        // so an unbounded tail append (a full tail is the cap itself) would
+        // let one ordinary restore evict every original entry and the seam
+        // marker — including the last bridge pair — and repeated unkeyed
+        // tails would displace originals without advancing the saved read
+        // floor. Server content is RE-READABLE; evicted browser-only
+        // content is not — the asymmetry the guard enforces. The append is
+        // bounded to the cap budget the pre-existing entries leave: the
+        // fences above guarantee the projection at commit equals
+        // `restored.messages` (no send — the epoch fence; no rotation —
+        // the session-id fence; no clear — the generation fence;
+        // StrictMode aborts the first run), so the budget derives from the
+        // restored snapshot. Overflow drops the OLDEST appended events (the
+        // newest tail content renders) and forces the truncated outcome —
+        // the honest "some earlier progress isn't shown" note; a later
+        // read reaches the dropped part again.
+        const evictionGuardBudget = Math.max(0, CHAT_HISTORY_MAX_MESSAGES - restored.messages.length);
+        const appendBudget = Math.max(0, evictionGuardBudget - 1); // the seam marker's slot
+        const seenOutside = exact && result.completeness !== "truncated"
+          ? new Set(restored.messages.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
+          : undefined;
+        const unknownOutside = seenOutside ? ordered.filter((ev) => !seenOutside.has(ev.messageId)) : ordered;
+        const tailCapped = unknownOutside.length > appendBudget;
         // PURE-updater discipline (gate finding: nextId() mutates a ref —
         // illegal inside a setMessages updater under StrictMode
         // double-invocation): every projected id, including the seam marker's,
@@ -2405,10 +2431,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             : undefined;
           const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
           if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
+          // The eviction guard's in-updater half: cap the append against the
+          // budget computed from the restored snapshot (the fences make
+          // prev === restored.messages; this slice against the SAME bound is
+          // belt-and-braces for the exact prev). Keeping the NEWEST budget
+          // events drops the OLDEST tail content — re-readable later, unlike
+          // the browser-only entries the guard protects.
+          const unknownCapped = unknown.length > appendBudget ? unknown.slice(unknown.length - appendBudget) : unknown;
+          if (unknownCapped.length === 0) return prev; // the guard alone withholds (the truncated outcome is still set)
+          const cappedIds = projectedIds.slice(projectedIds.length - 1 - unknownCapped.length, projectedIds.length - 1);
           let out = prev;
-          for (let i = 0; i < unknown.length; i++) {
-            const ev = unknown[i]!;
-            const projected = projectTranscriptEvent(ev, () => projectedIds[i]!);
+          for (let i = 0; i < unknownCapped.length; i++) {
+            const ev = unknownCapped[i]!;
+            const projected = projectTranscriptEvent(ev, () => cappedIds[i]!);
             // keysInvalid strips BOTH the key AND the serverTime floor
             // contribution: an unkeyed recorded event that kept its serverTime
             // would advance the next mount's after floor past the truncated-
@@ -2434,7 +2469,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const firstIdx = prev.length;
           return out.slice(0, firstIdx).concat(marker, out.slice(firstIdx));
         });
-        setResyncOutcome(truncatedOutcome(result, exact));
+        // The eviction guard's outcome half: a capped tail is the honest
+        // truncated rendering — some recorded progress isn't shown (the
+        // OLDEST tail part was withheld to protect browser-only history),
+        // and a later read reaches the dropped part again.
+        setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(result, exact));
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
         // surface as the honest unavailable note, never an unhandled
