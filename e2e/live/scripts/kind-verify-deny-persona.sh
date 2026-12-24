@@ -57,7 +57,7 @@ TOKEN_JSON="$(curl -sk --max-time 20 -o - -w '\n%{http_code}' \
   --resolve "${KC_HOST}:${KC_PORT}:127.0.0.1" \
   --data @- \
   "${REALM_URL}/protocol/openid-connect/token" \
-  <<<"grant_type=password&client_id=kubernaut-console&username=$(jq -rn --arg v "${DENY_USERNAME}" '@uri' <<<"$v")&password=$(jq -rn --arg v "${DENY_PASSWORD}" '@uri' <<<"$v")")" || {
+  <<<"grant_type=password&client_id=kubernaut-console&username=$(jq -rn --arg v "${DENY_USERNAME}" '$v|@uri')&password=$(jq -rn --arg v "${DENY_PASSWORD}" '$v|@uri')")" || {
   echo "::error::deny persona preflight: token request to ${REALM_URL} failed (network)" >&2
   exit 1
 }
