@@ -6,7 +6,7 @@
 
 | Artifact | Value |
 |---|---|
-| Branch | `feat/439-rfc3339-shape-siblings` @ `5dc3347` (= `origin/feat/397-terminal-followup`, includes PR #433 / the #429 fold). **PR base is `feat/397-terminal-followup`, stacked — NOT main** (the owner-ratified divergence, #429 issuecomment-8000715323: `lib/rfc3339.ts` exists only on this line). |
+| Branch | `feat/439-rfc3339-shape-siblings` — code base `5dc3347` (= `origin/feat/397-terminal-followup`, includes PR #433 / the #429 fold) + this plan commit (docs-only). **PR base is `feat/397-terminal-followup`, stacked — NOT main** (the owner-ratified divergence, #429 issuecomment-8000715323: `lib/rfc3339.ts` exists only on this line). |
 | Canonical form (in-tree, DESTINATION) | `packages/ui-core/src/lib/rfc3339.ts` (`isValidRFC3339Timestamp`, `RFC3339_SHAPE`) — behavior FROZEN; prose SIBLING NOTE update only |
 | Issue | jordigilh/kubernaut-console#439 |
 
@@ -56,7 +56,7 @@ executions family, now extended to the last split sites.
 **Per-site seams (consumer inventory; every consumer of the predicate in the file is the fold's blast radius):**
 
 - **clusters-read.ts** — const :46; ONE consumer: `parseEnvelope` observed_at gate (:98). (The envelope's `freshness.as_of` is deliberately unvalidated — comment :114-116 — untouched.)
-- **investigations-read.ts** — const :48; THREE consumers: `asOptionalDate` (:200, feeding `validOptionalDate` :204 → row gates `started_at`/`completed_at`), `parseEnvelope` observed_at (:219), workspace `lifecycle.phase_progress` time values (:351).
+- **investigations-read.ts** — const :48; THREE predicate consumers: `asOptionalDate` (:200, feeding `validOptionalDate` :204 → FOUR row-gate groups: item `started_at`/`completed_at` :259, `attribution.operator_audit.last_modified_at` :386, `firing_time`/`received_time` :427, lifecycle `started_at`/`completed_at` :432), `parseEnvelope` observed_at (:219), workspace `lifecycle.phase_progress` time values (:351). One RED cell at `asOptionalDate` covers all four gate groups (single helper).
 - **resources-read.ts** — const :94; TWO consumers: `wireFreshness` as_of (:158), `parseListEnvelope` observed_at (:174).
 - **policy-scope-read.ts** — const :99; THREE consumers: `wireHistoricalEvaluation` observedAt (:149), `wireFreshness` as_of (:165), envelope observedAt gate (:290).
 
@@ -64,9 +64,10 @@ executions family, now extended to the last split sites.
 
 Predicate today: `isValidTimestamp` (:115-134) = shape + calendar + clock
 (`second > 60` — second==60 KEPT as leap-second lenience, at any minute) + offset
-range; NO finite-parse half. Six consumers: :179 (optional observedAt), :187
-(required observedAt), :224 (engine updatedAt), :259 (health observedAt), :367
-(freshness as_of), plus the recentEvaluations arm — each folded by replacing the
+range; NO finite-parse half. FIVE direct consumer callsites: :179 (optional
+observedAt), :187 (required observedAt in `wireEvaluation`, which also serves the
+recentEvaluations arm via `wireEngine`), :224 (engine updatedAt), :259 (health
+observedAt), :367 (freshness as_of) — each folded by replacing the
 private predicate with the canonical.
 
 | Input class | isValidTimestamp today | canonical | Delta |
@@ -76,6 +77,12 @@ private predicate with the canonical.
 | Comma fraction | rejected (shape) | rejected (shape) | parity |
 | `0000-01-01T00:00:00Z` (ISO 1 BCE, documented accepted :111) | accepted | accepted (probed: parse FINITE) | parity |
 | `-00:00` (unknown-local-offset, documented accepted :112) | accepted | accepted | parity |
+
+Engine footnote (probed): year `0000`-`0099` strings parse FINITE in V8 only
+because `Date.parse` maps sub-0100 ISO years onto 1900+ — an engine quirk the
+canonical already accepts for the family (its header :59-62 names the analogous
+space/lowercase normalization); the `0000-01-01T00:00:00Z` parity row holds on
+the probed engine and a future engine change there is NOT a #439 regression.
 | Space separator, lowercase `t`/`z` | accepted | accepted (normalized before parse) | parity |
 
 The finite-parse half the canonical adds is redundant HERE for every class except
@@ -139,9 +146,12 @@ probed at that site's own seam(s):**
 **PC — the leap-second flip:**
 - RED: leap second `23:59:60z` and ordinary `10:00:60Z` accepted→rejected at the
   required-observedAt seam; **the existing acceptance pin (test :279-283) flips
-  and is REWRITTEN as a rejection cell** — receipted as a RED-to-GREEN change
-  in the PR body, citing rfc3339.ts's unrepresentability disposition, not
-  silently edited.
+  and is REWRITTEN as a rejection cell** — that cell currently pins TWO behaviors
+  (leap-second `updatedAt: "2028-02-29t23:59:60z"` AND space-separator
+  `observedAt: "2026-12-05 12:00:00Z"`): split it so the space-separator
+  acceptance stays pinned while the leap-second value moves to the rejection
+  cell — receipted as a RED-to-GREEN change in the PR body, citing rfc3339.ts's
+  unrepresentability disposition, not silently edited.
 - Parity cells pinning the already-hardened classes (hour-24, `+24:00`,
   `+00:60`, `2026-02-30`, `2027-02-29`) so the fold provably adds no regression
   on the #234 hardening, plus `0000` / `-00:00` acceptance (documented lenience
