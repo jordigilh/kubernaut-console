@@ -309,16 +309,15 @@ it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionabl
 // visibility is never authorization; the side card renders only from a
 // live verified read).
 it("IT-CONSOLE-406-003: a restored transcript renders the approval reference marker — never an action surface", async () => {
-  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
-  if (!derived) throw new Error("key derivation unavailable");
-  localStorage.setItem(derived.snapshot, JSON.stringify({
-    version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
+  // seedSnapshot (the file's shared fixture helper) — the snapshot shape
+  // must not drift from every other restore cell in this file.
+  await seedSnapshot(SCOPE_A, {
+    phase: "decision",
     messages: [
       { id: "user-1", role: "user", text: "investigate checkout", timestamp: 1 },
       { id: "marker-1", role: "agent", text: "", timestamp: 2, rrId: "rr-restored-1", approvalRef: { ref: "rar-restored", source: "live-rar" } },
     ],
-    draft: "", phase: "decision", interruptedAtSave: false,
-  }));
+  });
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument());
   expect(screen.getByText("rar-restored")).toBeInTheDocument();

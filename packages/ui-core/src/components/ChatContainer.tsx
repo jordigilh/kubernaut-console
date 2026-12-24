@@ -492,14 +492,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // decision binding (kubernaut#2760). The transcript carries only the
   // inert marker (AgentBubble) — never this card.
   const [sideCardApproval, setSideCardApproval] = useState<ApprovalRequest | null>(null);
-  // Deliberate, parity with the retired in-transcript cards:
-  // the side card is NOT cleared on RR rotation — the CodeRabbit 4962342051
-  // retained-card contract keeps a pending approval actionable after a new
-  // investigation takes over (decisions are RAR-scoped and fences suppress
-  // only the LOCAL feedback under drift). A SECOND pending RAR's fetch
-  // replaces the card (one action surface); the replaced RAR stays
-  // decidable on the approvals page (the full journey, RAR-08). Cleared on
-  // New conversation (below) and sign-out fences.
+  // #406 owner ruling: the side card is NOT cleared on RR rotation — a
+  // pending approval stays actionable after a new investigation takes
+  // over (CodeRabbit 4962342051 contract, carried over from the retired
+  // in-transcript cards; note the contract's shape changed — the single
+  // side card is ONE action surface, so with two pending RARs only the
+  // newest read stays actionable in the console; the replaced RAR is
+  // decidable on the approvals page, RAR-08, and only the LOCAL feedback
+  // is investigation-fenced under drift). A SECOND pending RAR's fetch
+  // replaces the card; cleared on New conversation (below) and sign-out
+  // fences.
   // R18-4 (CodeRabbit 4956070405): owner-held in-flight approval decisions,
   // keyed by RAR. ApprovalCard's local `submitted` latch resets on a
   // minimize→restore presenter remount; without an owner-side guard a second
@@ -588,7 +590,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     const conversationGeneration = getConversationGeneration();
     // (No stream-epoch fence here: this fetch is STATUS-driven — a #295
     // watchdog replay legitimately retries it across streams; the rrId
-    // fence above is the right scope for a RAR-keyed transcript card.)
+    // fence above is the right scope for a RAR-keyed marker write AND the
+    // side-card feed it gates.)
     callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions).then((res) => {
       // #295: a stale result means the backend incarnation changed mid-read —
       // the RR/RAR survive the restart and this conversation is still live,
@@ -1385,12 +1388,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // (CodeRabbit 4962342051): the decision DISPATCH is RAR-scoped and
   // records server-side regardless of rotation. A CONFIRMED SUCCESS
   // returns to the caller (with the investigation-drift flag) so the
-  // resolution records on the matching RETAINED RAR card as long as the
-  // auth session and transcript generation still match — the merge base
-  // recorded the result without requiring the RAR to stay the current
-  // investigation. Only the LOCAL FEEDBACK stays investigation-fenced:
-  // error banners, the binding-denial re-read notices, and
-  // handleDecline's phase flip. Both callers still skip their
+  // resolution records on the matching transcript approval MARKER
+  // (`msg.approvalRef?.ref === rarName`, via applyApprovalResolutionWrite)
+  // as long as the auth session and transcript generation still match —
+  // the merge base recorded the result without requiring the RAR to stay
+  // the current investigation. Only the LOCAL FEEDBACK stays
+  // investigation-fenced: error banners, the binding-denial re-read
+  // notices, and handleDecline's phase flip. Both callers still skip their
   // mutations on every non-success exit; refusal paths additionally
   // return false (see the tri-state note inside) to release the card's
   // `submitted` latch.
@@ -1460,7 +1464,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // the fence suppresses the BANNER for an older investigation, not
         // the acceptance signal: a refusal that provably recorded nothing
         // releases the card's latch even under drift (approvals are
-        // RAR-scoped and legitimate from a retained card).
+        // RAR-scoped and legitimate from the permission-gated side card).
         const code = res.error.code;
         const provablyPreExecution = (code >= 400 && code < 500)
           || code === -32002

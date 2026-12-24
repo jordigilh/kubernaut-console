@@ -97,10 +97,16 @@ export function hasRenderedApprovalMarker(
  *    converged it) is a no-op (console#115 either-order race).
  * 2. RESOLUTION-FIRST convergence — when the resolution arrived before
  *    any marker, the marker lands on the message already carrying this
- *    RAR's resolution so the pair never splits across messages.
+ *    RAR's resolution, keeping the pair on one message. If that message
+ *    already hosts a DIFFERENT RAR's marker, the guard falls through to
+ *    arms 3–5 and this RAR's marker appends as its own message — the
+ *    pair splits by necessity (one message hosts one marker); pinned by
+ *    UT-CONSOLE-406-078.
  * 3. RR-CONVERGE (status-path producers) — findApprovalMessageIndex by
- *    the live RR identity stamps the rr-bound turn message (adopting the
- *    RR id when missing), never clobbering a different RAR's marker.
+ *    the live RR identity stamps the rr-bound turn message (which by
+ *    construction already carries the RR id — a message missing rrId can
+ *    only match here through the rarName fallback, which arm 1 already
+ *    consumed), never clobbering a different RAR's marker.
  * 4. ACTIVE-MESSAGE stamp (live-artifact producers) — the turn's own
  *    agent message, same no-clobber guard.
  * 5. Append a dedicated marker message carrying the live RR identity
@@ -123,17 +129,27 @@ export function applyApprovalMarkerWrite(
   const marker: { ref: string; source: "live-rar" } = { ref: rarName, source: "live-rar" };
   // Arm 1 — idempotent (same reference: setMessages bails out of re-render).
   // Conversation-scoped by design (D10): restored and live content coexist
-  // in ONE conversation's transcript, and a marker for this RAR — live or
-  // restored — means the approval fact is already on record; a second
-  // marker (whatever its producer) is a duplicate, never new information.
+  // in ONE conversation's transcript, and a marker whose candidate ref
+  // matches this RAR — live or restored, ANY source — is a duplicate
+  // PRESENTATION, never new information. The match is deliberately
+  // source-blind: the marker is a candidate key only (approval-ref.ts), so
+  // a restored marker proves nothing about the approval FACT — it proves
+  // only that this ref was already projected into the transcript, and
+  // re-projecting it would render a second marker. Verification of the
+  // candidate (the authoritative read) gates the side card, not this arm.
   if (messages.some((m) => m.approvalRef?.ref === rarName)) return messages;
+  // One shared stamp for arms 2–4 (clone-spread-assign): the producers'
+  // convergence arms must not drift apart in a future edit.
+  const stampMarker = (idx: number): ChatMessage[] => {
+    const updated = [...messages];
+    updated[idx] = { ...updated[idx], approvalRef: marker };
+    return updated;
+  };
   // Arm 2 — resolution-first convergence (most recent match, mirroring
   // findApprovalMessageIndex's direction).
   const resIdx = messages.findLastIndex((m) => m.approvalResolution?.name === rarName);
   if (resIdx !== -1 && !messages[resIdx].approvalRef) {
-    const updated = [...messages];
-    updated[resIdx] = { ...updated[resIdx], approvalRef: marker };
-    return updated;
+    return stampMarker(resIdx);
   }
   // Arm 3 — RR-converge (status-path producers). The matched message
   // carries the RR id by construction (findApprovalMessageIndex matched
@@ -141,18 +157,14 @@ export function applyApprovalMarkerWrite(
   if (convergeRrId !== undefined) {
     const idx = findApprovalMessageIndex(messages, convergeRrId, rarName);
     if (idx !== -1 && !messages[idx].approvalRef) {
-      const updated = [...messages];
-      updated[idx] = { ...updated[idx], approvalRef: marker };
-      return updated;
+      return stampMarker(idx);
     }
   }
   // Arm 4 — active-message stamp (live-artifact producers).
   if (agentMsgId !== undefined) {
     const activeIdx = messages.findIndex((m) => m.id === agentMsgId);
     if (activeIdx !== -1 && !messages[activeIdx].approvalRef) {
-      const updated = [...messages];
-      updated[activeIdx] = { ...updated[activeIdx], approvalRef: marker };
-      return updated;
+      return stampMarker(activeIdx);
     }
   }
   // Arm 5 — append.
@@ -171,10 +183,17 @@ export function applyApprovalMarkerWrite(
  * RESOLUTION write (the live `approval_request_resolved` artifact) — ONE
  * host-guard/append ladder. IDEMPOTENT by RAR name: a re-delivered
  * resolution (whether it previously landed on its marker message or the
- * unpairable append arm) is a same-reference no-op. A message can HOST a
- * fresh resolution only when it carries no resolution and no OTHER RAR's
- * marker; an unpairable resolution appends a dedicated message
- * (AgentBubble's independent orphan-resolution render surfaces it).
+ * unpairable append arm) is a same-reference no-op. The name key is the
+ * FULL identity of the decision: server-side, a RAR's decision is
+ * terminal (kubernaut_approve refuses an already-decided RAR; a genuinely
+ * new decision arrives under a NEW RAR name), so a re-delivery carrying a
+ * different `decision` value for the SAME name is a replay of a stale
+ * artifact, not new information — it is suppressed exactly like a
+ * same-value re-delivery, keeping the transcript on the terminal decision
+ * (pinned by UT-CONSOLE-406-077). A message can HOST a fresh resolution
+ * only when it carries no resolution and no OTHER RAR's marker; an
+ * unpairable resolution appends a dedicated message (AgentBubble's
+ * independent orphan-resolution render surfaces it).
  */
 export function applyApprovalResolutionWrite(
   messages: ChatMessage[],
@@ -183,7 +202,10 @@ export function applyApprovalResolutionWrite(
 ): ChatMessage[] {
   // Idempotent by name — covers re-delivery onto the marker message, the
   // active-message fallback, AND the append arm (a second unpairable
-  // delivery must not append a duplicate resolution message).
+  // delivery must not append a duplicate resolution message). Deliberately
+  // NOT keyed on the decision payload: see the docblock — the name IS the
+  // decision's identity (terminal server-side), and a differing-decision
+  // re-delivery is a stale replay, not an update.
   if (messages.some((m) => m.approvalResolution?.name === resolution.name)) return messages;
   const canHost = (m: ChatMessage): boolean =>
     m.approvalResolution === undefined && (m.approvalRef === undefined || m.approvalRef.ref === resolution.name);

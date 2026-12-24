@@ -170,7 +170,7 @@ describe("applyApprovalMarkerWrite (#406 REFACTOR — the skip/converge/guard/ap
 describe("applyApprovalResolutionWrite (#406 REFACTOR — the host-guard/append ladder)", () => {
   const resolution = (name: string, decision: "Approved" | "Rejected" = "Approved"): ApprovalResolution =>
     ({ name, decision, decidedBy: "reviewer@acme.com" });
-  const write = (messages: ChatMessage[], res: import("../hooks/useChat").ApprovalResolution, agentMsgId = "turn-1") =>
+  const write = (messages: ChatMessage[], res: ApprovalResolution, agentMsgId = "turn-1") =>
     applyApprovalResolutionWrite(messages, agentMsgId, res);
 
   it("UT-CONSOLE-406-064: converges onto the marker message", () => {
@@ -204,7 +204,7 @@ describe("applyApprovalResolutionWrite (#406 REFACTOR — the host-guard/append 
 });
 
 describe("applyApprovalMarkerWrite — status-path arms (status-path arms)", () => {
-  it("UT-CONSOLE-406-068: RR-CONVERGE — the status path stamps the rr-bound turn message, adopting the RR id when missing", () => {
+  it("UT-CONSOLE-406-068: RR-CONVERGE — the status path stamps the rr-bound turn message (the convergence target carries the RR id by construction)", () => {
     const messages = [agentMessage({ id: "turn-1", rrId: "rr-live" })];
     const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1", convergeRrId: "rr-live", appendRrId: "rr-live" });
     expect(out).toHaveLength(1);
@@ -281,8 +281,40 @@ describe("applyApprovalResolutionWrite / applyApprovalMarkerWrite — round-8 bo
     expect(out[1].approvalResolution?.name).toBe("rar-1");
   });
 
-  it("UT-CONSOLE-406-076: a RESTORED marker with the same ref suppresses the live duplicate (D10 conversation-scoped idempotency)", () => {
+  it("UT-CONSOLE-406-076: a snapshot-RESTORED marker with the same ref suppresses the live duplicate (D10 conversation-scoped idempotency)", () => {
+    // Realistic restore shape: a live-originated marker saved into the
+    // snapshot keeps its original "live-rar" source, and its restored rrId
+    // ("rr-old") matches no live RR — the suppression must fire at arm 1
+    // BEFORE the converge/stamp arms can match anything (the live write's
+    // agentMsgId does not exist in the restored transcript either).
+    const messages = [agentMessage({ id: "restored", rrId: "rr-old", approvalRef: markerOf("rar-1") })];
+    expect(applyApprovalMarkerWrite(messages, { rarName: "rar-1", agentMsgId: "turn-1" })).toBe(messages);
+  });
+
+  it("UT-CONSOLE-406-076b: the suppression is SOURCE-BLIND — a session-approval-ref (resync-seam) marker with the same ref also suppresses the live duplicate", () => {
+    // The candidate key, never its source, drives idempotency: the source
+    // records which read family must verify the candidate (approval-ref.ts)
+    // and never grants trust or escapes dedup.
     const messages = [agentMessage({ id: "restored", rrId: "rr-old", approvalRef: restoredMarkerOf("rar-1") })];
     expect(applyApprovalMarkerWrite(messages, { rarName: "rar-1", agentMsgId: "turn-1" })).toBe(messages);
+  });
+
+  it("UT-CONSOLE-406-077: a re-delivered resolution carrying a DIFFERENT decision for the same RAR name is suppressed — the name is the decision's terminal identity", () => {
+    // Server-side a RAR's decision is terminal (kubernaut_approve refuses
+    // an already-decided RAR; a new decision arrives under a NEW name), so
+    // a differing-decision re-delivery is a stale replay: the transcript
+    // keeps the recorded terminal decision and never appends a second
+    // resolution message for the same name.
+    const messages = [agentMessage({ id: "approval-rar-1", approvalRef: markerOf("rar-1"), approvalResolution: { name: "rar-1", decision: "Rejected", decidedBy: "a@acme.com" } })];
+    const replay = { name: "rar-1", decision: "Approved" as const, decidedBy: "b@acme.com" };
+    expect(applyApprovalResolutionWrite(messages, "turn-1", replay)).toBe(messages);
+  });
+
+  it("UT-CONSOLE-406-078: arm-2 collision — a resolution message already hosting a DIFFERENT RAR's marker does not take this RAR's marker; it appends (the pair splits by necessity)", () => {
+    const messages = [agentMessage({ id: "turn-1", approvalRef: markerOf("rar-other"), approvalResolution: { name: "rar-1", decision: "Approved" } })];
+    const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1", agentMsgId: "turn-1", appendRrId: "rr-live" });
+    expect(out).toHaveLength(2);
+    expect(out[0].approvalRef?.ref).toBe("rar-other");
+    expect(out[1]).toMatchObject({ id: "approval-rar-1", approvalRef: { ref: "rar-1" } });
   });
 });

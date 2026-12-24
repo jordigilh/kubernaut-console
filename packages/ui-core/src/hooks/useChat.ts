@@ -139,19 +139,18 @@ export interface ApprovalResolution {
 
 // kubernaut-console#90 (F-12): approval_request/approval_request_resolved
 // are operator-decision-critical -- a JSON-syntax-valid but wrong-shape
-// payload must not silently render a garbled approval card or resolution.
-// These check only the fields the UI actually depends on being present and
-// correctly typed (see ApprovalCard.tsx); other optional fields are left
-// unchecked, matching the interfaces above.
+// payload must not silently render a garbled marker or resolution. #406:
+// the approval_request artifact feeds ONLY the transcript reference marker
+// (the full card content comes from the authoritative
+// kubernaut_get_approval_request read via approval-request-dto.ts), so
+// this guard checks exactly the fields the marker consumes — a non-empty
+// `name` — and deliberately drops the pre-#406 demands on
+// confidence/confidenceLevel/reason/requiredBy (fields the UI no longer
+// reads from this payload). The resolution guard keeps checking its full
+// render contract (decision enum).
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
-  return (
-    typeof data.name === "string" &&
-    typeof data.confidence === "number" &&
-    typeof data.confidenceLevel === "string" &&
-    typeof data.reason === "string" &&
-    typeof data.requiredBy === "string"
-  );
+  return typeof data.name === "string" && data.name.length > 0;
 }
 
 export function isApprovalResolution(data: unknown): data is ApprovalResolution {
@@ -1158,6 +1157,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       update: (u: Partial<ChatMessage>) => void,
       target: { agentMsgId: string },
     ) => {
+      // Turn fence (review-loop sibling sweep): a stale status event
+      // (rotated conversation, retired auth) must mutate NOTHING and raise
+      // NOTHING into the live turn — not just the approval branches. Every
+      // branch below mutates live state (activeRrIdRef, phases, messages,
+      // errors), so the fence runs ONCE here, before any branch, instead of
+      // being re-derived per branch and drifting (the pre-sweep state: only
+      // the approval branches were fenced).
+      if (!turnCurrent()) return;
+
       const metaType = event.metadata?.type;
 
       if (event.metadata?.rr_id && typeof event.metadata.rr_id === "string") {
@@ -1216,10 +1224,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       if (metaType === "keepalive") return;
 
       if (metaType === "approval_request") {
-        // The fence runs BEFORE the parse — a stale event
-        // (rotated conversation, retired auth) must neither mutate state
-        // nor raise its malformed-payload error into the live turn.
-        if (!turnCurrent()) return;
+        // (Turn fence hoisted to the top of handleStatusEvent — a stale
+        // event neither mutates state nor raises its malformed-payload
+        // error into the live turn.)
         try {
           const msgText = statusTextOf(event);
           const parsed = JSON.parse(msgText);
@@ -1249,9 +1256,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       }
 
       if (metaType === "approval_request_resolved") {
-        // Same fence-before-parse discipline as the request
-        // branch.
-        if (!turnCurrent()) return;
+        // (Turn fence hoisted to the top of handleStatusEvent.)
         try {
           const msgText = statusTextOf(event);
           const parsed = JSON.parse(msgText);

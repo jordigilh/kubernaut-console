@@ -257,7 +257,12 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
   // the SAME budget (an asymmetric race budget could read a
   // slow-but-authorized read as denial).
   try {
-    await page.getByTestId("approval-ref-marker").waitFor({ state: "visible", timeout });
+    // `.first()`: AgentBubble renders one marker per message carrying an
+    // approvalRef, and a session with two RARs produces two markers — a
+    // bare locator.waitFor() would throw a Playwright strict-mode
+    // violation on multiple matches and read as "not denied" only by
+    // landing in the catch. Any visible marker satisfies the precondition.
+    await page.getByTestId("approval-ref-marker").first().waitFor({ state: "visible", timeout });
   } catch {
     return false;
   }
@@ -273,7 +278,16 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
     await page.getByRole("button", { name: "Approve" }).waitFor({ state: "visible", timeout });
     return false;
   } catch {
-    return true;
+    // Not denied either: the read SUCCEEDED and the RAR is already
+    // decided (e.g. approved by another operator) — the side card renders
+    // its "Resolved approval request" state with no Approve button, which
+    // is a healthy flow, not an RBAC gap.
+    try {
+      await page.getByRole("complementary", { name: "Resolved approval request" }).waitFor({ state: "visible", timeout });
+      return false;
+    } catch {
+      return true;
+    }
   }
 }
 

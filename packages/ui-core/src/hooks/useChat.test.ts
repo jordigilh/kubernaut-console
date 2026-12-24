@@ -2630,9 +2630,19 @@ describe("useChat", () => {
       })).toBe(true);
     });
 
-    it("UT-CONSOLE-CHAT-056: isApprovalRequest returns false when requiredBy/confidence are missing", async () => {
+    it("UT-CONSOLE-406-079: isApprovalRequest checks ONLY the non-empty name — the sole field the #406 marker consumes (a payload missing the pre-#406 card fields still renders its marker)", async () => {
       const { isApprovalRequest } = await import("./useChat");
-      expect(isApprovalRequest({ name: "rar-1", reason: "test" })).toBe(false);
+      // #406: the SSE artifact feeds only applyApprovalMarkerWrite, which
+      // reads parsed.name; demanding confidence/reason/requiredBy here
+      // would reject a valid payload, raise a spurious malformed-error into
+      // the live turn, and drop the marker.
+      expect(isApprovalRequest({ name: "rar-1" })).toBe(true);
+    });
+
+    it("UT-CONSOLE-CHAT-056: isApprovalRequest returns false when the name is missing or empty", async () => {
+      const { isApprovalRequest } = await import("./useChat");
+      expect(isApprovalRequest({ reason: "test" })).toBe(false);
+      expect(isApprovalRequest({ name: "" })).toBe(false);
       expect(isApprovalRequest(null)).toBe(false);
       expect(isApprovalRequest("not an object")).toBe(false);
     });

@@ -127,3 +127,32 @@ Control objectives: ASVS V4.1/V5.1 (render-time access control, untrusted input)
 3. The live marker's candidate is the RAR name (the only reference the live stream carries); the resync read's candidate is the RR id. Both are opaque candidate strings; verification is source-keyed.
 4. **feat/397-terminal-followup integration (verified 2026-12-24):** PR #428 (#402 catch-up read) merged into `feat/397-terminal-followup`, NOT main — its resync stitching (`session-transcript-read` consumption, `useChat.ts` approval replay) still writes the pre-#406 `approvalRequest` card onto messages. When that branch merges to main, #406's marker model must replace that injection (a follow-up rebasing this branch is expected); the marker type + `approvalRefMarkerFromSessionEventPayload` are the seam it adopts.
 5. The owner's Dec-21 issue comment constraint is honored: `approval_ref` is NEVER authoritative approval identity — the side card resolves the approval through the approvals service's own read; the marker is a navigation hint only (inert, no link).
+
+## 7. OCR gate coverage map (consolidated recall pass, 2026-12-24)
+
+Round 1 (gate, base 052011a @ 1082b69): 8 findings, 8 open (after waivers).
+Round 1's gate findings and their resolution; every fix batch re-runs the
+repo gates at its exact HEAD. Probe cells: UT/IT-CONSOLE-406-076b/077/078/079.
+
+| Finding (verbatim gist) | Code location | Probe | Observed result |
+| --- | --- | --- | --- |
+| Hand-rolled localStorage.setItem snapshot duplicates the file's seedSnapshot helper | ChatOwner.history.test.tsx IT-CONSOLE-406-003 | existing IT-406-003 (unchanged assertions) | seeding now via seedSnapshot; cell passes |
+| Arm-1 comment overclaims ("marker … means the approval fact is already on record") — restored markers are untrusted candidates | approval-dedup.ts arm 1 | UT-406-076/076b (suppression is presentation-level, source-blind) | prose reframed to duplicate-PRESENTATION; cells pin suppression by ref only |
+| UT-076 fixture realism: restored marker used the resync-seam source; snapshot restore preserves the original source | approval-dedup.test.ts UT-406-076 | UT-406-076 (live-rar restored) + UT-406-076b (session-approval-ref, source-blindness) | both cells pass |
+| Inline `import("../hooks/useChat").ApprovalResolution` duplicates the top-level import | approval-dedup.test.ts:173 | compile (tsc -b) | removed; no new error files |
+| Arm-3 docblock claims an adoption write the code cannot reach | approval-dedup.ts:101-103 | UT-406-068 (unchanged assertions, re-titled) | prose corrected: convergence target carries the RR id by construction |
+| UT-068 title claims "adopting the RR id when missing"; fixture already carries rrId | approval-dedup.test.ts:207 | UT-406-068 | re-titled to the pinned behavior |
+| Resolution idempotency keys on RAR name only — a differing-decision redelivery is dropped | approval-dedup.ts:187 | UT-406-077 (differing-decision redelivery suppressed) | deliberate: name IS the decision's terminal identity server-side; documented + pinned |
+| turnCurrent() fence only on the approval branches; sibling mutating branches unguarded | useChat.ts handleStatusEvent | full useChat suite | fence hoisted to the top of handleStatusEvent (one shared invariant) |
+
+Sibling sweeps from the same review's evidence sample (fixed in the same
+batch to prevent regeneration):
+
+| Pattern | Location | Resolution |
+| --- | --- | --- |
+| Stale "retained card"/"parity" prose post-#406 | ChatContainer.tsx (side-card state comment, dispatch docblock, fence scope note) | reworded to marker/side-card anchors |
+| Arms 2–4 triplicated clone-spread-assign | approval-dedup.ts | one shared `stampMarker` helper |
+| Arm-2 doc claims "never splits" but the collision case falls through | approval-dedup.ts arm 2 | prose states the split; UT-406-078 pins it |
+| isApprovalRequest still demands pre-#406 card fields the marker discards | useChat.ts | tightened to non-empty name; UT-406-079 pins acceptance; UT-CHAT-056 updated |
+| e2e marker probe strict-mode risk with 2 markers | e2e/live/helpers.ts isApprovalDenied | `.first()` |
+| e2e denied probe reads a decided RAR as RBAC gap | e2e/live/helpers.ts isApprovalDenied | "Resolved approval request" side-card state accepted as pass |
