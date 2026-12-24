@@ -43,6 +43,9 @@ STDIN_LOG="${CURL_STDIN_LOG:-/dev/null}"
 cat > "$STDIN_LOG"
 resolve_ok=0
 data_at_dash=0
+o_dash=0
+w_code=0
+url=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --resolve)
@@ -51,14 +54,27 @@ while [[ $# -gt 0 ]]; do
     --data)
       [[ "${2:-}" == "@-" ]] || { echo "stub curl: credential not on stdin: ${2:-}" >&2; exit 3; }
       data_at_dash=1; shift 2 ;;
-    -sk|-s|-k) shift ;;
-    --max-time|-o|-w) shift 2 ;;
+    --data-binary)
+      echo "stub curl: --data-binary rejected (only --data @- keeps the password field intact)" >&2
+      exit 3 ;;
+    -o)
+      [[ "${2:-}" == "-" ]] || { echo "stub curl: -o must be -: ${2:-}" >&2; exit 3; }
+      o_dash=1; shift 2 ;;
+    -w)
+      [[ -n "${CURL_EXPECT_W:-}" && "${2:-}" == "${CURL_EXPECT_W}" ]] || { echo "stub curl: -w contract violated: ${2:-}" >&2; exit 3; }
+      w_code=1; shift 2 ;;
+    -sk|-ksS|-s|-k|-S) shift ;;
+    --max-time) shift 2 ;;
     -*) shift ;;
-    *) shift ;;
+    *) url="$1"; shift ;;
   esac
 done
-[[ $resolve_ok -eq 1 && $data_at_dash -eq 1 ]] || {
-  echo "stub curl: transport contract violated (resolve=${resolve_ok} data=${data_at_dash})" >&2
+[[ $resolve_ok -eq 1 && $data_at_dash -eq 1 && $o_dash -eq 1 && $w_code -eq 1 ]] || {
+  echo "stub curl: transport contract violated (resolve=${resolve_ok} data=${data_at_dash} o=${o_dash} w=${w_code})" >&2
+  exit 3
+}
+[[ "$url" == */protocol/openid-connect/token ]] || {
+  echo "stub curl: token endpoint URL wrong: $url" >&2
   exit 3
 }
 [[ "$MODE" == "netfail" ]] && exit 7
@@ -79,10 +95,33 @@ if [[ "$*" == *clusterrolebindings* ]]; then
   exit 0
 fi
 if [[ "$*" == *"auth can-i"* ]]; then
+  token_ok=0
+  token_val=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --token)
+        [[ -n "${2:-}" ]] && { token_ok=1; token_val="${2:-}"; }
+        shift 2 ;;
+      --token=*)
+        [[ -n "${1#--token=}" ]] && { token_ok=1; token_val="${1#--token=}"; }
+        shift ;;
+      *) shift ;;
+    esac
+  done
+  [[ $token_ok -eq 1 ]] || {
+    echo "stub kubectl: can-i invoked without a non-empty --token" >&2
+    exit 3
+  }
+  if [[ -n "${KCTL_EXPECT_TOKEN:-}" ]]; then
+    [[ "$token_val" == "$KCTL_EXPECT_TOKEN" ]] || {
+      echo "stub kubectl: --token mismatch (served JWT not forwarded)" >&2
+      exit 3
+    }
+  fi
   case "${KCTL_CANI:-no}" in
     no)    echo "no"; exit 1 ;;
     yes)   echo "yes"; exit 0 ;;
-    err)   echo "connection refused"; exit 2 ;;
+    err)   echo "connection refused" >&2; exit 2 ;;
     empty) exit 2 ;;
     *) echo "stub kubectl: unknown KCTL_CANI" >&2; exit 3 ;;
   esac
@@ -94,6 +133,9 @@ chmod +x "$BIN/kubectl"
 
 export PATH="$BIN:$PATH"
 export CURL_STDIN_LOG="$STDIN_LOG"
+# The exact -w value the script must pass (literal backslash-n + http_code
+# placeholder); the curl stub compares its -w argument against this.
+export CURL_EXPECT_W='\n%{http_code}'
 
 # ---------------------------------------------------------------------------
 # Mint real JWTs (base64url, unpadded) with jq.
@@ -206,8 +248,10 @@ run_case "can-i yes (writer leak)" 1 "reader-ONLY" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=yes -- "${ARGS[@]}"
 
 # 11. can-i answers no with exit 1 → the happy refusal; preflight PASSES.
+#     KCTL_EXPECT_TOKEN pins that the can-i probe forwards the exact JWT
+#     the curl stub served (F3).
 run_case "can-i no (refusal)" 0 "reader-only (create refused)" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 12. can-i tool error (garbage stdout, exit 2) → fail-closed.
 run_case "can-i tool error (garbage)" 1 "errored" -- \
@@ -217,10 +261,11 @@ run_case "can-i tool error (garbage)" 1 "errored" -- \
 run_case "can-i tool error (empty)" 1 "errored" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=empty -- "${ARGS[@]}"
 
-# 14. Happy path end-to-end: full success chain + stdin transport contract.
+# 14. Happy path end-to-end: full success chain + stdin transport contract +
+#     the can-i token-forwarding pin (F3).
 run_case "happy path end-to-end" 0 "M-10 will run" \
   --stdin "grant_type=password&client_id=kubernaut-console&username=reader-user&password=reader-pass-123" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 15. Userinfo (@) in the keycloak URL → rejected as a bad URL shape, not a
 # network failure (a userinfo-bearing URL would bypass the host assert).
@@ -238,6 +283,28 @@ run_case "bindings JSON not parseable" 1 "cannot parse clusterrolebindings" -- \
 # a scalar claim must never satisfy the array contract.
 run_case "string-typed groups claim" 1 "no /console-remediation-reader group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_STRING_GROUP")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+
+# 18. Stub self-test (F3/F11): can-i invoked without a non-empty --token must
+# exit 3 from the stub — proving the token-transport pin bites (what would
+# otherwise surface through the script's `*` error branch).
+self_out="$(kubectl auth can-i create remediationrequests.kubernaut.ai 2>&1)"; self_code=$?
+if [[ "$self_code" -eq 3 && "$self_out" == *"without a non-empty --token"* ]]; then
+  PASS=$((PASS+1)); echo "PASS: stub self-test: can-i without --token exits 3 (exit $self_code)"
+else
+  FAIL=$((FAIL+1)); FAILED_NAMES+=("stub self-test: can-i without --token")
+  echo "FAIL: stub self-test: can-i without --token — expected exit 3, got $self_code"
+  echo "  output: ${self_out//$'\n'/ | }"
+fi
+
+# 19. Stub self-test: --token present but mismatching KCTL_EXPECT_TOKEN exits 3.
+self_out="$(KCTL_EXPECT_TOKEN="not-the-minted-jwt" kubectl auth can-i create remediationrequests.kubernaut.ai --token="some-other-token" 2>&1)"; self_code=$?
+if [[ "$self_code" -eq 3 && "$self_out" == *"--token mismatch"* ]]; then
+  PASS=$((PASS+1)); echo "PASS: stub self-test: --token mismatch exits 3 (exit $self_code)"
+else
+  FAIL=$((FAIL+1)); FAILED_NAMES+=("stub self-test: --token mismatch")
+  echo "FAIL: stub self-test: --token mismatch — expected exit 3, got $self_code"
+  echo "  output: ${self_out//$'\n'/ | }"
+fi
 
 echo "=== summary: $PASS passed, $FAIL failed ==="
 if [[ $FAIL -gt 0 ]]; then
