@@ -84,20 +84,20 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
     expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
   });
 
-  it("Grounded round-11 (O5): the bare \"apifronted.followup.\" (empty suffix) is NOT a family member — absent, never family", () => {
+  it("Grounded round-11 (O5): the bare \"apifrontend.followup.\" (empty suffix) is NOT a family member — absent, never family", () => {
     const read = projectFollowupTranscript([
-      followupEvent("evt-bare", "apifronted.followup." as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
+      followupEvent("evt-bare", "apifrontend.followup." as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
     ]);
     expect(read).toEqual({ status: "absent" });
   });
 
   it("Grounded round-11 (CR2): an UNKNOWN content-bearing subtype degrades naming the type — never a ready-but-empty transcript", () => {
     const read = projectFollowupTranscript([
-      followupEvent("evt-f", "apifronted.followup.future_subtype" as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
+      followupEvent("evt-f", "apifrontend.followup.future_subtype" as never, { time: "2026-02-01T10:00:00Z", question: "what changed?" } as never),
     ]);
     expect(read).toMatchObject({
       status: "degraded",
-      message: expect.stringContaining("does not recognize the recorded follow-up event type \"apifronted.followup.future_subtype\""),
+      message: expect.stringContaining("does not recognize the recorded follow-up event type \"apifrontend.followup.future_subtype\""),
       followupEventCount: 1,
     });
   });
@@ -205,7 +205,7 @@ describe("UT-CONSOLE-397-022: a read without the Q&A payload columns fails close
     if (read.status !== "degraded") return;
     expect(read.message).toContain("not carried by this audit read");
     expect(read.message).toContain("kubernaut#2899");
-    expect(read.message).toContain("apifronted.followup.*");
+    expect(read.message).toContain("apifrontend.followup.*");
   });
 
   it("renders the degraded note on the screen with the event count (never a fabricated transcript)", () => {
@@ -218,7 +218,7 @@ describe("UT-CONSOLE-397-022: a read without the Q&A payload columns fails close
 
   it("absent when the lifecycle carries no follow-up events at all", () => {
     expect(projectFollowupTranscript([
-      followupEvent("evt-q", "apifronted.mcp.session_started"),
+      followupEvent("evt-q", "apifrontend.mcp.session_started"),
     ])).toEqual({ status: "absent" });
     expect(projectFollowupTranscript([])).toEqual({ status: "absent" });
   });
@@ -291,7 +291,7 @@ describe("UT-CONSOLE-397-023b: record-anomaly honesty arms", () => {
 
   it("OCR 652fb53c: an unknown followup subtype stays family (degraded arm, never silently absent)", () => {
     const read = projectFollowupTranscript([
-      followupEvent("evt-x", "apifronted.followup.unknown_future_subtype"),
+      followupEvent("evt-x", "apifrontend.followup.unknown_future_subtype"),
     ]);
     // Family member without content columns and without content: degrades
     // with the version-skew note — not absent (dropped), not fabricated.
@@ -727,6 +727,244 @@ describe("UT-CONSOLE-397-025: repeated identical question text is attribution-am
     const { container } = render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
     expect(container.querySelector('[data-followup-ambiguity="true"]')).toBeNull();
     cleanup();
+  });
+});
+
+// #438 / CodeRabbit r5040284803 (adopted into #436): exchange-id pairing.
+// The repinned contract's followup_exchange_id is the server's EXACT
+// query↔outcome link; the projection uses it BEFORE the legacy FIFO
+// fallback and never guesses past it (AU-2/AU-3 attribution integrity).
+describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS query attempt; legacy rows keep FIFO (#438, AU-2/AU-3)", () => {
+  it("an exchange-linked textless answer pairs with the MATCHING query, not the earliest — CodeRabbit's two-query scenario", () => {
+    // Query A ("what changed?") precedes query B ("and the cronjob?"); the
+    // answer for B carries B's exchange id and no question text. FIFO would
+    // misattribute B's answer under A and render B unanswered; the link
+    // pairs it with B.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-a", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-A" }),
+      followupEvent("evt-q-b", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "and the cronjob?", time: "2026-02-01T10:03:00Z", followupExchangeId: "ex-B" }),
+      followupEvent("evt-a-b", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "the cronjob was suspended", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-B" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const answered = read.exchanges.find((e) => e.answer !== undefined);
+    expect(answered).toMatchObject({ question: "and the cronjob?", answer: "the cronjob was suspended", anchorEventId: "evt-a-b" });
+    expect(answered?.attributionAmbiguous).toBeUndefined();
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(unanswered).toMatchObject({ question: "what changed?", anchorEventId: "evt-q-a" });
+  });
+
+  it("an exchange-linked outcome whose attempt is NOT loaded stays unmatched — never FIFO-falls-back to an unrelated query", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-legacy", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "old question", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-a-unloaded", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "an answer from an unloaded page", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-NOT-LOADED" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "an answer from an unloaded page", question: undefined });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "old question" });
+  });
+
+  it("a query carrying its own exchange id is NOT FIFO-eligible for a legacy outcome — the link's attempt is reserved", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-linked", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "linked question", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-Q" }),
+      followupEvent("evt-a-legacy", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "legacy answer", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "legacy answer", question: undefined });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "linked question" });
+  });
+
+  it("an exchange-linked REFUSAL pairs with its query attempt (AC-6 refusal honesty)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-r", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "out of scope question", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-R" }),
+      followupEvent("evt-ref-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: undefined, refusalReason: "outside the terminal context", time: "2026-02-01T10:02:00Z", followupExchangeId: "ex-R" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "out of scope question", refused: true, refusalReason: "outside the terminal context", anchorEventId: "evt-ref-r" });
+  });
+
+  it("an exchange-linked pair never flags attribution ambiguity even in a repeated-text group (determinate, not a guess)", () => {
+    // OCR escalation round: DISCRIMINATING shape — q1 is LEGACY (no id),
+    // q2 carries ex-2, and the answer links to q2 by id while carrying
+    // the shared question text. Under the pre-#438 code the answer
+    // text-matches q1 (earliest same-text unconsumed) and the group's
+    // attempts (2) outnumber its consumers (1), flagging BOTH exchanges.
+    // With the exact link: the answer pairs q2 determinately, q1 renders
+    // determinately unanswered, and NO exchange flags — the no-flag
+    // assertion is live only because q1 joins the ambiguity accounting.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z", followupExchangeId: "ex-2" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:03:00Z", followupExchangeId: "ex-2" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+    expect(read.exchanges.find((e) => e.answer !== undefined)).toMatchObject({ anchorEventId: "evt-a" });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ anchorEventId: "evt-q1" });
+  });
+
+  it("an EMPTY exchange id is the documented legacy shape — FIFO pairing applies unchanged (never corruption)", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: "" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "scaled to 3", time: "2026-02-01T10:01:00Z", followupExchangeId: "" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
+  });
+
+  it("OCR round-1 (boundary, outcome side): an id-bearing outcome carrying its own question text never falls back — not even by text match — when its attempt is unloaded", () => {
+    // The linked query (ex-UNLOADED) is not in the trail; a same-text
+    // legacy query IS. The link is authoritative: no FIFO fallback, no
+    // text-match fallback — the outcome renders self-contained and the
+    // legacy query stays determinately unanswered.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-legacy", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-a-self", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "answer for an unloaded attempt", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-UNLOADED" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const answered = read.exchanges.find((e) => e.answer !== undefined);
+    expect(answered).toMatchObject({ question: "what changed?", answer: "answer for an unloaded attempt", anchorEventId: "evt-a-self" });
+    expect(answered?.attributionAmbiguous).toBeUndefined();
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ anchorEventId: "evt-q-legacy" });
+  });
+
+  it("OCR round-1 (session-scope sibling sweep): a cross-session exchange-id collision never cross-pairs — the outcome fails closed as unmatched", () => {
+    // Two sessions on record (crossBucketSafe false); the outcome in
+    // sess-2 carries an id that collides with sess-1's query. The exact
+    // link searches only the outcome's own session scope — unmatched,
+    // never a fabricated cross-bucket pairing.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-s1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "sess-1 question", time: "2026-02-01T10:00:00Z", mcpSessionId: "sess-1", followupExchangeId: "ex-X" }),
+      followupEvent("evt-a-s2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "sess-2 answer", time: "2026-02-01T10:05:00Z", mcpSessionId: "sess-2", followupExchangeId: "ex-X" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "sess-2 answer", question: undefined, mcpSessionId: "sess-2" });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ anchorEventId: "evt-q-s1", mcpSessionId: "sess-1" });
+  });
+
+  it("OCR round-2 (r6489551771): a session-LESS outcome still joins its unique link on a MULTI-session trail — missing metadata is never a conflict", () => {
+    // The outcome omits mcpSessionId (the contract permits omission); its
+    // linked query sits in sess-1 while sess-2 is also on record
+    // (crossBucketSafe false — the round-1 pool scoping would have split
+    // this pair). The unique id link joins them; the conflict guard only
+    // fires on two explicitly DIFFERENT session ids.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-s1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "sess-1 question", time: "2026-02-01T10:00:00Z", mcpSessionId: "sess-1", followupExchangeId: "ex-1" }),
+      followupEvent("evt-fill-s2", FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: "2026-02-01T10:01:00Z", mcpSessionId: "sess-2" }),
+      followupEvent("evt-a-nosess", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "the answer", time: "2026-02-01T10:05:00Z", mcpSessionId: undefined, followupExchangeId: "ex-1" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "sess-1 question", answer: "the answer", anchorEventId: "evt-a-nosess", mcpSessionId: "sess-1" });
+  });
+
+  it("OCR round-2 (r6489551771): a DUPLICATE exchange id across two queries is corrupt — the link fails closed, never picks one", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-d1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "first", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-D" }),
+      followupEvent("evt-q-d2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "second", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-D" }),
+      followupEvent("evt-a-d", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "ambiguous", time: "2026-02-01T10:02:00Z", followupExchangeId: "ex-D" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "ambiguous", question: undefined });
+    expect(read.exchanges.filter((e) => e.answerNotRecorded === true)).toHaveLength(2);
+  });
+
+  it("OCR escalation: a DUPLICATE exchange id across two OUTCOMES fails closed for BOTH — symmetric with the query side", () => {
+    // Corrupt exchange family: the query side voids the match on
+    // duplicate candidate queries; the outcome side mirrors it — neither
+    // outcome pairs, the query renders determinately-retryable
+    // answerNotRecorded, and nothing is misattributed.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-dup", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-O" }),
+      followupEvent("evt-a-dup-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "first corrupt", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-O" }),
+      followupEvent("evt-a-dup-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "second corrupt", time: "2026-02-01T10:02:00Z", followupExchangeId: "ex-O" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    const answered = read.exchanges.filter((e) => e.answer !== undefined);
+    expect(answered).toHaveLength(2);
+    for (const exchange of answered) {
+      expect(exchange.question).toBeUndefined();
+    }
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "what changed?", anchorEventId: "evt-q-dup" });
+  });
+
+  it("CodeRabbit r6490775600: exchange ids compare AS RECEIVED — distinct ids differing only in whitespace NEVER collapse (no server-identity redefinition)", () => {
+    // The id is opaque server metadata; the contract specifies no
+    // canonical whitespace form. " ex-1 " and "ex-1" are DISTINCT
+    // exchanges — trimming would join them or suppress valid links as
+    // duplicates; as-received they simply do not pair, and both rows
+    // render honestly (orphan outcome + answerNotRecorded query).
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-pad", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: " ex-1 " }),
+      followupEvent("evt-a-pad", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "scaled to 3", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-1" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "scaled to 3", question: undefined });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "what changed?" });
+  });
+
+  it("CodeRabbit r6490775600: a WHITESPACE-ONLY id is a link AS RECEIVED — odd but server-owned, never redefined", () => {
+    // No-link is ONLY omission or the documented \"\"; " " is nonempty
+    // server metadata and pairs exactly like any other id.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-ws", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: " " }),
+      followupEvent("evt-a-ws", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "scaled to 3", time: "2026-02-01T10:01:00Z", followupExchangeId: " " }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
+  });
+
+  it("OCR round-1 (determinism consistency): id-bearing attempts never inflate a repeated-text group's ambiguity — only genuinely ambiguous legacy attempts flag", () => {
+    // qA (linked, ex-1) and qB (legacy) share text; a1 answers qA by the
+    // exact link, a2 answers qB by FIFO. Both pairings are determinate —
+    // no exchange may flag, and qA must not count as an ambiguous attempt
+    // against a2.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-a", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-1" }),
+      followupEvent("evt-q-b", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first", time: "2026-02-01T10:03:00Z", followupExchangeId: "ex-1" }),
+      followupEvent("evt-a-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+      expect(exchange.answerNotRecorded).toBeUndefined();
+    }
+    expect(read.exchanges.find((e) => e.answer === "first")).toMatchObject({ anchorEventId: "evt-a-1" });
+    expect(read.exchanges.find((e) => e.answer === "second")).toMatchObject({ anchorEventId: "evt-a-2" });
   });
 });
 

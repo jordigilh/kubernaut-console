@@ -163,7 +163,7 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
           status: "ready",
           event: {
             ...approvalEvent,
-            type: "apifronted.followup.answer_delivered",
+            type: "apifrontend.followup.answer_delivered",
             category: "followup",
             question: "",
             answer: "",
@@ -172,6 +172,7 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
             refusalReason: "",
             boundPrincipal: "operator-b",
             requestedRrId: "rr-42",
+            followupExchangeId: "ex-42",
           },
         }}
         auditAccess
@@ -183,6 +184,9 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
     // Non-empty columns render verbatim.
     expect(screen.getByText("Context as of: 2026-02-01T09:55:00Z")).toBeVisible();
     expect(screen.getByText("Follow-up session: sess-fu-1")).toBeVisible();
+    // OCR escalation (sibling sweep): the eighth payload column renders
+    // beside its seven siblings — the exact query↔outcome link.
+    expect(screen.getByText("Follow-up exchange ID: ex-42")).toBeVisible();
   });
 
   it("renders the optional qualified-read context honestly when supplied, Unknown when absent", () => {
