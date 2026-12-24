@@ -283,8 +283,7 @@ it("IT-CONSOLE-167-008: operational handlers refuse in the restored state and st
 });
 
 // ASVS V5.1: tampered decision-critical content is rejected at restore.
-it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {
-  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
+it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable");
   localStorage.setItem(derived.snapshot, JSON.stringify({
     version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
@@ -301,6 +300,34 @@ it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionabl
   // rejected-and-deleted). Never rendered, never actionable either way.
   const remaining = JSON.parse(String(localStorage.getItem(derived.snapshot))) as { messages: { id: string }[] };
   expect(remaining.messages).toEqual([{ id: "evil", role: "agent", text: "looks fine", timestamp: 1, approvalRequest: expect.any(Object) }]);
+});
+
+// #406: the approval reference marker is DURABLE transcript content — it
+// survives restore (validated, inert, candidate-only), while NO action
+// surface resurrects from the snapshot (AC-6/ASVS V4.1: presentation
+// visibility is never authorization; the side card renders only from a
+// live verified read).
+it("IT-CONSOLE-406-003: a restored transcript renders the approval reference marker — never an action surface", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
+  if (!derived) throw new Error("key derivation unavailable");
+  localStorage.setItem(derived.snapshot, JSON.stringify({
+    version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
+    messages: [
+      { id: "user-1", role: "user", text: "investigate checkout", timestamp: 1 },
+      { id: "marker-1", role: "agent", text: "", timestamp: 2, rrId: "rr-restored-1", approvalRef: { ref: "rar-restored", source: "live-rar" } },
+    ],
+    draft: "", phase: "decision", interruptedAtSave: false,
+  }));
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument());
+  expect(screen.getByText("rar-restored")).toBeInTheDocument();
+  // No action surface of any kind resurrects from the snapshot: the side
+  // card renders only from a live verified read, and no approval MCP call
+  // is dispatched for restored content.
+  expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /decline/i })).not.toBeInTheDocument();
+  expect(callMcpTool).not.toHaveBeenCalled();
 });
 
 // Round-2 review finding: owners without history (page-memory, degraded

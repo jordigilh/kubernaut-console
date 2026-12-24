@@ -497,6 +497,14 @@ chat popover**, replacing the bottom-overlay dock composition:
    **RAR approval cards** render in the independent review shell
    (`screen-contracts.md`; `chat-parity-inventory.md`) — never inside the
    conversation in either mount.
+   **#406 amendment (2026-12-24, approval surface split):** the RAR
+   approval action surface on the panel is the **permission-gated side
+   card** — rendered by the presenter OUTSIDE the transcript, fed solely
+   by the authoritative `kubernaut_get_approval_request` read (a denied
+   read renders nothing; RAR-08/NAV-04). The transcript itself carries
+   ONLY the durable `approval_ref` reference marker (kubernaut#2903 GAP 2
+   disposition); the review shell remains the full journey. Rule 6's
+   "never inside the conversation" is now enforced by construction.
 7. **Single presenter and single live-log region are PRESERVED — the log
    moves with the presenter, and the mounted route owns it.** Panel XOR
    popover: exactly one chat surface and one `role="log"` region exist at

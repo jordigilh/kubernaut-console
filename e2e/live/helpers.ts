@@ -222,7 +222,7 @@ export async function waitForPhaseLabel(
   await expect(page.locator(".kn-phase-label")).toHaveText(label, { timeout });
 }
 
-/** True once an ApprovalCard is rendered (workflow requires human sign-off). */
+/** True once the #406 permission-gated approval side card is rendered (workflow requires human sign-off). */
 export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
   try {
     await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout });
@@ -239,19 +239,22 @@ export async function approveIfRequested(page: Page): Promise<void> {
 }
 
 /**
- * True once ChatContainer.tsx's `.kn-approval-denied` fallback card is
- * rendered — i.e. AF's `/a2a/status` correctly reported `AwaitingApproval`
- * with an `approval_request_name`, the console correctly tried to fetch its
- * details via `kubernaut_get_approval_request`, but the call was denied.
- * This is the client-observable symptom of the `sre` persona's RBAC gap
- * (see jordigilh/kubernaut-operator#278 and jordigilh/kubernaut#1869) — the
- * console's own handling is already correct (graceful degradation instead of
- * a silent hang), so seeing this card confirms the gap is server-side, not
- * a console bug.
+ * True once the console renders the #406 permission-denied SYMPTOM — i.e.
+ * AF's `/a2a/status` correctly reported `AwaitingApproval` with an
+ * `approval_request_name`, the console correctly tried to fetch its details
+ * via `kubernaut_get_approval_request`, but the call was denied. #406
+ * (RAR-08/NAV-04): a denied user sees NO approval UI of any kind, so the
+ * old `.kn-approval-denied` card is gone; the client-observable symptom is
+ * now the transcript's inert reference marker (delivered by the live
+ * approval_request artifact) with NO side card and no decision controls.
+ * The console's own handling is already correct (graceful degradation
+ * instead of a silent hang), so seeing this confirms the gap is
+ * server-side, not a console bug.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
   try {
-    await expect(page.locator(".kn-approval-denied")).toBeVisible({ timeout });
+    await expect(page.getByTestId("approval-ref-marker")).toBeVisible({ timeout });
+    await expect(page.getByRole("button", { name: "Approve" })).not.toBeVisible({ timeout });
     return true;
   } catch {
     return false;

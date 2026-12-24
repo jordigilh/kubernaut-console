@@ -830,8 +830,127 @@ describe("Chat Integration", () => {
     }
   });
 
-  // AC-6/IR-4: Approval card wiring — user approve calls MCP and shows local confirmation
-  it("IT-CONSOLE-APPROVAL-001: renders ApprovalCard from approval_request event and sends silent approve via MCP+A2A", async () => {
+  // AC-6/IR-4: Approval side-card wiring — the #406 split. The transcript
+  // carries ONLY the reference marker; the permission-gated side card is fed
+  // by the authoritative kubernaut_get_approval_request read (status path),
+  // and the decision binds to the FETCHED review_token (kubernaut#2760).
+  /**
+   * #406 driver: the SSE stream delivers the live RR identity, the status
+   * subscription replays AwaitingApproval + approval_request_name, and the
+   * fetch mock answers kubernaut_get_approval_request with the RAR payload
+   * (the read the side card and the decision binding come from).
+   */
+  function setupStatusDrivenApproval(opts: {
+    rrId: string;
+    rarName: string;
+    reviewToken: string;
+    reason?: string;
+    confidenceLevel?: string;
+    // Default: a success envelope for every other /mcp call (handshake,
+    // kubernaut_approve, notifications).
+    otherCall?: (body: { method?: string; params?: { name?: string }; id?: number }) => Response;
+  }) {    mockStreamA2A.mockImplementationOnce(async (_req: unknown, o: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      o.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Analyzing..." }] } },
+        metadata: { rr_id: opts.rrId },
+      });
+      o.onComplete?.();
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, statusOpts: {
+      onPhaseChange?: (phase: string, metadata: unknown) => void;
+    }) => {
+      statusOpts.onPhaseChange?.("AwaitingApproval", { approval_request_name: opts.rarName });
+    });
+    const generic = opts.otherCall ?? (() => new Response(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "ok" }] } }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ));
+    const fetchMock = vi.fn((input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; params?: { name?: string }; id?: number };
+      if (body.method === "tools/call" && body.params?.name === "kubernaut_get_approval_request") {
+        return Promise.resolve(new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: JSON.stringify({
+              metadata: { name: opts.rarName, namespace: "kubernaut-system" },
+              confidence: 0.85,
+              confidence_level: opts.confidenceLevel ?? "High",
+              reason: opts.reason ?? "Production namespace requires approval",
+              requiredBy: new Date(Date.now() + 3600_000).toISOString(),
+              review_token: opts.reviewToken,
+            }) }] },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ));
+      }
+      return generic(body);
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(fetchMock as never);
+    return fetchMock;
+  }
+
+  it("IT-CONSOLE-APPROVAL-001 (#406): the status path renders the transcript marker + permission-gated side card and sends silent approve via MCP (no A2A follow-up)", async () => {
+    const reviewToken = `v1:${"1f".repeat(32)}`;
+    const fetchMock = setupStatusDrivenApproval({ rrId: "rr-drift-xyz", rarName: "rar-rr-drift-xyz", reviewToken });
+
+    render(<ChatSurfaceFixture />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate alert" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+
+    // #406: the transcript carries ONLY the inert reference marker…
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
+      expect(screen.getByText("rar-rr-drift-xyz")).toBeInTheDocument();
+    });
+    // …and the side card (fed by the verified read) carries the decision
+    // surface with the READ's content.
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
+      expect(screen.getByText(/Production namespace requires approval/)).toBeInTheDocument();
+    });
+
+    // Click Approve — triggers the MCP call then local confirmation (no A2A follow-up)
+    const approveBtn = screen.getByRole("button", { name: /approve/i });
+    fireEvent.click(approveBtn);
+    await act(async () => { vi.advanceTimersByTime(600); });
+    await act(async () => { vi.advanceTimersByTime(600); });
+
+    // The decision forwarded the FETCHED reviewed-content binding — the
+    // read the reviewer saw (kubernaut#2760), never a stream-supplied token.
+    const approveCall = fetchMock.mock.calls.map((c) => {
+      const body = JSON.parse(String((c[1] as RequestInit).body)) as { method?: string; params?: { name?: string; arguments?: Record<string, unknown> } };
+      return body;
+    }).find((b) => b.method === "tools/call" && b.params?.name === "kubernaut_approve");
+    expect(approveCall).toBeDefined();
+    expect(approveCall!.params!.arguments!.review_token).toBe(reviewToken);
+    // Verify no user bubble with "Approve rar-..." (silent)
+    expect(screen.queryByText("Approve rar-rr-drift-xyz")).not.toBeInTheDocument();
+    // Resolution shown on the marker (single source)
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument();
+    });
+    // No follow-up stream opened
+    expect(mockStreamA2A).toHaveBeenCalledTimes(1);
+
+    vi.restoreAllMocks();
+  });
+
+  // #406: the live SSE approval_request artifact alone (no AwaitingApproval
+  // status metadata) renders ONLY the marker — no side card, no action
+  // surface (named plan residual §1 row 2: the status path is the pickup
+  // contract; the payload's review_token is no longer actionable).
+  it("IT-CONSOLE-406-001: a live approval_request event with no status metadata yields the marker only — no side card, no dispatch", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     fetchSpy.mockImplementation(() => Promise.resolve(
       new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "ok" }] } }), {
@@ -850,24 +969,14 @@ describe("Chat Integration", () => {
         contextId: "ctx-1",
         status: {
           state: "working",
-          message: {
-            role: "agent",
-            parts: [{
-              kind: "text",
-              text: JSON.stringify({
-                name: "rar-rr-drift-xyz",
-                namespace: "kubernaut-system",
-                // kubernaut#2760: the artifact carries the reviewed-content
-                // binding the silent approve must forward.
-                review_token: `v1:${"1f".repeat(32)}`,
-                confidence: 0.85,
-                confidenceLevel: "High",
-                reason: "Production namespace requires approval",
-                evidenceCollected: ["ArgoCD out-of-sync"],
-                requiredBy: new Date(Date.now() + 3600_000).toISOString(),
-              }),
-            }],
-          },
+          message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+            name: "rar-sse-only",
+            review_token: `v1:${"aa".repeat(32)}`,
+            confidence: 0.9,
+            confidenceLevel: "High",
+            reason: "SSE-only",
+            requiredBy: new Date(Date.now() + 3600_000).toISOString(),
+          }) }] },
         },
         metadata: { type: "approval_request" },
       });
@@ -882,32 +991,19 @@ describe("Chat Integration", () => {
       vi.advanceTimersByTime(600);
     });
 
-    // Approval card renders
     await waitFor(() => {
-      expect(screen.getByText("Approval Required")).toBeInTheDocument();
-      expect(screen.getByText("High")).toBeInTheDocument();
-      expect(screen.getByText("85%")).toBeInTheDocument();
-      expect(screen.getByText(/Production namespace requires approval/)).toBeInTheDocument();
+      expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
+      expect(screen.getByText("rar-sse-only")).toBeInTheDocument();
     });
-
-    // Click Approve — triggers MCP call then local confirmation (no A2A follow-up)
-    const approveBtn = screen.getByRole("button", { name: /approve/i });
-    fireEvent.click(approveBtn);
-    await act(async () => { vi.advanceTimersByTime(600); });
-    await act(async () => { vi.advanceTimersByTime(600); });
-
-    // Wait for async MCP init (delay after 202 notification) to complete
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledWith("/mcp", expect.objectContaining({ method: "POST" }));
+    // No action surface of any kind; no approval read was even attempted.
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
+    const rarRead = fetchSpy.mock.calls.some((c) => {
+      if (c[0] !== "/mcp") return false;
+      const body = JSON.parse(String((c[1] as RequestInit).body)) as { params?: { name?: string } };
+      return body.params?.name === "kubernaut_get_approval_request" || body.params?.name === "kubernaut_approve";
     });
-    // Verify no user bubble with "Approve rar-..." (silent)
-    expect(screen.queryByText("Approve rar-rr-drift-xyz")).not.toBeInTheDocument();
-    // Resolution shown inline on the approval card
-    await waitFor(() => {
-      expect(screen.getByText(/Approved by/)).toBeInTheDocument();
-    });
-    // No follow-up stream opened
-    expect(mockStreamA2A).toHaveBeenCalledTimes(1);
+    expect(rarRead).toBe(false);
 
     fetchSpy.mockRestore();
   });
@@ -1243,47 +1339,8 @@ describe("Chat Integration", () => {
 
   // AC-6: Approve button triggers MCP call with correct payload (no A2A follow-up)
   it("IT-CONSOLE-MCP-001: approve button calls POST /mcp with kubernaut_approve tool", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-
-    // First stream call: emit approval_request
-    mockStreamA2A.mockImplementationOnce(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: {
-          state: "working",
-          message: {
-            role: "agent",
-            parts: [{
-              kind: "text",
-              text: JSON.stringify({
-                name: "rar-rr-test-001",
-                namespace: "kubernaut-system",
-                review_token: `v1:${"01".repeat(32)}`,
-                confidence: 0.9,
-                confidenceLevel: "High",
-                reason: "Production namespace",
-                requiredBy: new Date(Date.now() + 3600_000).toISOString(),
-              }),
-            }],
-          },
-        },
-        metadata: { type: "approval_request" },
-      });
-      opts.onComplete?.();
-    });
-
-    // Mock MCP fetch response (factory to avoid body-already-read)
-    fetchSpy.mockImplementation(() => Promise.resolve(
-      new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "Approved" }] } }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
-    ));
+    const reviewToken = `v1:${"01".repeat(32)}`;
+    const fetchMock = setupStatusDrivenApproval({ rrId: "rr-test-001", rarName: "rar-rr-test-001", reviewToken });
 
     render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -1293,9 +1350,9 @@ describe("Chat Integration", () => {
       vi.advanceTimersByTime(600);
     });
 
-    // Approval card should render
+    // #406: the side card renders from the verified read
     await waitFor(() => {
-      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+      expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
     });
 
     // Click Approve
@@ -1307,10 +1364,10 @@ describe("Chat Integration", () => {
     // AC-6: Verify MCP was called (not A2A text message)
     let mcpCall: unknown[] | undefined;
     await waitFor(() => {
-      mcpCall = fetchSpy.mock.calls.find(c => {
+      mcpCall = fetchMock.mock.calls.find(c => {
         if (c[0] !== "/mcp") return false;
         const b = JSON.parse((c[1] as RequestInit).body as string);
-        return b.method === "tools/call";
+        return b.method === "tools/call" && b.params?.name === "kubernaut_approve";
       });
       expect(mcpCall).toBeDefined();
     });
@@ -1321,51 +1378,15 @@ describe("Chat Integration", () => {
     // Reason field default is decision-neutral (ApprovalCard.tsx) — it feeds
     // whichever button gets clicked, so it must never presuppose "Approved".
     expect(body.params.arguments.reason).toContain("Reviewed by");
+    // kubernaut#2760: the decision binds to the FETCHED reviewed content.
+    expect(body.params.arguments.review_token).toBe(reviewToken);
 
-    fetchSpy.mockRestore();
+    vi.restoreAllMocks();
   });
 
   // AU-2: On MCP success, local confirmation shown and NO follow-up A2A stream opened
   it("IT-CONSOLE-MCP-002: approval success shows local confirmation without A2A follow-up", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-
-    mockStreamA2A.mockImplementationOnce(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: {
-          state: "working",
-          message: {
-            role: "agent",
-            parts: [{
-              kind: "text",
-              text: JSON.stringify({
-                name: "rar-rr-test-002",
-                namespace: "kubernaut-system",
-                review_token: `v1:${"02".repeat(32)}`,
-                confidence: 0.8,
-                confidenceLevel: "High",
-                reason: "Policy match",
-                requiredBy: new Date(Date.now() + 3600_000).toISOString(),
-              }),
-            }],
-          },
-        },
-        metadata: { type: "approval_request" },
-      });
-      opts.onComplete?.();
-    });
-
-    fetchSpy.mockImplementation(() => Promise.resolve(
-      new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "ok" }] } }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
-    ));
+    setupStatusDrivenApproval({ rrId: "rr-test-002", rarName: "rar-rr-test-002", reviewToken: `v1:${"02".repeat(32)}` });
 
     render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -1376,7 +1397,7 @@ describe("Chat Integration", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+      expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
     });
 
     const approveBtn = screen.getByRole("button", { name: /approve/i });
@@ -1385,59 +1406,33 @@ describe("Chat Integration", () => {
       vi.advanceTimersByTime(600);
     });
 
-    // Resolution shown inline on the approval card
+    // Resolution shown on the transcript marker + side card (single source)
     await waitFor(() => {
-      expect(screen.getByText(/Approved by/)).toBeInTheDocument();
+      expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument();
     });
     // No follow-up A2A stream opened
     expect(mockStreamA2A).toHaveBeenCalledTimes(1);
 
-    fetchSpy.mockRestore();
+    vi.restoreAllMocks();
   });
 
   // SI-10: On MCP failure, error shown and NO follow-up sent
   it("IT-CONSOLE-MCP-003: MCP failure shows error, does NOT send follow-up A2A message", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-
-    mockStreamA2A.mockImplementationOnce(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: {
-          state: "working",
-          message: {
-            role: "agent",
-            parts: [{
-              kind: "text",
-              text: JSON.stringify({
-                name: "rar-rr-test-003",
-                namespace: "kubernaut-system",
-                review_token: `v1:${"03".repeat(32)}`,
-                confidence: 0.7,
-                confidenceLevel: "Medium",
-                reason: "RBAC check",
-                requiredBy: new Date(Date.now() + 3600_000).toISOString(),
-              }),
-            }],
-          },
-        },
-        metadata: { type: "approval_request" },
-      });
-      opts.onComplete?.();
+    setupStatusDrivenApproval({
+      rrId: "rr-test-003",
+      rarName: "rar-rr-test-003",
+      reviewToken: `v1:${"03".repeat(32)}`,
+      // The RAR read succeeds (the side card renders); only the DECISION
+      // write is refused server-side (SAR check). The handshake and
+      // notifications keep the success envelope.
+      otherCall: (body) => body.method === "tools/call" && body.params?.name === "kubernaut_approve"
+        ? new Response(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            error: { code: -32603, message: "SAR check failed: user lacks remediation-approver role" },
+          }), { status: 200, headers: { "Content-Type": "application/json" } })
+        : new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "ok" }] } }), { status: 200, headers: { "Content-Type": "application/json" } }),
     });
-
-    // MCP returns error (SAR check failed) - factory to avoid body-already-read
-    fetchSpy.mockImplementation(() => Promise.resolve(
-      new Response(JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        error: { code: -32603, message: "SAR check failed: user lacks remediation-approver role" },
-      }), { status: 200, headers: { "Content-Type": "application/json" } })
-    ));
 
     render(<ChatSurfaceFixture />);
     const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -1448,7 +1443,7 @@ describe("Chat Integration", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+      expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
     });
 
     const approveBtn = screen.getByRole("button", { name: /approve/i });
@@ -1464,52 +1459,15 @@ describe("Chat Integration", () => {
     // SI-10: NO follow-up A2A message sent (only initial stream call)
     expect(mockStreamA2A).toHaveBeenCalledTimes(1);
 
-    fetchSpy.mockRestore();
+    vi.restoreAllMocks();
   });
 
   // AC-6: Decline calls MCP with "Rejected" decision
   it("IT-CONSOLE-MCP-004: decline button calls MCP with decision=Rejected", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const reviewToken = `v1:${"04".repeat(32)}`;
+    const fetchMock = setupStatusDrivenApproval({ rrId: "rr-test-004", rarName: "rar-rr-test-004", reviewToken });
 
-    mockStreamA2A.mockImplementationOnce(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: {
-          state: "working",
-          message: {
-            role: "agent",
-            parts: [{
-              kind: "text",
-              text: JSON.stringify({
-                name: "rar-rr-test-004",
-                namespace: "kubernaut-system",
-                review_token: `v1:${"04".repeat(32)}`,
-                confidence: 0.6,
-                confidenceLevel: "Medium",
-                reason: "Needs review",
-                requiredBy: new Date(Date.now() + 3600_000).toISOString(),
-              }),
-            }],
-          },
-        },
-        metadata: { type: "approval_request" },
-      });
-      opts.onComplete?.();
-    });
-
-    fetchSpy.mockImplementation(() => Promise.resolve(
-      new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "Rejected" }] } }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
-    ));
-
-    // Follow-up stream
+    // Follow-up stream (must not be opened)
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: { onComplete?: () => void }) => {
       opts.onComplete?.();
     });
@@ -1523,7 +1481,7 @@ describe("Chat Integration", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+      expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
     });
 
     const declineBtn = screen.getByRole("button", { name: /decline/i });
@@ -1534,17 +1492,18 @@ describe("Chat Integration", () => {
     // AC-6: MCP called with Rejected decision
     let mcpCall: unknown[] | undefined;
     await waitFor(() => {
-      mcpCall = fetchSpy.mock.calls.find(c => {
+      mcpCall = fetchMock.mock.calls.find(c => {
         if (c[0] !== "/mcp") return false;
         const b = JSON.parse((c[1] as RequestInit).body as string);
-        return b.method === "tools/call";
+        return b.method === "tools/call" && b.params?.name === "kubernaut_approve";
       });
       expect(mcpCall).toBeDefined();
     });
     const body = JSON.parse((mcpCall![1] as RequestInit).body as string);
     expect(body.params.arguments.decision).toBe("Rejected");
+    expect(body.params.arguments.review_token).toBe(reviewToken);
 
-    fetchSpy.mockRestore();
+    vi.restoreAllMocks();
   });
 
   /**

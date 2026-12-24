@@ -1334,6 +1334,45 @@
   box-shadow: inset 2px 0 0 var(--kn-chat-accent-strong);
 }
 
+/* #406: the permission-gated approval SIDE CARD — the action surface,
+   rendered by the presenter OUTSIDE the transcript (between the header
+   and the messages region), fed solely by the verified
+   kubernaut_get_approval_request read. RAR-08/NAV-04: a denied read never
+   renders it. The ApprovalCard inside reuses the kn-card primitives
+   above. */
+.kn-chat .kn-approval-side-card {
+  margin: 0.5rem 0;
+  padding: 0 0.75rem;
+}
+
+/* #406: the transcript's ONLY approval surface — a durable lightweight
+   REFERENCE MARKER. Inert by construction: no actions, no links; the
+   candidate ref is verified against the authoritative approvals read
+   before any action surface (the side card) appears. */
+.kn-approval-ref-marker {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--kn-border);
+  border-left: 3px solid var(--kn-chat-accent-strong, var(--kn-border));
+  border-radius: 6px;
+  background: var(--kn-surface);
+  font-size: 0.875rem;
+}
+
+.kn-approval-ref-marker p {
+  margin: 0.25rem 0 0;
+}
+
+.kn-approval-ref-marker code {
+  font-family: inherit;
+  font-size: 0.8125rem;
+  word-break: break-all;
+}
+
+.kn-approval-ref-resolution {
+  color: var(--kn-text-muted, inherit);
+}
+
 /* #271 review: the ruled-out card's toggle — a real button for keyboard
    operability (WCAG 2.1.1); the card chrome stays on the wrapping div so
    the selected outline spans the whole card. The wrapping div itself is

@@ -13,6 +13,7 @@ import { CONVERSATION_ID_SLOT, type PageChatSession } from "../lib/page-chat-ses
 import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, type RestoredChatHistory } from "../lib/chat-history-store";
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
+import type { ApprovalRefMarker } from "../lib/approval-ref";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
 import {
   FOLLOWUP_MAX_QUESTION_BYTES,
@@ -220,7 +221,14 @@ export interface ChatMessage {
   isStreaming?: boolean;
   phase?: "investigation" | "decision" | "remediation" | "verifying" | "failed" | "timed_out" | "complete";
   thinkingLabel?: string;
-  approvalRequest?: ApprovalRequest;
+  /**
+   * #406: the durable lightweight approval reference marker — the ONLY
+   * approval surface the transcript carries (never the approval card, live
+   * or resynced; kubernaut#2903 GAP 2). `ref` is a CANDIDATE KEY ONLY,
+   * verified against the authoritative approvals read before any link or
+   * action surface (the permission-gated side card). See lib/approval-ref.ts.
+   */
+  approvalRef?: ApprovalRefMarker;
   approvalResolution?: ApprovalResolution;
   rrId?: string;
   alertName?: string;
@@ -1205,20 +1213,21 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const parsed = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): approval_request is
           // operator-decision-critical -- a JSON-syntax-valid but
-          // wrong-shape payload must surface visibly, not render a
-          // garbled/partial approval card.
+          // wrong-shape payload must surface visibly, not silently vanish.
           if (!isApprovalRequest(parsed)) {
             console.error("[a2a] approval_request payload failed shape validation", parsed);
             setError("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
             return;
           }
-          // kubernaut#2760: the artifact may carry the reviewed-content
-          // binding; map it onto the card so a later decision can forward it.
+          // #406 (kubernaut#2903 GAP 2): the transcript carries ONLY the
+          // durable lightweight reference marker — never the approval card.
+          // The full payload (including any review_token) is DISCARDED
+          // here: card content and the decision binding come solely from
+          // the authoritative `kubernaut_get_approval_request` read that
+          // gates the permission-checked side card (kubernaut#2760: a
+          // decision binds to the read the reviewer saw).
           update({
-            approvalRequest: {
-              ...parsed,
-              reviewToken: (parsed as { review_token?: string }).review_token ?? parsed.reviewToken,
-            },
+            approvalRef: { ref: parsed.name, source: "live-rar" },
           });
         } catch {
           // Non-JSON approval_request payload

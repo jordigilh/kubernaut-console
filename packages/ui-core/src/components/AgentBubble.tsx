@@ -1,11 +1,9 @@
 import type { Ref } from "react";
 import type { ChatMessage } from "../hooks/useChat";
-import type { ApprovalAcceptance } from "./ApprovalCard";
 import { ThinkingPanel } from "./ThinkingPanel";
 import { RCACard } from "./RCACard";
 import { AgentCTA } from "./AgentCTA";
 import { WorkflowCards } from "./WorkflowCards";
-import { ApprovalCard } from "./ApprovalCard";
 import { VerificationTimer } from "./VerificationTimer";
 import { MarkdownContent } from "./MarkdownContent";
 import { StreamingCursor } from "./StreamingCursor";
@@ -16,14 +14,8 @@ interface Props {
   message: ChatMessage;
   investigationStartTime?: number;
   onExecuteWorkflow?: (workflowId: string, decisionRrId?: string) => void;
-  /** Follow-up to CodeRabbit 4973276697: the owner decision handlers return
-   * an acceptance signal (`false` = provably nothing recorded — the card
-   * releases its local latch) consumed by ApprovalCard's submitDecision. */
-  onApprove?: (rarName: string, reason: string) => ApprovalAcceptance;
-  onDecline?: (rarName: string, reason: string) => ApprovalAcceptance;
   onDismiss?: (decisionRrId?: string) => void;
   onEscalate?: (reason: string, decisionRrId?: string) => void;
-  userName?: string;
   recoverySignal?: "problem_resolved" | "alignment_check_failed" | null;
   workflowActionTaken?: boolean;
   /** Workflow selection is impossible against the backend (terminal/lost RR): blocks Execute, not the escape hatches. */
@@ -34,11 +26,6 @@ interface Props {
    * its own turn's rr events, so the pending/release lifecycle reaches the
    * card it belongs to and never drifts to a newer investigation's cards. */
   workflowSelectionPending?: string | null;
-  /** R18-4 (4956070405): the owner holds in-flight approval decisions by
-   * RAR (the card's local `submitted` resets on a minimize→restore
-   * remount); while the owner reports THIS card's decision pending, both
-   * Approve and Decline are disabled. */
-  approvalDecisionPending?: boolean;
   /** Bumped after a failed workflow selection; re-enables the decision card for a retry. */
   workflowResetToken?: number;
   /** console#53: forwarded to ThinkingPanel to gate the raw-thinking content stream. Defaults to true. */
@@ -50,7 +37,7 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onApprove, onDecline, onDismiss, onEscalate, userName, recoverySignal, workflowActionTaken, workflowSelectBlocked, workflowSelectionPending, approvalDecisionPending, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
+export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow, onDismiss, onEscalate, recoverySignal, workflowActionTaken, workflowSelectBlocked, workflowSelectionPending, workflowResetToken, showRawThinking = true, rcaAnchorRef }: Props) {
   const hasContent = message.text.trim().length > 0;
   const hasThinking = message.thinking && message.thinking.length > 0;
   const hasRCA = !!message.rca;
@@ -76,7 +63,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
   // back to plain text so the user sees why nothing else appeared.
   const rcaFallbackText = hasRCA && !hasRCAData ? (message.rca!.summary?.trim() || message.text.trim()) : "";
   const hasRCAFallbackText = rcaFallbackText.length > 0;
-  const hasApproval = !!message.approvalRequest;
+  const hasApproval = !!message.approvalRef;
   const hasAlignmentVerdict = !!message.alignmentVerdict;
   // CodeRabbit 4962341992 (R18-1): the card's TURN-BOUND RR identity — the
   // rrId useChat bound from the card's own turn (its stream's rr events
@@ -190,19 +177,29 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           />
         )}
 
-        {hasApproval && !suppressDecisionControls && (
-          <ApprovalCard
-            request={message.approvalRequest!}
-            resolution={message.approvalResolution}
-            // No owner handler wired → nothing dispatched → release the
-            // card's latch (NOT `onApprove?.(...) ?? false`, which would
-            // also fire when a wired handler returns the keep-latch
-            // `undefined` — round-4 review).
-            onApprove={onApprove ? (reason) => onApprove(message.approvalRequest!.name, reason) : () => false}
-            onDecline={onDecline ? (reason) => onDecline(message.approvalRequest!.name, reason) : () => false}
-            userName={userName}
-            decisionPending={approvalDecisionPending}
-          />
+        {hasApproval && (
+          // #406 (kubernaut#2903 GAP 2): the transcript's ONLY approval
+          // surface — a durable lightweight REFERENCE MARKER, never the
+          // approval card. Inert by construction: no approval data, no
+          // link, no actions. The ref is a CANDIDATE KEY ONLY; the
+          // permission-gated side card (the action surface, rendered by
+          // the presenter outside the transcript) is fed solely by the
+          // authoritative approvals read. Mount-agnostic transcript
+          // content: the ADR-014 rule-6 popover suppression applies to
+          // decision controls, not to transcript facts.
+          <div className="kn-approval-ref-marker" data-testid="approval-ref-marker" role="note">
+            <strong>Approval required</strong>
+            <p>
+              This decision requires human approval. Reference: <code>{message.approvalRef!.ref}</code>.
+              {" "}Review and decide in the Approvals console.
+            </p>
+            {message.approvalResolution && (
+              <p className="kn-approval-ref-resolution" data-testid="approval-ref-resolution">
+                {message.approvalResolution.decision}
+                {message.approvalResolution.decidedBy ? ` by ${message.approvalResolution.decidedBy}` : ""}.
+              </p>
+            )}
+          </div>
         )}
 
         {message.phase === "verifying" && message.stabilizationWindow && message.stabilizationWindow > 0 && (

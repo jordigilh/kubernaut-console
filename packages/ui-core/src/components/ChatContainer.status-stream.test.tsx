@@ -1226,7 +1226,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(lastScrollCall[0]).toHaveProperty("behavior", "smooth");
   });
 
-  it("IT-CONSOLE-BANNER-010: permission-denied error on approval fetch shows the access-denied card [console#57]", async () => {
+  it("IT-CONSOLE-BANNER-010 (#406): a permission-denied approval read renders NO approval UI of any kind [RAR-08/NAV-04]", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
@@ -1251,9 +1251,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       vi.advanceTimersByTime(100);
     });
 
+    // The denied read fences every approval surface: no side card, no
+    // in-transcript card, no denied banner (retired with the split — a
+    // user without approval rights never sees approval UI), no error.
     await waitFor(() => {
-      expect(screen.getByText(/don't have permission to view/i)).toBeInTheDocument();
+      expect(mockCallMcpTool).toHaveBeenCalledWith("kubernaut_get_approval_request", { rar_id: "kubernaut-system/rar-test-denied" }, expect.anything());
     });
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("approval-ref-marker")).not.toBeInTheDocument();
+    expect(screen.queryByText("Approval Required")).not.toBeInTheDocument();
+    expect(screen.queryByText(/don't have permission to view/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -2280,7 +2287,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(followupContext).toBe(initialContext);
   });
 
-  it("IT-CONSOLE-APPROVAL-PICKUP-007 [console#295]: a stale rrId-less approval card from a PRIOR turn does not disarm the watchdog for the current turn's RR", async () => {
+  it("IT-CONSOLE-APPROVAL-PICKUP-007 [console#295 → #406]: a stale rrId-less approval MARKER from a PRIOR turn does not disarm the watchdog for the current turn's RR", async () => {
     let sendCount = 0;
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
@@ -2288,8 +2295,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     }) => {
       sendCount += 1;
       if (sendCount === 1) {
-        // Prior turn: the chat SSE stream rendered an approval card whose
-        // merge target never received an rr_update — an rrId-less approval
+        // Prior turn: the chat SSE stream rendered an approval marker whose
+        // merge target never received an rr_update — an rrId-less marker
         // message. Review round 2's cross-turn false-disarm corner.
         opts.onEvent?.({
           kind: "status-update",
@@ -2352,9 +2359,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       vi.advanceTimersByTime(600);
     });
-    // The prior turn left a rendered, rrId-less approval card behind.
+    // The prior turn left a rendered, rrId-less approval MARKER behind
+    // (#406: inert transcript content — no card, no action surface).
     await waitFor(() => {
-      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+      expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
+      expect(screen.getByText("rar-stale-turn")).toBeInTheDocument();
     });
 
     await act(async () => {

@@ -2303,7 +2303,7 @@ describe("useChat", () => {
 
   // AC-6: Least Privilege / IR-4: Incident Handling — approval gate for remediation
   describe("AC-6/IR-4: approval_request event handling", () => {
-    it("UT-CONSOLE-CHAT-034: parses approval_request status-update into ChatMessage.approvalRequest", async () => {
+    it("UT-CONSOLE-CHAT-034: approval_request status-update projects ONLY the durable reference marker (#406 — never the approval card)", async () => {
       vi.useRealTimers();
       const { streamA2A: streamFn } = await import("../lib/a2a-client");
       const mockedStream = vi.mocked(streamFn);
@@ -2344,15 +2344,15 @@ describe("useChat", () => {
 
       await waitFor(() => {
         const agentMsg = result.current.messages.find(m => m.role === "agent");
-        expect(agentMsg?.approvalRequest).toBeDefined();
+        expect(agentMsg?.approvalRef).toBeDefined();
       });
 
+      // #406: the transcript carries ONLY the candidate-key marker. The
+      // full payload (confidence, evidence, review_token) is DISCARDED —
+      // card content comes solely from the authoritative approvals read.
       const agentMsg = result.current.messages.find(m => m.role === "agent")!;
-      expect(agentMsg.approvalRequest!.name).toBe("rar-rr-gitops-drift-abc123");
-      expect(agentMsg.approvalRequest!.confidence).toBe(0.72);
-      expect(agentMsg.approvalRequest!.confidenceLevel).toBe("Medium");
-      expect(agentMsg.approvalRequest!.evidenceCollected).toHaveLength(2);
-      expect(agentMsg.approvalRequest!.requiredBy).toBe("2026-06-11T16:00:00Z");
+      expect(agentMsg.approvalRef!.ref).toBe("rar-rr-gitops-drift-abc123");
+      expect(agentMsg.approvalRef!.source).toBe("live-rar");
     });
 
     it("UT-CONSOLE-CHAT-035: parses approval_request_resolved and sets approvalResolution", async () => {
@@ -2513,7 +2513,7 @@ describe("useChat", () => {
       expect(agentMsg?.phase).toBe("decision");
     });
 
-    it("UT-CONSOLE-CHAT-062: approval_request with wrong shape (JSON-valid) sets error, not approvalRequest", async () => {
+    it("UT-CONSOLE-CHAT-062: approval_request with wrong shape (JSON-valid) sets error, not a marker", async () => {
       vi.useRealTimers();
       const { streamA2A: streamFn } = await import("../lib/a2a-client");
       const mockedStream = vi.mocked(streamFn);
@@ -2540,7 +2540,7 @@ describe("useChat", () => {
       });
 
       const agentMsg = result.current.messages.find(m => m.role === "agent");
-      expect(agentMsg?.approvalRequest).toBeUndefined();
+      expect(agentMsg?.approvalRef).toBeUndefined();
     });
 
     it("UT-CONSOLE-CHAT-063: approval_request_resolved with invalid decision value sets error, not approvalResolution", async () => {
