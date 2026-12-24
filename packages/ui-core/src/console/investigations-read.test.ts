@@ -753,6 +753,86 @@ describe("UT-CONSOLE-199-INV: envelope, evidence and degradation arms", () => {
   });
 });
 
+// #439 — UT-CONSOLE-439-INV: the investigations family folds its shape-only
+// RFC3339_PATTERN onto the canonical isValidRFC3339Timestamp. Control
+// objectives: validated provenance timestamps (FedRAMP AU-2/AU-3), input
+// validation at the adapter gate (SI-10, OWASP ASVS V5.1). Probed 2026-12-23
+// (Node 26/V8): the shape-only pattern ACCEPTED hour 24, minute/second 60,
+// out-of-range offsets and impossible calendars; the canonical rejects them.
+describe("UT-CONSOLE-439-INV: every timestamp seam folds onto the canonical RFC3339 predicate", () => {
+  const rejectedByFold = [
+    "2026-12-14T24:00:00Z", // hour 24 — parse FINITE, rolled pre-fold
+    "2026-12-14T24:00:00.5Z",
+    "2026-12-14T10:60:00Z", // minute 60
+    "2026-12-14T10:00:60Z", // second 60 (ordinary minute)
+    "1990-12-31T23:59:60Z", // leap second
+    "2026-12-14T10:00:00+25:00", // out-of-range offset
+    "2026-12-14T10:00:00+24:00",
+    "2026-12-14T10:00:00-24:00",
+    "2026-12-14T10:00:00+00:60",
+    "2026-02-30T00:00:00Z", // impossible calendar — parse FINITE, rolled pre-fold
+    "2026-13-01T00:00:00Z",
+    "2027-02-29T00:00:00Z", // non-leap Feb 29 — parse FINITE, rolled pre-fold
+  ];
+
+  it("envelope: rejects the shape-valid-but-unreal observed_at values (fail closed)", async () => {
+    for (const observed_at of rejectedByFold) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ observed_at })))).readList();
+      expect(result.status).toBe("unavailable");
+      expect(result.rows).toBeUndefined();
+    }
+  });
+
+  it("row gates: a present-but-unreal optional date invalidates the row (single validOptionalDate helper covers started_at/completed_at, operator_audit.last_modified_at, firing/received_time, lifecycle dates)", async () => {
+    // AU-2/AU-3: a timeline field the canonical predicate rejects is not
+    // evidence; the row fails closed, never renders partially.
+    for (const bad of rejectedByFold) {
+      const listBad = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+        cases: [{ id: "rr-1", name: "rr-1", namespace: "ns", alert: { signal_name: "x" }, started_at: bad }],
+      })))).readList();
+      expect(listBad.status).toBe("unavailable");
+      expect(listBad.rows).toBeUndefined();
+    }
+    // The attribution and spec timeline seams share the same helper:
+    const auditBad = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({ attribution: { ...caseRecord().attribution, operator_audit: { last_modified_by: "o", last_modified_at: "2026-12-14T24:00:00Z" } } }),
+    })))).readCase("rr-1");
+    expect(auditBad.status).toBe("unavailable");
+    const firingBad = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({ spec: { ...caseRecord().spec, firing_time: "2026-12-14T10:00:60Z", received_time: "1990-12-31T23:59:60Z" } }),
+    })))).readCase("rr-1");
+    expect(firingBad.status).toBe("unavailable");
+  });
+
+  it("case lifecycle: unreal phase_progress time values invalidate the record", async () => {
+    for (const bad of ["2026-12-14T24:00:00Z", "2026-02-30T00:00:00Z", "2026-12-14T10:00:00+25:00"]) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+        case: caseRecord({ lifecycle: { ...caseRecord().lifecycle, phase_progress: { processing_start_time: bad } } }),
+      })))).readCase("rr-1");
+      expect(result.status).toBe("unavailable");
+      expect(result.record).toBeUndefined();
+    }
+  });
+
+  it("keeps accepting the permissive-but-real forms at every seam (family disposition, rfc3339.ts header)", async () => {
+    const accepted = ["2026-12-14T10:00:00Z", "2026-12-14T10:00:00-00:00", "0000-01-01T00:00:00Z", "2028-02-29T00:00:00Z", "2026-12-05 12:00:00Z", "2026-12-05t23:59:59z"];
+    for (const observed_at of accepted) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ observed_at })))).readList();
+      expect(result.status).toBe("ready");
+    }
+    // The same forms stay valid as row timeline values.
+    const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({
+      cases: [{ id: "rr-1", name: "rr-1", namespace: "ns", alert: { signal_name: "x" }, started_at: "2026-12-05 12:00:00Z", completed_at: "2026-12-05t23:59:59z" }],
+    })))).readList();
+    expect(result.status).toBe("ready");
+  });
+
+  it("still rejects the comma fraction (family-wide decision, rfc3339.ts header)", async () => {
+    const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ observed_at: "2026-12-14T10:00:00,123Z" })))).readList();
+    expect(result.status).toBe("unavailable");
+  });
+});
+
 // #389 strand 1: the SERVER-vocabulary terminal predicate (plan §3.4a).
 // Control objectives: AC-12 (a terminal case never auto-opens an
 // investigation), AU-2/AU-3 (terminality attribution matches the server
