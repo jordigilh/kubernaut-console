@@ -4,15 +4,16 @@
 The three server-level copies (deploy/kind/oauth2-proxy.yaml ConfigMap,
 deploy/nginx.conf, deploy/nginx-server.conf — deploy/nginx-http.conf is
 http-context directives only and carries no location blocks) must route the
-execution-history GETs to API Frontend with the same authenticated boundary
-as every other console API location, on a DEDICATED history rate zone (so
-history paging cannot exhaust the shared api zone that also carries the
-page-exit investigation cancellation). scripts/validate-nginx-configs.sh
-enforces security-header parity only, so this script pins the routing
-contract: per copy, both history locations must exist and, INSIDE each
-block, proxy to the AF upstream, forward the oauth2-proxy bearer identity,
-and share the history rate-limit zone. A deleted block or a dropped
-Authorization line fails the check.
+execution-history GETs and the #402 session-transcript reads to API Frontend
+with the same authenticated boundary as every other console API location, each
+on a DEDICATED rate zone (history: so history paging cannot exhaust the shared
+api zone that also carries the page-exit investigation cancellation; sessions:
+so transcript reads cannot either — the same isolation class, #447 review).
+scripts/validate-nginx-configs.sh enforces security-header parity only, so
+this script pins the routing contract: per copy, every pinned location must
+exist and, INSIDE each block, proxy to the AF upstream, forward the
+oauth2-proxy bearer identity, and carry its pinned rate-limit zone. A deleted
+block or a dropped Authorization line fails the check.
 
 Kind-only extras:
 - the oauth2-proxy args must include --pass-access-token=true (without it,
@@ -50,11 +51,19 @@ SERVER_COPIES = [
 
 UPSTREAM = re.compile(r"proxy_pass http://apifrontend")
 AUTH = 'proxy_set_header Authorization "Bearer $http_x_forwarded_access_token"'
-LIMIT = "limit_req zone=history"
 
+# (location opener, required rate zone). OCR round, #447 review: the #402
+# sessions location carries the SAME authenticated-boundary contract (AF
+# upstream + Authorization bearer rewrite) as the execution-history pair,
+# so a future edit dropping its Authorization line or pointing it at the
+# wrong upstream must fail this drift check. Its zone is sessions — the
+# CodeRabbit (#447 review) isolation class: transcript reads must not
+# consume the api bucket that carries the page-exit investigation
+# cancellation, exactly as history reads got their own bucket (#381).
 LOCATIONS = [
-    "location = /api/v1/console/execution-history {",
-    "location ^~ /api/v1/console/execution-history/ {",
+    ("location = /api/v1/console/execution-history {", "limit_req zone=history"),
+    ("location ^~ /api/v1/console/execution-history/ {", "limit_req zone=history"),
+    ("location ^~ /api/v1/console/sessions/ {", "limit_req zone=sessions"),
 ]
 
 KIND = "deploy/kind/oauth2-proxy.yaml"
@@ -139,7 +148,7 @@ def main() -> int:
     failed = False
     for copy in SERVER_COPIES:
         text = (ROOT / copy).read_text()
-        for location in LOCATIONS:
+        for location, limit in LOCATIONS:
             idx = text.find(location)
             if idx < 0:
                 print(f"FAIL {copy}: missing `{location}`")
@@ -151,13 +160,13 @@ def main() -> int:
                 problems.append("proxy_pass AF upstream")
             if AUTH not in block:
                 problems.append("Authorization bearer header")
-            if LIMIT not in block:
-                problems.append("limit_req zone=history")
+            if limit not in block:
+                problems.append(limit)
             if problems:
                 print(f"FAIL {copy}: `{location}` missing {problems}")
                 failed = True
             else:
-                print(f"OK {copy}: `{location}` proxy_pass+auth+history-zone")
+                print(f"OK {copy}: `{location}` proxy_pass+auth+{limit}")
     http_conf = (ROOT / "deploy/nginx-http.conf").read_text()
     if "location" in http_conf:
         print("FAIL deploy/nginx-http.conf: http-context copy must carry no location blocks")
@@ -165,16 +174,36 @@ def main() -> int:
     elif "zone=history" not in http_conf:
         print("FAIL deploy/nginx-http.conf: history rate zone missing (mirror pair http context)")
         failed = True
+    elif "zone=sessions" not in http_conf:
+        print("FAIL deploy/nginx-http.conf: sessions rate zone missing (mirror pair http context)")
+        failed = True
     else:
-        print("OK deploy/nginx-http.conf: history zone defined, no location blocks")
+        print("OK deploy/nginx-http.conf: history+sessions zones defined, no location blocks")
     nginx_conf = (ROOT / "deploy/nginx.conf").read_text()
     if "zone=history:10m" not in nginx_conf:
         print("FAIL deploy/nginx.conf: history rate zone missing (inline http context)")
         failed = True
+    elif "zone=sessions:10m" not in nginx_conf:
+        print("FAIL deploy/nginx.conf: sessions rate zone missing (inline http context)")
+        failed = True
     else:
-        print("OK deploy/nginx.conf: history zone defined inline")
+        print("OK deploy/nginx.conf: history+sessions zones defined inline")
 
     kind_text = (ROOT / KIND).read_text()
+    # Zone definitions in the ConfigMap's http context (OCR round, #447
+    # review): BOTH directives are pinned in FULL — a location referencing
+    # an undefined zone makes nginx refuse to start, so the drift check
+    # must catch a dropped definition before deploy. History was
+    # previously unpinned here (asymmetric with the nginx.conf/http.conf
+    # checks above); the single kind_text read serves both checks.
+    if "limit_req_zone $binary_remote_addr zone=history:10m" not in kind_text:
+        print("FAIL deploy/kind/oauth2-proxy.yaml: history rate zone missing (ConfigMap http context)")
+        failed = True
+    elif "limit_req_zone $binary_remote_addr zone=sessions:10m" not in kind_text:
+        print("FAIL deploy/kind/oauth2-proxy.yaml: sessions rate zone missing (ConfigMap http context)")
+        failed = True
+    else:
+        print("OK deploy/kind/oauth2-proxy.yaml: history+sessions zones defined")
     # G1: the writable inbox mount must sit on the nginx container ALONGSIDE
     # the readOnly serving mount (same console-html volume, two mounts).
     nginx_block = container_block(kind_text, "nginx")

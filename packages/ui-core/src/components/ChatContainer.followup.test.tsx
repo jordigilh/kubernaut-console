@@ -626,7 +626,7 @@ describe("UT-CONSOLE-397-015: the restored-terminal composer renders the honest 
       restoredReadOnly: true,
       followupArmed: false,
       followupPreparing: false,
-      followupRestoredNotice: "Follow-up questions need a live-observed investigation; this restored conversation cannot open one yet (reload-safe restoration is not yet available).",
+      followupRestoredNotice: "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167). Recorded progress from the catch-up read does not count as live-observed.",
       input,
     });
     const view = render(
@@ -634,7 +634,7 @@ describe("UT-CONSOLE-397-015: the restored-terminal composer renders the honest 
         <ChatPresenter />
       </ChatOwnerContext.Provider>,
     );
-    const note = await screen.findByText(/cannot open one yet/);
+    const note = await screen.findByText(/cannot open one \(reload-safe restoration is tracked in #167\)/);
     expect(note).toBeVisible();
     expect(note).toHaveTextContent(/live-observed investigation/);
     fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "start something new" } });

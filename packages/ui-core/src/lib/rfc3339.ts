@@ -1,0 +1,103 @@
+/**
+ * #402: the shared RFC3339 timestamp pattern — ONE definition (OCR round:
+ * the shape was encoded twice, a bare regex and a captured near-copy; the
+ * captured form below IS the shape — anchored, group-bearing — and the
+ * exported name keeps its import surface). Matches the family's existing
+ * pattern (clusters-read.ts:46 and six verbatim siblings — their
+ * consolidation is #424-class family debt, out of this PR's diff).
+ *
+ * SIBLING NOTE (OCR round): the executions/execution-history readers carry
+ * their own private isValidRfc3339 copies (month/day/leap/hour checks —
+ * pre-existing code, out of this PR's diff); consolidating them onto THIS
+ * predicate is #424-class family debt. THIS one is the canonical form the
+ * bridge-time consumers import.
+ *
+ * SPEC-EDGE DISPOSITIONS (OCR round, named residuals):
+ * - The space-separator and lowercase-z permissive forms are ACCEPTED
+ *   (the family pattern's forms; stricter RFC3339-only enforcement would
+ *   diverge from the family — a family-wide decision, not per-module).
+ * - The COMMA fraction separator (RFC3339 §5.6 permits "10:00:00,123")
+ *   is REJECTED: the family pattern rejects it, and accepting it here
+ *   would diverge from every sibling — same family-wide decision class.
+ * - LEAP SECONDS (second === 60, e.g. "1990-12-31T23:59:60Z") are
+ *   REJECTED: every consumer computes epoch milliseconds via Date.parse,
+ *   which cannot represent a leap second (it yields NaN — the
+ *   finite-parse half would reject the value even if the calendar check
+ *   admitted it); accepting an unrepresentable form would make the
+ *   predicate internally inconsistent. The upstream (kubernaut#2903)
+ *   emits no leap-second timestamps.
+ *
+ * OUT-OF-RANGE and IMPOSSIBLE-CALENDAR values (2026-13-45T99:99:99Z;
+ * 2026-02-30 — which the native parse silently normalizes to March 2):
+ * rejected by isValidRFC3339Timestamp, the FULL predicate every
+ * bridge-time consumer applies. Probed at both seams.
+ */
+export const RFC3339_SHAPE = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
+/**
+ * #402 (OCR round, #447 review): the permissive-form NORMALIZATION — exported
+ * so every consumer that computes epoch milliseconds from a value THIS
+ * predicate validated parses the SAME normalized string the predicate's
+ * finite-parse half used. Parsing the raw value reintroduces the exact
+ * engine-dependence the predicate's header disclaims: on an engine whose
+ * native Date.parse rejects the space separator or lowercase t/z, a value
+ * the predicate ADMITTED would yield a NaN timeMs. ONE definition, used by
+ * the predicate internally and by every consumer's Date.parse.
+ */
+export function normalizeRFC3339(value: string): string {
+  return value.replace(" ", "T").replace(/z$/, "Z").replace(/^(\d{4}-\d{2}-\d{2})t/, "$1T");
+}
+
+/**
+ * #402 (CodeRabbit): the FULL timestamp predicate — shape AND finite parse
+ * AND calendar validity. A NORMALIZABLE impossibility (2026-02-30) passes
+ * the shape and the native parse (which silently rolls it to March 2) —
+ * the structural check below rejects it: the named fields must be valid
+ * calendar values (month 1-12, day within the month — leap-year aware,
+ * clock fields in range). Offset-independent by construction (the check
+ * reads the STRING's fields, not the parsed instant's). Every bridge-time
+ * consumer (the adapter's mapEvent, the stream stamp gate, the store's
+ * message validator and pair predicate) uses THIS one definition.
+ */
+export function isValidRFC3339Timestamp(value: string): boolean {
+  // The ONE shape definition supplies both the structure test and the
+  // captured fields (OCR round: no second encoding of the pattern).
+  const match = RFC3339_SHAPE.exec(value);
+  if (!match) return false;
+  // The FINITE-PARSE half (fresh-eyes round: the calendar check alone let
+  // shape-valid but unparseable OFFSETS like +25:00 through — Date.parse
+  // rejects them, and the pre-fix callers' isFinite checks are all
+  // consolidated HERE). The permissive forms are NORMALIZED first (OCR
+  // round: the shape deliberately admits the space separator and lowercase
+  // t/z — relying on V8's lenient Date.parse for those makes the predicate
+  // engine-dependent; normalization makes the parse deterministic).
+  const normalized = normalizeRFC3339(value);
+  if (!Number.isFinite(Date.parse(normalized))) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12) return false;
+  if (day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!;
+  if (day > daysInMonth) return false;
+  // second === 60 (leap seconds) is REJECTED here AND by the finite-parse
+  // half above — see the file header's disposition.
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  // OFFSET range-check (OCR round): the shape admits any two-digit offset
+  // fields; +99:99 passes the shape but no real zone carries it — the
+  // structural layer rejects it for parity with the field checks (the
+  // finite-parse half also rejects it; both layers agree). The offset
+  // group is MANDATORY in the shape, so a successful match always carries
+  // it — no undefined guard needed.
+  const offset = match[8]!;
+  if (!/[Zz]/.test(offset)) {
+    const offsetHour = Number(offset.slice(1, 3));
+    const offsetMinute = Number(offset.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+  }
+  return true;
+}

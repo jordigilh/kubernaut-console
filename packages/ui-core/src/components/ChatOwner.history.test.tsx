@@ -25,6 +25,21 @@ vi.mock("../lib/auth-notifications", () => ({
 }));
 
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
+import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
+import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT } from "../console/session-transcript-read";
+
+/** The contract-clean zero-delta page (gate round: the body was duplicated
+ * verbatim between the stub and its consumer cells). The envelope consts
+ * come from the adapter's pinned definitions — no hand-built literal
+ * strings that could drift from the contract. */
+const zeroDeltaPage = (sessionId: string): Record<string, unknown> => ({
+  apiVersion: TRANSCRIPT_API_VERSION,
+  kind: TRANSCRIPT_KIND,
+  state: "empty",
+  session_id: sessionId,
+  completeness: "complete",
+  events: [],
+});
 
 const ScopedOwner = Chat.ScopedChatOwnerProvider;
 const CONVERSATION = "44444444-4444-4444-8444-444444444444";
@@ -41,21 +56,19 @@ interface SeedInput {
 }
 
 async function seedSnapshot(scope: ChatHistoryScope, input: SeedInput = {}) {
-  const derived = await deriveChatHistoryKeys(scope, input.conversationId ?? CONVERSATION);
-  if (!derived) throw new Error("key derivation unavailable in test environment");
-  const { snapshot } = derived;
-  localStorage.setItem(snapshot, JSON.stringify({
-    version: 1,
-    conversationId: input.conversationId ?? CONVERSATION,
-    savedAt: input.savedAt ?? Date.now(),
+  // Delegates to the shared seeder core (gate finding: the suites'
+  // near-copy seeders invited drift). The suite's default message fixture
+  // stays HERE — the core's default is an empty transcript.
+  const snapshot = await seedRawSnapshot(scope, input.conversationId ?? CONVERSATION, {
+    savedAt: input.savedAt,
     messages: input.messages ?? [
       { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },
       { id: "m2", role: "agent", text: "Investigation summary", timestamp: 2, rrId: "fixture/rr-1", phase: "decision" },
     ],
-    draft: input.draft ?? "",
-    phase: input.phase ?? null,
-    interruptedAtSave: input.interruptedAtSave ?? false,
-  }));
+    draft: input.draft,
+    phase: input.phase,
+    interruptedAtSave: input.interruptedAtSave,
+  });
   return { snapshot };
 }
 
@@ -66,11 +79,39 @@ beforeEach(() => {
   vi.mocked(streamA2A).mockReset().mockImplementation(() => new Promise(() => {}));
   vi.mocked(subscribeRRStatus).mockReset().mockImplementation(() => new Promise(() => {}));
   vi.mocked(callMcpTool).mockReset();
-  Element.prototype.scrollTo = vi.fn();
-  Element.prototype.scrollIntoView = vi.fn();
+  installScrollStubs();
+  // #402 sibling sweep (gate finding): EVERY restored snapshot in this
+  // suite now triggers the resync read — a default stub keeps the
+  // un-stubbed cells deterministic. The stub serves a CONTRACT-CLEAN
+  // zero-delta page (empty + complete + no events): one read, applied
+  // outcome, no notes — the least-invasive deterministic shape (a
+  // state-only 200 body is a contract violation the adapter rejects).
+  // Cells that override their fetch (IT-167-001) pin their own outcomes.
+  // Route-scoped, id-echoing (gate rounds: the hardcoded id changed cells'
+  // outcome class; answering every URL masked stray requests). The shared
+  // stub (transcriptRouteStub) decodes the requested session id and echoes
+  // it; anything else 404s visibly. The ECHO match is pinned INDIRECTLY in
+  // the default-stub cells: a mismatched echo fails the read into the
+  // unavailable note, and those cells assert NO notes (the zero-delta
+  // applied outcome is reachable only with a matching echo).
+  vi.stubGlobal("fetch", vi.fn(transcriptRouteStub((id) => jsonResponse(zeroDeltaPage(id)))));
 });
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); cleanup(); });
+afterEach(() => {
+  // cleanup() FIRST (OCR round, #447 review — sibling sweep of the
+  // abandonment finding): vi.unstubAllGlobals() restored the REAL fetch
+  // while components were still mounted; an effect-cleanup path touching
+  // fetch during the unmount could reach the real transport. Unmount
+  // first, then restore mocks/globals, then the scroll stubs (CI round:
+  // restoring the scroll stubs before cleanup left a window where a late
+  // passive effect called the now-deleted scrollTo on jsdom's stubless
+  // prototype: "el.scrollTo is not a function" in IT-167-012 on the slower
+  // runner).
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  restoreScrollStubs();
+});
 
 function submit(text: string) {
   const input = screen.getByRole("textbox", { name: /type your message/i });
@@ -79,18 +120,59 @@ function submit(text: string) {
 }
 
 // FedRAMP AC-12/SC-28; OWASP ASVS 4.0.3 V3.3/V5.1/V8.3: reload restores only
-// validated, scope-partitioned content and never replays network activity.
-it("IT-CONSOLE-167-001: scoped restore renders messages and draft with zero network activity", async () => {
+// validated, scope-partitioned content and performs NO replay activity —
+// the #402 amendment adds exactly ONE bounded resync read, never a resend,
+// RR status stream, or MCP call.
+it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only network activity is the ONE bounded resync read", async () => {
   const keys = await seedSnapshot(SCOPE_A, { draft: "unsent draft text", interruptedAtSave: true });
+  // Stubbed transport pins the one-read bound the title claims (gate finding:
+  // the title asserted a bound the body never checked). The shared,
+  // route-anchored helper (gate round: this local override answered EVERY
+  // URL with a page, masking stray requests). The stub echoes the
+  // REQUESTED id (gate round: the hardcoded CONVERSATION would have passed
+  // for a wrong-session read).
+  const fetchMock = vi.fn(transcriptRouteStub((id) => jsonResponse(zeroDeltaPage(id))));
+  vi.stubGlobal("fetch", fetchMock);
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("Investigate the alert")).toBeInTheDocument());
   expect(screen.getByText("Investigation summary")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: /type your message/i })).toHaveValue("unsent draft text");
   expect(screen.getByText(/Restored from this browser/i)).toBeInTheDocument();
+  // #402 (CodeRabbit): the stream-only-gaps sentence rides the COMMON
+  // restored notice — the catch-up read reconstructs the text timeline,
+  // but the investigation/verification-step indicators are stream-only.
+  // Pinned here (a zero-delta restored read cell) because a zero-delta
+  // read renders NO outcome note: this notice is the only surface that
+  // states the gap. The SETTLE comes first (OCR round: the sentence is
+  // conditional on the read SETTLING into the applied outcome — asserting
+  // before the flush races it).
+  await settleResync();
+  expect(screen.getByText(/investigation and verification-step indicators are only available on the live stream/i)).toBeInTheDocument();
   expect(screen.getByText(/live connection was interrupted/i)).toBeInTheDocument();
   expect(streamA2A).not.toHaveBeenCalled();
   expect(subscribeRRStatus).not.toHaveBeenCalled();
   expect(callMcpTool).not.toHaveBeenCalled();
+  // The ONE bounded resync read — full session URL via the shared helper,
+  // asserted after a settle flush so a second in-flight read cannot slip
+  // past the count (gate finding: prefix matching cannot catch a wrong
+  // session id either).
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await settleResync();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const readUrl = fetchMock.mock.calls[0]![0] as string;
+  expect(readUrl.startsWith(expectedReadUrl(CONVERSATION) + "?")).toBe(true);
+  // The query is pinned (gate round: a bare prefix accepts any query); the
+  // default tail from the adapter's pinned constant, not a literal.
+  expect(readUrl).toMatch(new RegExp(`[?&]tail=${TAIL_DEFAULT}(&|$)`));
+
+  // #402 amendment (owner-ratified plan docs/tests/402 §2 D2): restoration
+  // performs ONE bounded catch-up read (the resync) — still no replay, no
+  // resend, no RR status stream. The suite's default fetch stub serves a
+  // contract-clean ZERO-DELTA page (empty + complete + no events), so every
+  // restored cell in this suite runs a deterministic one-read applied
+  // outcome; THIS cell overrides with its own stub to pin the one-read
+  // bound, and merged-transcript cells live in ChatOwner.resync.test.tsx
+  // with full pages.
   // Legacy #170 keys untouched.
   expect(localStorage.getItem("kubernaut-console-show-raw-thinking")).toBeNull();
   // Round 15 A1 (review 6374708954): the drawer lives under the v2 drawer
@@ -340,7 +422,11 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
   // #397: the terminal composer drives the follow-up session — stub the
   // global fetch so its MCP wire is observable and off the network.
-  // Grounded round-7 (F4): the shared followupFetchStub.
+  // Grounded round-7 (F4): the shared followupFetchStub. The stub is
+  // DELIBERATELY unscoped (gate round: it serves the MCP JSON-RPC wire,
+  // not the transcript route — a stray transcript read through it gets a
+  // non-envelope MCP response, fails the adapter closed, and the cell's
+  // note assertions fail VISIBLY; it is not a masked stray).
   const followupStub = followupFetchStub({ sessionId: "sess-fu", answer: { rr_id: "fixture/rr-1", answer: "as of terminal" } });
   vi.stubGlobal("fetch", followupStub.fetchMock);
   const followupRequests = followupStub.requests;
