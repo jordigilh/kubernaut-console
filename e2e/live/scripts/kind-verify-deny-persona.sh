@@ -4,20 +4,24 @@
 # The lane's Keycloak realm (staged by setup-demo-infra from upstream
 # test/infrastructure/keycloak-realm-demo.json) provisions reader-user with
 # the /console-remediation-reader group ONLY. The AC-6 refusal is enforced
-# server-side by SAR against the operator-rendered reader binding
-# (demo-console-reader family). This preflight fails the run BEFORE the
-# journey if realm drift removes the persona, its group, or the binding,
-# so the M-10 cell runs rather than degrading mid-suite.
+# server-side by SAR, deny-by-default (the persona holds no cancellation
+# capability, so the refusal needs no binding to ride on). This preflight
+# fails the run BEFORE the journey if realm drift removes the persona or
+# its group, so the M-10 cell runs rather than degrading mid-suite.
 #
 # Verifications (a tool error fails the preflight rather than passing):
 #   1. The deny persona can obtain a token from the SAME realm (credential
 #      + user existence).
 #   2. The token's groups claim carries /console-remediation-reader.
-#   3. The operator-rendered reader ClusterRoleBinding exists with that
-#      group among its subjects (the SAR surface the refusal rides on).
-#   4. The persona's token cannot create remediation requests (writer
+#   3. The persona's token cannot create remediation requests (writer
 #      posture refused; can-i stdout `no` = refused, `yes` = writer leak;
 #      anything else = error).
+#
+# The former binding check (the demo-console-reader ClusterRoleBinding
+# lookup) was removed per owner ruling D (2026-12-24): the M-10 denial is
+# API-side and deny-by-default, so the persona's refusal rides on no
+# binding; an upstream kubernaut test/infrastructure follow-up will bind
+# reader console access in the demo lane.
 #
 # Usage:
 #   LIVE_E2E_DENY_USERNAME=<user> LIVE_E2E_DENY_PASSWORD=<pass> \
@@ -112,25 +116,7 @@ if ! jq -e --arg g "/console-remediation-reader" 'type == "array" and (index($g)
 fi
 echo "✅ token carries /console-remediation-reader"
 
-# 3. The operator-rendered reader binding exists with the reader group in
-#    its subjects — the SAR surface the AC-6 refusal rides on.
-BINDINGS_JSON="$(KUBECONFIG="${HUB_KUBECONFIG}" kubectl get clusterrolebindings -o json 2>/dev/null)" || {
-  echo "::error::deny persona preflight: cannot read clusterrolebindings (kubectl error)" >&2
-  exit 1
-}
-if ! jq -e 'type == "object" and (.items | type == "array")' <<<"${BINDINGS_JSON}" >/dev/null 2>&1; then
-  echo "::error::deny persona preflight: cannot parse clusterrolebindings — a tool failure, not binding drift" >&2
-  exit 1
-fi
-if ! jq -e --arg g "console-remediation-reader" \
-  '[.items[] | select((.metadata.name // "") | startswith("demo-console-reader")) | .subjects[]? | select(.kind == "Group" and .name == $g)] | length > 0' \
-  <<<"${BINDINGS_JSON}" >/dev/null; then
-  echo "::error::deny persona preflight: no demo-console-reader binding carries the console-remediation-reader group — the operator binding step did not run or drifted" >&2
-  exit 1
-fi
-echo "✅ demo-console-reader binding carries the reader group"
-
-# 4. Writer posture refused: can-i exits 0 for yes, 1 for no; anything
+# 3. Writer posture refused: can-i exits 0 for yes, 1 for no; anything
 #    else is an error and fails the preflight. can-i's stdout text is the
 # contract: exit 1 IS the refusal ("no"), so the substitution runs under
 # set +e and its stdout is not clobbered — an empty/unexpected stdout

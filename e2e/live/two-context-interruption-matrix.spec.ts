@@ -131,6 +131,51 @@ const nsS = () => fixtureNamespace("console-e2e-339-s");
 /** The deny persona is provisioned only on the Keycloak disposable lane (#215/#214 precedent). */
 const denyPersonaProvisioned = Boolean(process.env.LIVE_E2E_KEYCLOAK_USERNAME);
 
+/**
+ * Owner ruling D (2026-12-24): the deny persona (reader-user) CANNOT pass
+ * the console-access gate — the demo lane binds kubernaut.ai/console
+ * verb=use to group `sre` only, in both matrix modes — so M-10's denial is
+ * driven API-side: the persona's own access token POSTs the cancellation
+ * route directly, no UI login. This helper mints that token from the
+ * lane's realm with the same password grant the deny-persona preflight
+ * (kind-verify-deny-persona.sh) uses — public client `kubernaut-console`,
+ * no client secret — and mirrors keycloak-token.mjs's narrowly-scoped,
+ * live-E2E-only TLS bypass (the lane's Keycloak serves a self-signed cert;
+ * the runner's /etc/hosts maps the realm host to the kind loopback).
+ */
+async function mintDenyPersonaAccessToken(username: string, password: string): Promise<string> {
+  const realmUrl = process.env.LIVE_E2E_KEYCLOAK_URL;
+  if (!realmUrl) {
+    throw new Error("LIVE_E2E_KEYCLOAK_URL is not set — the deny persona's access token cannot be minted on this lane");
+  }
+  const previous = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  try {
+    const response = await fetch(`${realmUrl.replace(/\/+$/, "")}/protocol/openid-connect/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "password",
+        client_id: "kubernaut-console",
+        username,
+        password,
+      }),
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`deny persona token request failed: HTTP ${response.status} ${text.slice(0, 300)}`);
+    }
+    const json = (await response.json()) as { access_token?: string };
+    if (!json.access_token) {
+      throw new Error(`deny persona token response carried no access_token: ${JSON.stringify(json).slice(0, 300)}`);
+    }
+    return json.access_token;
+  } finally {
+    if (previous === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previous;
+  }
+}
+
 /** The KA interactive-session capacity bound (ADR-014 §6 cap discovery). */
 const maxSessions = Number(process.env.LIVE_E2E_339_MAX_SESSIONS) || 0;
 
@@ -841,8 +886,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-10: wrong-user cancellation attempt is refused server-side without changing the session (AC-6)", async ({ browser, page }) => {
-    // OCR round 16: worst case — investigation + deny login + the 120s
-    // audit toPass poll.
+    // OCR round 16: worst case — investigation + the deny persona's
+    // API-side refusal + the 120s audit toPass poll.
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2);
     // Gate this to the Keycloak-provisioned lanes exactly like the
     // audit-lifecycle deny precedent (#214): the disposable lane's realm
@@ -862,19 +907,33 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
 
       // Adversarial leg: a DIFFERENT principal (the deny persona — only
       // remediation-case read grants, no session/cancellation bindings)
-      // attempts the cancellation on the live session. The console's
+      // attempts the cancellation on the live session. Owner ruling D
+      // (2026-12-24): the persona CANNOT pass the console-access gate
+      // (kubernaut.ai/console verb=use is bound to group `sre` only, in
+      // both matrix modes), so a UI login would fail at the gate before
+      // any cancellation attempt — the denial is driven API-side instead:
+      // the persona's own access token POSTs the same console-proxied
+      // cancellation route the sre session's teardown drives
+      // (cancelAndAwaitTerminal → POST /api/v1/console/investigations/
+      // <rr>/cancel, chat-surface-driver.ts:614). The console's
       // presentation is never the authorization boundary: the typed
       // server-authoritative refusal must leave the session unchanged.
+      // (An upstream kubernaut test/infrastructure follow-up will bind
+      // reader console access in the demo lane; this cell does not
+      // depend on it.)
       const denyUsername = process.env.LIVE_E2E_DENY_USERNAME ?? "reader-user";
-      const denyPassword = process.env.LIVE_E2E_DENY_PASSWORD ?? "password";
-      // Empty storageState override (issue #306; the audit-lifecycle deny
-      // precedent): a manual browser.newContext() inherits
-      // use.storageState — without the override the deny persona would
-      // silently BE the lane owner (cookie inherited), skipping the login
-      // and cancelling rrA as the owner. OCR round 3: the context also
-      // carries the CONSOLE ORIGIN as its baseURL — unlike the test
-      // fixtures, a manual context has no config `use` options, so a bare
-      // relative goto would resolve against about:blank.
+      const denyPassword =
+        process.env.LIVE_E2E_DENY_PASSWORD ??
+        process.env.LIVE_E2E_KEYCLOAK_PASSWORD ??
+        "password";
+      const denyToken = await mintDenyPersonaAccessToken(denyUsername, denyPassword);
+      // Fresh API-only context (issue #306; the audit-lifecycle deny
+      // precedent): NO cookies and NO UI login — the empty storageState
+      // override guarantees the refusal POST cannot silently ride the
+      // authorized sre session; the persona's identity rides the Bearer
+      // header alone. The context carries the CONSOLE ORIGIN as its
+      // baseURL so the cancellation route resolves against the deployed
+      // console, exactly like the sre session's same-origin request.
       const origin = new URL(page.url()).origin;
       const denyContext = await browser.newContext({
         ignoreHTTPSErrors: true,
@@ -882,23 +941,15 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
         baseURL: origin,
       });
       try {
-        const denyPage = await denyContext.newPage();
-        await denyPage.goto("/investigations");
-        const loginField = denyPage.locator("#username");
-        // OCR round 5: a silently-skipped deny login would let the refusal
-        // POST fire as the OWNER — the login form MUST render on the fresh
-        // unauthenticated context; fail loudly if it does not.
-        await expect(loginField, "the Keycloak login form must render for the deny persona's fresh context").toBeVisible({ timeout: 30_000 });
-        await loginField.fill(denyUsername);
-        await denyPage.locator("#password").fill(denyPassword);
-        await denyPage.locator("#kc-login").click();
-        await denyPage.waitForURL((url) => !url.pathname.includes("openid-connect"), { timeout: 60_000 });
-
         // The refusal: the REST cancellation is SAR-gated per request at
         // AF — the wrong user's POST must be rejected (AC-6), never
-        // silently altering the session.
-        const refusal = await denyPage.request.post(`/api/v1/console/investigations/${encodeURIComponent(rrA.name)}/cancel`);
-        expect([403, 404]).toContain(refusal.status());
+        // silently altering the session. 401 and 403 are both typed
+        // refusals (the adapter maps both to forbidden); anything else
+        // would be a state change or an auth leak.
+        const refusal = await denyContext.request.post(`/api/v1/console/investigations/${encodeURIComponent(rrA.name)}/cancel`, {
+          headers: { Authorization: `Bearer ${denyToken}` },
+        });
+        expect([401, 403]).toContain(refusal.status());
 
         // The session is unchanged: same RR, still live, zero abandonment
         // dispatched from the authorized principal's frame.

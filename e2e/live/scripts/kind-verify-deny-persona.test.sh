@@ -5,8 +5,8 @@
 # on PATH in a temp dir. The real jq must be present (no jq stub is allowed:
 # the script's JWT decode path must run against real jq semantics).
 #
-# Stub payloads (canned HTTP bodies, bindings JSON) are passed to the stubs
-# via environment variables so the stub files themselves stay free of nested
+# Stub payloads (canned HTTP bodies) are passed to the stubs via
+# environment variables so the stub files themselves stay free of nested
 # quoting. Each case asserts the exit code and the ::error::/success message
 # fragment. Cases 1, 1b-1d, and 2 (usage/credential-env/no-port) never reach
 # the credential transport; every other case rides the token-endpoint path,
@@ -14,6 +14,12 @@
 # (env-borne per owner disposition 2026-12-23), so the stdin-transport
 # contract (credential body on STDIN, --data @-, --resolve host:port:127.0.0.1)
 # is asserted through the curl stub's stdin log.
+#
+# The former binding-fixture cases (BINDINGS_OK / BINDINGS_MISSING /
+# BINDINGS_NAMELESS / BINDINGS_NAMELESS_MISSING and the check-3 cases they
+# pinned) were removed per owner ruling D (2026-12-24): the preflight's
+# binding check is gone — the persona's refusal is deny-by-default SAR and
+# rides on no binding.
 #
 # Debug knob: PROBE_KEEP_WORK=1 keeps (and prints) the temp workdir.
 set -u
@@ -86,9 +92,8 @@ printf "%s\n%s" "${CURL_BODY}" "${CURL_CODE:-200}"
 chmod +x "$BIN/curl"
 
 # ---------------------------------------------------------------------------
-# Stub kubectl: serves the binding lookup from KCTL_BINDINGS_JSON
-# (KCTL_BINDINGS=fail simulates a kubectl error) and the can-i tri-state.
-# No single quotes appear in this stub, so it embeds cleanly below.
+# Stub kubectl: serves the can-i tri-state. No single quotes appear in this
+# stub, so it embeds cleanly below.
 # ---------------------------------------------------------------------------
 # shellcheck disable=SC2016  # the stub body is single-quoted on purpose: it is a literal script
 printf '%s' '#!/usr/bin/env bash
@@ -96,11 +101,6 @@ set -u
 if [[ -n "${KCTL_EXPECT_KUBECONFIG:-}" && "${KUBECONFIG:-}" != "${KCTL_EXPECT_KUBECONFIG}" ]]; then
   echo "stub kubectl: KUBECONFIG not wired to ${KCTL_EXPECT_KUBECONFIG}: ${KUBECONFIG:-<unset>}" >&2
   exit 3
-fi
-if [[ "$*" == *clusterrolebindings* ]]; then
-  [[ "${KCTL_BINDINGS:-ok}" == "fail" ]] && exit 1
-  printf "%s" "${KCTL_BINDINGS_JSON}"
-  exit 0
 fi
 if [[ "$*" == *"auth can-i"* ]]; then
   # #437 CodeRabbit round: pin the exact verb/resource the writer probe
@@ -151,7 +151,7 @@ export CURL_STDIN_LOG="$STDIN_LOG"
 # The exact -w value the script must pass (literal backslash-n + http_code
 # placeholder); the curl stub compares its -w argument against this.
 export CURL_EXPECT_W='\n%{http_code}'
-# Both kubectl calls must arrive with KUBECONFIG pointing at the hub
+# The kubectl call must arrive with KUBECONFIG pointing at the hub
 # kubeconfig the harness passes as --hub-kubeconfig.
 export KCTL_EXPECT_KUBECONFIG="$WORK/kubeconfig"
 
@@ -175,10 +175,6 @@ token_body() { printf '{"access_token":"%s"}' "$1"; }
 
 BODY_401='{"error":"invalid_grant"}'
 BODY_NO_TOKEN='{"token_type":"Bearer"}'
-BINDINGS_OK='{"items":[{"metadata":{"name":"demo-console-reader-rbac"},"subjects":[{"kind":"Group","name":"console-remediation-reader"}],"roleRef":{"name":"demo-console-reader"}}]}'
-BINDINGS_MISSING='{"items":[{"metadata":{"name":"demo-console-reader-rbac"},"subjects":[{"kind":"ServiceAccount","name":"other"}],"roleRef":{"name":"demo-console-reader"}}]}'
-BINDINGS_NAMELESS='{"items":[{"subjects":[{"kind":"Group","name":"console-remediation-reader"}]},{"metadata":{"name":"demo-console-reader-rbac"},"subjects":[{"kind":"Group","name":"console-remediation-reader"}],"roleRef":{"name":"demo-console-reader"}}]}'
-BINDINGS_NAMELESS_MISSING='{"items":[{"subjects":[{"kind":"Group","name":"console-remediation-reader"}]}]}'
 
 KC_URL="https://keycloak:8443/realms/kubernaut-demo"
 ARGS=(--hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "$KC_URL")
@@ -260,122 +256,99 @@ run_case "usage covers env invocation (script+flags line)" 2 "kind-verify-deny-p
 #     LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD unset → usage exit 2,
 #     never the credential transport.
 run_case "unset deny env vars" 2 "M-10" --no-deny-env -- \
-  CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 1c. Empty deny env vars → usage exit 2 (missing and empty are the same
 #     failure).
 run_case "empty deny env vars" 2 "M-10" --no-deny-env -- \
   LIVE_E2E_DENY_USERNAME="" LIVE_E2E_DENY_PASSWORD="" \
-  CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 1d. --deny-password is never accepted: the flags are gone, so it must hit
 #     the unknown-arg usage exit 2 (credentials are env-borne only).
 run_case "--deny-password rejected (unknown arg)" 2 "unknown arg: --deny-password" -- \
-  CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
   "${ARGS[@]}" --deny-password 'reader-pass-123!'
 
 # 2. Keycloak URL without a port fails loudly (not as "network").
 run_case "no port in keycloak URL" 1 "carries no port" -- \
-  CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
   --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://keycloak/realms/kubernaut-demo"
 
 # 2b. Non-https scheme → rejected before the token request, as a bad URL
 #     shape (a plain-http or garbage-scheme URL changes what curl does).
 run_case "http scheme in keycloak URL" 1 "not https" -- \
-  CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
   --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "http://keycloak:8443/realms/kubernaut-demo"
 
 # 3. curl network failure fails the preflight.
 run_case "curl network failure" 1 "failed (network)" -- \
-  CURL_MODE=netfail KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=netfail KCTL_CANI=no -- "${ARGS[@]}"
 
 # 4. HTTP 401 → the realm-drift message, with the credential still on stdin.
 run_case "HTTP 401 realm drift" 1 "realm drift removed the persona" \
   --stdin "$EXPECTED_STDIN_BODY" -- \
-  CURL_MODE=serve CURL_BODY="$BODY_401" CURL_CODE=401 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$BODY_401" CURL_CODE=401 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 5. 200 without access_token fails.
 run_case "missing access_token" 1 "missing access_token" -- \
-  CURL_MODE=serve CURL_BODY="$BODY_NO_TOKEN" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$BODY_NO_TOKEN" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 6. Tampered JWT payload → decode error, explicitly NOT realm drift.
 run_case "JWT decode error" 1 "not realm drift" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_TAMPERED")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_TAMPERED")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 7. Token without the reader group → missing-group failure (distinct message).
 run_case "missing reader group" 1 "no /console-remediation-reader group" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_NOGROUP")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_NOGROUP")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
-# 8. Binding missing the group → operator-binding failure.
-run_case "binding missing group" 1 "did not run or drifted" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_MISSING" KCTL_CANI=no -- "${ARGS[@]}"
-
-# 8b. An item without .metadata.name degrades to a non-match, not a jq
-#     error: the reader binding still satisfies the check (exit 0).
-run_case "nameless binding item still matches" 0 "M-10 will run" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_NAMELESS" KCTL_CANI=no -- "${ARGS[@]}"
-
-# 8c. A nameless item and no reader binding → the drift message (a missing
-#     field reads as a non-match, not as a tool error).
-run_case "nameless item, no reader binding" 1 "did not run or drifted" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_NAMELESS_MISSING" KCTL_CANI=no -- "${ARGS[@]}"
-
-# 9. kubectl binding read itself fails → fail-closed.
-run_case "kubectl bindings read error" 1 "cannot read clusterrolebindings" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS=fail KCTL_CANI=no -- "${ARGS[@]}"
-
-# 10. can-i answers yes → the persona must be reader-ONLY; preflight fails.
+# 8. can-i answers yes → the persona must be reader-ONLY; preflight fails.
 run_case "can-i yes (writer leak)" 1 "reader-ONLY" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=yes -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
 
-# 11. can-i answers no with exit 1 → the happy refusal; preflight PASSES.
-#     KCTL_EXPECT_TOKEN pins that the can-i probe forwards the exact JWT
-#     the curl stub served (F3).
+# 9. can-i answers no with exit 1 → the happy refusal; preflight PASSES.
+#    KCTL_EXPECT_TOKEN pins that the can-i probe forwards the exact JWT
+#    the curl stub served (F3).
 run_case "can-i no (refusal)" 0 "reader-only (create refused)" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
-# 12. can-i tool error (garbage stdout, exit 2) → fail-closed.
+# 10. can-i tool error (garbage stdout, exit 2) → fail-closed.
 run_case "can-i tool error (garbage)" 1 "errored" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=err -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=err -- "${ARGS[@]}"
 
-# 13. can-i tool error (empty stdout, exit 2) → fail-closed.
-run_case "can-i tool error (empty)" 1 "errored" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=empty -- "${ARGS[@]}"
-
-# 12b. The error branch carries the captured kubectl stderr.
+# 10b. The error branch carries the captured kubectl stderr.
 run_case "can-i tool error surfaces stderr" 1 "stderr: 'connection refused'" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=err -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=err -- "${ARGS[@]}"
 
-# 14. Happy path end-to-end: full success chain + stdin transport contract +
+# 11. can-i tool error (empty stdout, exit 2) → fail-closed.
+run_case "can-i tool error (empty)" 1 "errored" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=empty -- "${ARGS[@]}"
+
+# 12. Happy path end-to-end: full success chain + stdin transport contract +
 #     the can-i token-forwarding pin (F3). The stdin log must equal the
 #     expected body EXACTLY.
 run_case "happy path end-to-end" 0 "M-10 will run" \
   --stdin "$EXPECTED_STDIN_BODY" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
-# 15. Userinfo (@) in the keycloak URL → its own bad-URL-shape fragment
+# 13. Userinfo (@) in the keycloak URL → its own bad-URL-shape fragment
 #     (a userinfo-bearing URL would bypass the host assert).
 run_case "userinfo in keycloak URL" 1 "carries userinfo (@)" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no -- \
   --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://user:secret@keycloak:8443/realms/kubernaut-demo"
 
-# 15b. No host (empty host before the port) → its own fragment, so each
+# 13b. No host (empty host before the port) → its own fragment, so each
 #      URL-shape failure mode is distinguishable in the harness.
 run_case "no host in keycloak URL" 1 "carries no host" -- \
-  CURL_MODE=serve CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
   --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://:8443/realms/kubernaut-demo"
 
-# 16. Bindings JSON without an .items array (tool emitted garbage, exit 0) →
-# parse failure, explicitly NOT binding drift.
-run_case "bindings JSON not parseable" 1 "cannot parse clusterrolebindings" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON='{"not":"items"}' KCTL_CANI=no -- "${ARGS[@]}"
-
-# 17. String-typed groups claim (not an array) fails the group check —
+# 14. String-typed groups claim (not an array) fails the group check —
 # a scalar claim must never satisfy the array contract.
 run_case "string-typed groups claim" 1 "no /console-remediation-reader group" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_STRING_GROUP")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_STRING_GROUP")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
-# 18. Stub self-test (F3/F11): can-i invoked without a non-empty --token must
+# 15. Stub self-test (F3/F11): can-i invoked without a non-empty --token must
 # exit 3 from the stub — proving the token-transport pin bites (what would
 # otherwise surface through the script's `*` error branch).
 self_out="$(KUBECONFIG="${KCTL_EXPECT_KUBECONFIG}" kubectl auth can-i create remediationrequests.kubernaut.ai 2>&1)"; self_code=$?
@@ -387,7 +360,7 @@ else
   echo "  output: ${self_out//$'\n'/ | }"
 fi
 
-# 19. Stub self-test: --token present but mismatching KCTL_EXPECT_TOKEN exits 3.
+# 16. Stub self-test: --token present but mismatching KCTL_EXPECT_TOKEN exits 3.
 self_out="$(KUBECONFIG="${KCTL_EXPECT_KUBECONFIG}" KCTL_EXPECT_TOKEN="not-the-minted-jwt" kubectl auth can-i create remediationrequests.kubernaut.ai --token="some-other-token" 2>&1)"; self_code=$?
 if [[ "$self_code" -eq 3 && "$self_out" == *"--token mismatch"* ]]; then
   PASS=$((PASS+1)); echo "PASS: stub self-test: --token mismatch exits 3 (exit $self_code)"
@@ -397,8 +370,8 @@ else
   echo "  output: ${self_out//$'\n'/ | }"
 fi
 
-# 21. Stub self-test: a kubectl call without KUBECONFIG wired to the expected
-# hub kubeconfig exits 3 — the wiring pin bites for both stub invocations.
+# 17. Stub self-test: a kubectl call without KUBECONFIG wired to the expected
+# hub kubeconfig exits 3 — the wiring pin bites for the stub invocation.
 self_out="$(env -u KUBECONFIG kubectl auth can-i create remediationrequests.kubernaut.ai --token="wiring-pin-token" 2>&1)"; self_code=$?
 if [[ "$self_code" -eq 3 && "$self_out" == *"KUBECONFIG not wired"* ]]; then
   PASS=$((PASS+1)); echo "PASS: stub self-test: unwired KUBECONFIG exits 3 (exit $self_code)"
@@ -408,7 +381,7 @@ else
   echo "  output: ${self_out//$'\n'/ | }"
 fi
 
-# 20. Harness self-test (F2): the stdin-transport assertion compares byte for
+# 18. Harness self-test (F2): the stdin-transport assertion compares byte for
 # byte — a stdin log carrying the expected body PLUS trailing garbage fails
 # the case (a substring match would pass it).
 printf '%s' "${EXPECTED_STDIN_BODY}&extra=trailing-garbage" > "$STDIN_LOG"
@@ -419,7 +392,7 @@ else
   PASS=$((PASS+1)); echo "PASS: stdin exact-match self-test: garbage-bearing log rejected"
 fi
 
-# 20b. Harness self-test: trailing newlines beyond the single here-string
+# 18b. Harness self-test: trailing newlines beyond the single here-string
 # newline also fail the match (command substitution strips them, so the old
 # comparison tolerated any number of trailing newlines).
 printf '%s\n\n\n' "$EXPECTED_STDIN_BODY" > "$STDIN_LOG"
