@@ -56,6 +56,16 @@ on:
         required: false
         type: string
         default: "300000"
+      workspace_flip:
+        # Deliberately type: string here (and boolean in the dispatch
+        # block below): owner-dispositioned plain-string form for
+        # callers; the flip export's GitHub expression accepts both —
+        # boolean (dispatch) and string (call) — via
+        # `== true || == 'true'`.
+        description: "#339 J-3..J-7 workspace leg — 'true' gates the workspace leg (skip-allowlisted without it) and flips the JOURNEY_RECORD posture line; the #310 workspace conversation host ships from the pinned origin-main console build either way"
+        required: false
+        type: string
+        default: "false"
       llm_provider:
         description: LLM provider; if supplied, must equal the repository variable
         required: false
@@ -132,6 +142,11 @@ on:
         required: false
         type: string
         default: "300000"
+      workspace_flip:
+        description: "#339 J-3..J-7 workspace leg — true gates the workspace leg (skip-allowlisted without it) and flips the JOURNEY_RECORD posture line; the #310 workspace conversation host ships from the pinned origin-main console build either way"
+        required: false
+        type: boolean
+        default: false
       llm_provider:
         description: LLM provider; if supplied, must equal the repository variable
         required: false
@@ -1001,6 +1016,21 @@ jobs:
       VERTEX_LOCATION: ${{ inputs.vertex_location || vars.LIVE_E2E_VERTEX_LOCATION }}
       LIVE_E2E_KEYCLOAK_USERNAME: sre-user
       LIVE_E2E_KEYCLOAK_PASSWORD: password
+      # #339 M-10 deny persona: reader-user is staged by setup-demo-infra's
+      # Keycloak realm (group /console-remediation-reader only — the AC-6
+      # refusal is server-side SAR against the grant). Sourced from repo
+      # variables with defaults matching the spec's own fallbacks; exported
+      # so the cell RUNS on this lane.
+      LIVE_E2E_DENY_USERNAME: ${{ vars.LIVE_E2E_DENY_USERNAME || 'reader-user' }}
+      LIVE_E2E_DENY_PASSWORD: ${{ vars.LIVE_E2E_DENY_PASSWORD || 'password' }}
+      # #339 owner disposition (2026-12-22): the workspace-leg flip surface is
+      # an origin-main build (owner-directed), not a tagged qualified release.
+      LIVE_E2E_310_WORKSPACE_FLIP: ${{ (inputs.workspace_flip == true || inputs.workspace_flip == 'true') && '1' || '' }}
+      # #174 §5 journey-record pins (JOURNEY_RECORD.md, emitted with diagnostics).
+      CONSOLE_SHA: ${{ needs.resolve-pins.outputs.console_sha }}
+      KUBERNAUT_SHA: ${{ needs.resolve-pins.outputs.kubernaut_sha }}
+      OPERATOR_SHA: ${{ needs.resolve-pins.outputs.operator_sha }}
+      SCENARIOS_SHA: ${{ needs.resolve-pins.outputs.scenarios_sha }}
       KIND_EXPERIMENTAL_PROVIDER: podman
     steps:
       - name: Checkout Console at the pinned SHA
@@ -1389,6 +1419,23 @@ jobs:
             args+=(--spoke-kubeconfig "${SPOKE_KUBECONFIG}")
           fi
           e2e/live/scripts/kind-preflight.sh "${args[@]}"
+          # #339 M-10 (owner disposition 2026-12-22): the deny persona is the
+          # SAME realm's reader-user (group /console-remediation-reader only,
+          # staged by setup-demo-infra's realm import). Fail loudly HERE —
+          # before the journey — if realm drift breaks the deny-by-default
+          # surface (persona auth, the reader group claim, the can-i writer
+          # refusal), so the cell runs rather than degrading mid-suite.
+          # Grant-surface drift detection returns when kubernaut#2934 binds
+          # reader console access in the demo lane.
+          # The setup-runtime step already exported the realm URL
+          # (LIVE_E2E_KEYCLOAK_URL, from the same manifest) — consume it
+          # here instead of re-extracting .urls.keycloak; the step-level
+          # export is unconditional, so no unset guard is needed.
+          e2e/live/scripts/kind-verify-deny-persona.sh \
+            --hub-kubeconfig "${HUB_KUBECONFIG}" \
+            --keycloak-url "${LIVE_E2E_KEYCLOAK_URL}"
+          # (the deny-persona credentials ride the job-level env:
+          # LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD)
 
       - name: Create fresh live fault fixtures
         id: fixtures
@@ -1513,6 +1560,59 @@ jobs:
           fi
           e2e/live/scripts/collect-kind-diagnostics.sh "${args[@]}"
 
+      - name: Emit the #174 §5 journey record
+        shell: bash
+        # #339 provenance for this run, emitted beside the diagnostics
+        # so the qualification record travels with the run's evidence
+        # (owner disposition 2026-12-22: the flip surface is an
+        # origin-main build, not a tagged qualified release). Own
+        # always() step with `shell: bash` (errexit + pipefail) — the
+        # neighboring diagnostics collector runs under set +e and must
+        # not swallow a record-emission failure.
+        if: always()
+        run: |
+          # Early-failure runs (checkout/build/provision) never export
+          # LIVE_E2E_DIAGNOSTICS_ROOT — derive the same root the provision
+          # step uses so the record accompanies exactly the runs whose
+          # evidence needs it (#339 wiring review).
+          DIAG_ROOT="${LIVE_E2E_DIAGNOSTICS_ROOT:-${RUNNER_TEMP}/kubernaut-console-live-${MODE}-${GITHUB_RUN_ID}/diagnostics}"
+          mkdir -p "${DIAG_ROOT}"
+          # Parity with the runtime-paths step: the diagnostics root is
+          # 0700 there; the fallback root must not be looser.
+          chmod 700 "${DIAG_ROOT}"
+          # Export the resolved root so downstream always() steps (the
+          # credentials scan) read ONE derivation instead of re-deriving it;
+          # on the normal path this re-exports the runtime-paths value
+          # unchanged, on early failures it publishes the fallback.
+          echo "LIVE_E2E_DIAGNOSTICS_ROOT=${DIAG_ROOT}" >> "${GITHUB_ENV}"
+          JOURNEY_RECORD="${DIAG_ROOT}/JOURNEY_RECORD.md"
+          FLIP_POSTURE="DISABLED — workspace leg skip-allowlisted"
+          if [[ -n "${LIVE_E2E_310_WORKSPACE_FLIP}" ]]; then
+            FLIP_POSTURE="ENABLED — the J-3..J-7 workspace leg runs against the #310 conversation host from the pinned console build"
+          fi
+          # #437 CodeRabbit round: release.yaml triggers this lane on refs/tags/*,
+          # where checkout pins the tag's commit — label those runs with the tag
+          # (provenance) instead of the origin-main posture, which stays for
+          # main-branch runs. Neither wording claims a qualified release.
+          CONSOLE_SHA_DESC="${CONSOLE_SHA} — origin-main build (owner-directed), not a tagged qualified release"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            CONSOLE_SHA_DESC="${CONSOLE_SHA} — release-gate build of tag ${GITHUB_REF#refs/tags/}"
+          fi
+          {
+            printf '# Journey Record — #339 qualification lane (#174 §5 template)\n\n'
+            printf -- '- **Run**: %s (mode: %s)\n' "${GITHUB_RUN_ID}" "${MODE}"
+            printf -- '- **Console SHA**: %s\n' "${CONSOLE_SHA_DESC}"
+            printf -- '- **Workspace flip (J-3..J-7)**: %s\n' "${FLIP_POSTURE}"
+            printf -- '- **Kubernaut pin**: %s\n' "${KUBERNAUT_SHA}"
+            printf -- '- **Operator pin**: %s\n' "${OPERATOR_SHA}"
+            printf -- '- **Demo-scenarios pin**: %s\n' "${SCENARIOS_SHA}"
+            # Role label, never the configured account name: a repo
+            # variable can override LIVE_E2E_DENY_USERNAME with a real
+            # account name, and the record must stay pseudonymous.
+            printf -- '- **Deny persona (M-10)**: reader persona — same realm, group /console-remediation-reader only (role pseudonym; credentials and account names never recorded)\n'
+            printf -- '- **kubernaut#2899**: recorded OPEN at qualification-lane authoring time — verify current state at run time\n'
+          } > "${JOURNEY_RECORD}"
+
       - name: Gather browser failure artifacts into the diagnostics tree
         # #295: Playwright's error-context.md aria snapshots and the periodic
         # screenshots (LIVE_E2E_PERIODIC_SCREENSHOTS=1) into the scanned
@@ -1547,9 +1647,15 @@ jobs:
           }
           trap cleanup_credential EXIT
           scan_paths=()
-          [[ -d "${LIVE_E2E_DIAGNOSTICS_ROOT}" ]] && scan_paths+=("${LIVE_E2E_DIAGNOSTICS_ROOT}")
-          [[ -f "${LIVE_E2E_SETUP_MANIFEST}" ]] && scan_paths+=("${LIVE_E2E_SETUP_MANIFEST}")
-          [[ -f "${LIVE_E2E_REPORT}" ]] && scan_paths+=("${LIVE_E2E_REPORT}")
+          # LIVE_E2E_DIAGNOSTICS_ROOT comes from the runtime-paths step on
+          # the normal path, or from the journey-record step's export on
+          # early failures (that step runs first and derives the fallback
+          # root) — one derivation, no re-derivation here. Guarded so a
+          # cancelled-before-record run skips the path instead of aborting
+          # on an unbound variable.
+          [[ -d "${LIVE_E2E_DIAGNOSTICS_ROOT:-}" ]] && scan_paths+=("${LIVE_E2E_DIAGNOSTICS_ROOT}")
+          [[ -f "${LIVE_E2E_SETUP_MANIFEST:-}" ]] && scan_paths+=("${LIVE_E2E_SETUP_MANIFEST}")
+          [[ -f "${LIVE_E2E_REPORT:-}" ]] && scan_paths+=("${LIVE_E2E_REPORT}")
           [[ -d "test-results" ]] && scan_paths+=("test-results")
           [[ "${#scan_paths[@]}" -gt 0 ]] || { echo "error: no live-E2E output exists to scan" >&2; exit 1; }
           secret_args=()
