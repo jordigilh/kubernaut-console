@@ -188,3 +188,27 @@ export const Streaming: Story = {
     },
   },
 };
+
+// #406: the transcript's ONLY approval surface — the durable lightweight
+// reference marker (inert; the action surface is the permission-gated
+// panel side card, never the transcript).
+export const WithApprovalRefMarker: Story = {
+  args: {
+    message: {
+      ...baseMessage,
+      text: "The recommended remediation requires human approval before execution.",
+      approvalRef: { ref: "kubernaut-system/rar-checkout-0f1a", source: "live-rar" },
+    },
+  },
+};
+
+export const WithApprovalRefMarkerResolved: Story = {
+  args: {
+    message: {
+      ...baseMessage,
+      text: "The recommended remediation requires human approval before execution.",
+      approvalRef: { ref: "kubernaut-system/rar-checkout-0f1a", source: "live-rar" },
+      approvalResolution: { name: "kubernaut-system/rar-checkout-0f1a", decision: "Approved", decidedBy: "jane.doe@acme.com" },
+    },
+  },
+};

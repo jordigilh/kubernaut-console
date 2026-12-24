@@ -56,6 +56,9 @@ describe("Chat Integration", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    // Restore any fetch stub a cell installed — a failed
+    // assertion before a cell's own cleanup must not leak the mock.
+    vi.unstubAllGlobals();
   });
 
   function setupFullJourneyStream() {
@@ -769,7 +772,7 @@ describe("Chat Integration", () => {
     // Only one user message should appear
     const userBubbles = screen.getAllByText("First message");
     expect(userBubbles.length).toBe(1);
-    // OCR round-3 39595504: a rate-limited (pre-dispatch) rejection now
+    // A rate-limited (pre-dispatch) rejection now
     // RESTORES the draft instead of silently discarding it — the second
     // message lives in the composer (toHaveValue), never as a chat bubble
     // (in jsdom queryByText DOES match the textarea, so the bubble check
@@ -849,7 +852,8 @@ describe("Chat Integration", () => {
     // Default: a success envelope for every other /mcp call (handshake,
     // kubernaut_approve, notifications).
     otherCall?: (body: { method?: string; params?: { name?: string }; id?: number }) => Response;
-  }) {    mockStreamA2A.mockImplementationOnce(async (_req: unknown, o: {
+  }) {
+    mockStreamA2A.mockImplementationOnce(async (_req: unknown, o: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
     }) => {
@@ -892,7 +896,10 @@ describe("Chat Integration", () => {
       }
       return generic(body);
     });
-    vi.spyOn(globalThis, "fetch").mockImplementation(fetchMock as never);
+    // Stub the global (restored by the file's
+    // afterEach via vi.unstubAllGlobals) instead of vi.spyOn, so a failed
+    // assertion mid-cell can never leak the mock into sibling cells.
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
     return fetchMock;
   }
 
@@ -928,11 +935,16 @@ describe("Chat Integration", () => {
 
     // The decision forwarded the FETCHED reviewed-content binding — the
     // read the reviewer saw (kubernaut#2760), never a stream-supplied token.
-    const approveCall = fetchMock.mock.calls.map((c) => {
-      const body = JSON.parse(String((c[1] as RequestInit).body)) as { method?: string; params?: { name?: string; arguments?: Record<string, unknown> } };
-      return body;
-    }).find((b) => b.method === "tools/call" && b.params?.name === "kubernaut_approve");
-    expect(approveCall).toBeDefined();
+    // OCR round-8: the probe waits — the MCP round-trip resolves
+    // asynchronously past the two timer advances.
+    let approveCall: { params?: { name?: string; arguments?: Record<string, unknown> } } | undefined;
+    await waitFor(() => {
+      approveCall = fetchMock.mock.calls.map((c) => {
+        const body = JSON.parse(String((c[1] as RequestInit).body)) as { method?: string; params?: { name?: string; arguments?: Record<string, unknown> } };
+        return body;
+      }).find((b) => b.method === "tools/call" && b.params?.name === "kubernaut_approve");
+      expect(approveCall).toBeDefined();
+    });
     expect(approveCall!.params!.arguments!.review_token).toBe(reviewToken);
     // Verify no user bubble with "Approve rar-..." (silent)
     expect(screen.queryByText("Approve rar-rr-drift-xyz")).not.toBeInTheDocument();
@@ -942,8 +954,6 @@ describe("Chat Integration", () => {
     });
     // No follow-up stream opened
     expect(mockStreamA2A).toHaveBeenCalledTimes(1);
-
-    vi.restoreAllMocks();
   });
 
   // #406: the live SSE approval_request artifact alone (no AwaitingApproval
@@ -951,13 +961,13 @@ describe("Chat Integration", () => {
   // surface (named plan residual §1 row 2: the status path is the pickup
   // contract; the payload's review_token is no longer actionable).
   it("IT-CONSOLE-406-001: a live approval_request event with no status metadata yields the marker only — no side card, no dispatch", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    fetchSpy.mockImplementation(() => Promise.resolve(
+    const fetchSpy = vi.fn(() => Promise.resolve(
       new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "ok" }] } }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       })
     ));
+    vi.stubGlobal("fetch", fetchSpy as unknown as typeof fetch);
 
     mockStreamA2A.mockImplementationOnce(async (_req, opts: {
       onEvent?: (event: unknown) => void;
@@ -995,6 +1005,13 @@ describe("Chat Integration", () => {
       expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
       expect(screen.getByText("rar-sse-only")).toBeInTheDocument();
     });
+    // Settle before the negative assertions: a deferred read (a debounced
+    // effect after the marker renders) must not slip past a transient
+    // check (OCR round-2).
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await Promise.resolve();
+    });
     // No action surface of any kind; no approval read was even attempted.
     expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
@@ -1004,8 +1021,6 @@ describe("Chat Integration", () => {
       return body.params?.name === "kubernaut_get_approval_request" || body.params?.name === "kubernaut_approve";
     });
     expect(rarRead).toBe(false);
-
-    fetchSpy.mockRestore();
   });
 
   // AU-2/SI-4: InvestigationContext banner wiring — proves RR ID flows from
@@ -1380,8 +1395,6 @@ describe("Chat Integration", () => {
     expect(body.params.arguments.reason).toContain("Reviewed by");
     // kubernaut#2760: the decision binds to the FETCHED reviewed content.
     expect(body.params.arguments.review_token).toBe(reviewToken);
-
-    vi.restoreAllMocks();
   });
 
   // AU-2: On MCP success, local confirmation shown and NO follow-up A2A stream opened
@@ -1412,8 +1425,6 @@ describe("Chat Integration", () => {
     });
     // No follow-up A2A stream opened
     expect(mockStreamA2A).toHaveBeenCalledTimes(1);
-
-    vi.restoreAllMocks();
   });
 
   // SI-10: On MCP failure, error shown and NO follow-up sent
@@ -1458,8 +1469,6 @@ describe("Chat Integration", () => {
 
     // SI-10: NO follow-up A2A message sent (only initial stream call)
     expect(mockStreamA2A).toHaveBeenCalledTimes(1);
-
-    vi.restoreAllMocks();
   });
 
   // AC-6: Decline calls MCP with "Rejected" decision
@@ -1502,8 +1511,6 @@ describe("Chat Integration", () => {
     const body = JSON.parse((mcpCall![1] as RequestInit).body as string);
     expect(body.params.arguments.decision).toBe("Rejected");
     expect(body.params.arguments.review_token).toBe(reviewToken);
-
-    vi.restoreAllMocks();
   });
 
   /**

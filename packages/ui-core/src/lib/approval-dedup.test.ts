@@ -1,6 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { findApprovalMessageIndex, hasRenderedApprovalMarker } from "./approval-dedup";
-import type { ChatMessage } from "../hooks/useChat";
+import {
+  applyApprovalMarkerWrite,
+  applyApprovalResolutionWrite,
+  findApprovalMessageIndex,
+  hasRenderedApprovalMarker,
+} from "./approval-dedup";
+import type { ApprovalResolution, ChatMessage } from "../hooks/useChat";
 import type { ApprovalRefMarker } from "./approval-ref";
 
 function agentMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
@@ -17,6 +22,12 @@ function agentMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
 // transcript never carries the approval card itself.
 function markerOf(ref: string): ApprovalRefMarker {
   return { ref, source: "live-rar" };
+}
+
+// The RESTORED-corner cells use the session-approval-ref
+// source — restored markers are what those cells claim to exercise.
+function restoredMarkerOf(ref: string): ApprovalRefMarker {
+  return { ref, source: "session-approval-ref" };
 }
 
 describe("findApprovalMessageIndex", () => {
@@ -78,12 +89,12 @@ describe("hasRenderedApprovalMarker (#295 watchdog-disarm predicate, #406 rekey)
     expect(hasRenderedApprovalMarker(messages, undefined)).toBe(false);
   });
 
-  it("UT-CONSOLE-406-032: a RESTORED marker never disarms a subsequent live RR's watchdog (review finding 8)", () => {
+  it("UT-CONSOLE-406-032: a RESTORED marker never disarms a subsequent live RR's watchdog (owner-ruled adjacency residual corner)", () => {
     // Restored marker whose rrId was never re-observed live: it can never
     // match the new live RR, and its position precedes the first send that
     // established the live RR.
     const messages = [
-      agentMessage({ id: "restored-marker", rrId: "rr-old", approvalRef: markerOf("rar-old") }),
+      agentMessage({ id: "restored-marker", rrId: "rr-old", approvalRef: restoredMarkerOf("rar-old") }),
       { id: "user-1", role: "user" as const, text: "investigate the new incident", timestamp: 1 },
       agentMessage({ id: "turn-1", rrId: "rr-new" }),
     ];
@@ -95,7 +106,7 @@ describe("hasRenderedApprovalMarker (#295 watchdog-disarm predicate, #406 rekey)
     // user message after it. Disarm still requires a live effectiveRrId —
     // which only a live stream (a send) establishes, and a send appends a
     // user message AFTER the marker, flipping the corner back to safe.
-    const messages = [agentMessage({ id: "restored-tail", approvalRef: markerOf("rar-old") })];
+    const messages = [agentMessage({ id: "restored-tail", approvalRef: restoredMarkerOf("rar-old") })];
     expect(hasRenderedApprovalMarker(messages, undefined)).toBe(false);
     const afterSend = [
       ...messages,
@@ -105,6 +116,15 @@ describe("hasRenderedApprovalMarker (#295 watchdog-disarm predicate, #406 rekey)
     expect(hasRenderedApprovalMarker(afterSend, "rr-new")).toBe(false);
   });
 
+  it("UT-CONSOLE-406-035: a transcript with NO user message never disarms via the rrId-less arm (the `i >= -1` degeneracy corner)", () => {
+    // Contrived shape (a marker with no turn on record): the rrId-less
+    // arm requires an existing user turn; a live RR without one cannot
+    // exist (a send both appends the user message and establishes the
+    // RR), so this guard is pure fail-closed hardening.
+    const messages = [agentMessage({ id: "orphan-marker", approvalRef: markerOf("rar-orphan") })];
+    expect(hasRenderedApprovalMarker(messages, "rr-live")).toBe(false);
+  });
+
   it("UT-CONSOLE-406-034: a prior LIVE turn's rrId-less marker does not disarm the current turn (stale-marker corner, review round 2)", () => {
     const messages = [
       agentMessage({ id: "turn-1", approvalRef: markerOf("rar-stale") }),
@@ -112,5 +132,157 @@ describe("hasRenderedApprovalMarker (#295 watchdog-disarm predicate, #406 rekey)
       agentMessage({ id: "turn-2", rrId: "rr-live" }),
     ];
     expect(hasRenderedApprovalMarker(messages, "rr-live")).toBe(false);
+  });
+});
+
+describe("applyApprovalMarkerWrite (#406 REFACTOR — the skip/converge/guard/append ladder)", () => {
+  const write = (messages: ChatMessage[], rarName: string, agentMsgId = "turn-1", appendRrId?: string) =>
+    applyApprovalMarkerWrite(messages, { rarName, agentMsgId, appendRrId });
+
+  it("UT-CONSOLE-406-060: IDEMPOTENT — an existing marker for this RAR anywhere is a no-op (same array reference)", () => {
+    const messages = [agentMessage({ id: "approval-rar-1", approvalRef: markerOf("rar-1") })];
+    expect(write(messages, "rar-1")).toBe(messages);
+  });
+
+  it("UT-CONSOLE-406-061: RESOLUTION-FIRST convergence — the marker lands on the message carrying this RAR's resolution", () => {
+    const messages = [agentMessage({ id: "turn-1", approvalResolution: { name: "rar-1", decision: "Approved" } })];
+    const out = write(messages, "rar-1");
+    expect(out[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    expect(out[0].approvalResolution?.decision).toBe("Approved");
+  });
+
+  it("UT-CONSOLE-406-062: never clobbers a DIFFERENT RAR's marker on the active message — appends this RAR's marker with the live RR identity", () => {
+    const messages = [agentMessage({ id: "turn-1", approvalRef: markerOf("rar-other") })];
+    const out = write(messages, "rar-1", "turn-1", "rr-live");
+    expect(out).toHaveLength(2);
+    expect(out[0].approvalRef?.ref).toBe("rar-other");
+    expect(out[1]).toMatchObject({ id: "approval-rar-1", rrId: "rr-live", approvalRef: { ref: "rar-1", source: "live-rar" } });
+  });
+
+  it("UT-CONSOLE-406-063: active-message stamp when the turn message is marker-free", () => {
+    const messages = [agentMessage({ id: "turn-1" })];
+    const out = write(messages, "rar-1");
+    expect(out).toHaveLength(1);
+    expect(out[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+  });
+});
+
+describe("applyApprovalResolutionWrite (#406 REFACTOR — the host-guard/append ladder)", () => {
+  const resolution = (name: string, decision: "Approved" | "Rejected" = "Approved"): ApprovalResolution =>
+    ({ name, decision, decidedBy: "reviewer@acme.com" });
+  const write = (messages: ChatMessage[], res: import("../hooks/useChat").ApprovalResolution, agentMsgId = "turn-1") =>
+    applyApprovalResolutionWrite(messages, agentMsgId, res);
+
+  it("UT-CONSOLE-406-064: converges onto the marker message", () => {
+    const messages = [agentMessage({ id: "approval-rar-1", approvalRef: markerOf("rar-1") })];
+    const out = write(messages, resolution("rar-1"));
+    expect(out[0].approvalResolution?.decision).toBe("Approved");
+  });
+
+  it("UT-CONSOLE-406-065: never clobbers a DIFFERENT RAR's resolution on the marker message — appends a dedicated resolution message", () => {
+    const messages = [agentMessage({ id: "approval-rar-1", approvalRef: markerOf("rar-1"), approvalResolution: resolution("rar-other") })];
+    const out = write(messages, resolution("rar-1"));
+    expect(out).toHaveLength(2);
+    expect(out[0].approvalResolution?.name).toBe("rar-other");
+    expect(out[1]).toMatchObject({ id: "approval-resolution-rar-1", approvalResolution: { name: "rar-1" } });
+  });
+
+  it("UT-CONSOLE-406-066: falls back to the active message when no marker exists (pre-#406 behavior)", () => {
+    const messages = [agentMessage({ id: "turn-1" })];
+    const out = write(messages, resolution("rar-1"));
+    expect(out).toHaveLength(1);
+    expect(out[0].approvalResolution?.name).toBe("rar-1");
+  });
+
+  it("UT-CONSOLE-406-067: never clobbers a different RAR's resolution on the ACTIVE message either", () => {
+    const messages = [agentMessage({ id: "turn-1", approvalResolution: resolution("rar-other") })];
+    const out = write(messages, resolution("rar-1"));
+    expect(out).toHaveLength(2);
+    expect(out[0].approvalResolution?.name).toBe("rar-other");
+    expect(out[1].approvalResolution?.name).toBe("rar-1");
+  });
+});
+
+describe("applyApprovalMarkerWrite — status-path arms (status-path arms)", () => {
+  it("UT-CONSOLE-406-068: RR-CONVERGE — the status path stamps the rr-bound turn message, adopting the RR id when missing", () => {
+    const messages = [agentMessage({ id: "turn-1", rrId: "rr-live" })];
+    const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1", convergeRrId: "rr-live", appendRrId: "rr-live" });
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ rrId: "rr-live", approvalRef: { ref: "rar-1", source: "live-rar" } });
+  });
+
+  it("UT-CONSOLE-406-069: RESOLUTION-FIRST convergence is shared by the status path — a resolution that arrived before any marker takes the marker (the round-6 MED gap)", () => {
+    const messages = [
+      agentMessage({ id: "turn-1", rrId: "rr-live", approvalResolution: { name: "rar-1", decision: "Approved" } }),
+    ];
+    const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1", convergeRrId: "rr-live", appendRrId: "rr-live" });
+    expect(out).toHaveLength(1);
+    expect(out[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    expect(out[0].approvalResolution?.decision).toBe("Approved");
+  });
+
+  it("UT-CONSOLE-406-070: a different RAR's marker on the rr-bound message appends this RAR's marker (second approval on the same RR)", () => {
+    const messages = [agentMessage({ id: "turn-1", rrId: "rr-live", approvalRef: markerOf("rar-other") })];
+    const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1", convergeRrId: "rr-live", appendRrId: "rr-live" });
+    expect(out).toHaveLength(2);
+    expect(out[1]).toMatchObject({ rrId: "rr-live", approvalRef: { ref: "rar-1" } });
+  });
+});
+
+describe("applyApprovalResolutionWrite — idempotency and host guards (idempotency and host guards)", () => {
+  const resolution = (name: string): ApprovalResolution =>
+    ({ name, decision: "Approved", decidedBy: "reviewer@acme.com" });
+
+  it("UT-CONSOLE-406-071: a re-delivered resolution for this RAR is a same-reference no-op (idempotency parity with the marker write)", () => {
+    const messages = [agentMessage({ id: "approval-rar-1", approvalRef: markerOf("rar-1"), approvalResolution: resolution("rar-1") })];
+    expect(applyApprovalResolutionWrite(messages, "turn-1", resolution("rar-1"))).toBe(messages);
+  });
+
+  it("UT-CONSOLE-406-072: the active-message fallback refuses to pair a resolution with a DIFFERENT RAR's marker — appends a dedicated message", () => {
+    const messages = [agentMessage({ id: "turn-1", approvalRef: markerOf("rar-other") })];
+    const out = applyApprovalResolutionWrite(messages, "turn-1", resolution("rar-1"));
+    expect(out).toHaveLength(2);
+    expect(out[0].approvalRef?.ref).toBe("rar-other");
+    expect(out[0].approvalResolution).toBeUndefined();
+    expect(out[1].approvalResolution?.name).toBe("rar-1");
+  });
+});
+
+describe("applyApprovalResolutionWrite / applyApprovalMarkerWrite — round-8 boundary probes", () => {
+  const resolution = (name: string): ApprovalResolution =>
+    ({ name, decision: "Approved", decidedBy: "reviewer@acme.com" });
+
+  it("UT-CONSOLE-406-073: a re-delivered resolution that previously took the APPEND arm is a no-op — no duplicate resolution messages", () => {
+    const messages = [agentMessage({ id: "turn-1", approvalRef: markerOf("rar-other"), approvalResolution: resolution("rar-other") })];
+    const first = applyApprovalResolutionWrite(messages, "turn-1", resolution("rar-1"));
+    expect(first).toHaveLength(2);
+    // The unpairable resolution landed on its own message; a re-delivery
+    // must not append a second copy.
+    expect(applyApprovalResolutionWrite(first, "turn-1", resolution("rar-1"))).toBe(first);
+  });
+
+  it("UT-CONSOLE-406-074: the marker write prefers the MOST RECENT same-ref resolution message (findLastIndex direction parity)", () => {
+    const messages = [
+      agentMessage({ id: "old", approvalResolution: resolution("rar-1") }),
+      agentMessage({ id: "new", approvalResolution: resolution("rar-1") }),
+    ];
+    const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1" });
+    expect(out[1].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    expect(out[0].approvalRef).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-406-075: the resolution write prefers the MOST RECENT marker message (findLastIndex direction parity)", () => {
+    const messages = [
+      agentMessage({ id: "approval-rar-1-old", approvalRef: markerOf("rar-1") }),
+      agentMessage({ id: "approval-rar-1-new", approvalRef: markerOf("rar-1") }),
+    ];
+    const out = applyApprovalResolutionWrite(messages, "turn-1", resolution("rar-1"));
+    expect(out[0].approvalResolution).toBeUndefined();
+    expect(out[1].approvalResolution?.name).toBe("rar-1");
+  });
+
+  it("UT-CONSOLE-406-076: a RESTORED marker with the same ref suppresses the live duplicate (D10 conversation-scoped idempotency)", () => {
+    const messages = [agentMessage({ id: "restored", rrId: "rr-old", approvalRef: restoredMarkerOf("rar-1") })];
+    expect(applyApprovalMarkerWrite(messages, { rarName: "rar-1", agentMsgId: "turn-1" })).toBe(messages);
   });
 });

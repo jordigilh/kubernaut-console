@@ -2353,6 +2353,9 @@ describe("useChat", () => {
       const agentMsg = result.current.messages.find(m => m.role === "agent")!;
       expect(agentMsg.approvalRef!.ref).toBe("rar-rr-gitops-drift-abc123");
       expect(agentMsg.approvalRef!.source).toBe("live-rar");
+      // "ONLY the marker" (OCR round-3): no resolution and no leftover
+      // approval content rides along.
+      expect(agentMsg.approvalResolution).toBeUndefined();
     });
 
     it("UT-CONSOLE-CHAT-035: parses approval_request_resolved and sets approvalResolution", async () => {
@@ -2425,7 +2428,6 @@ describe("useChat", () => {
       vi.useRealTimers();
       const { streamA2A: streamFn } = await import("../lib/a2a-client");
       const mockedStream = vi.mocked(streamFn);
-
       const artifact = () => ({
         kind: "status-update",
         taskId: "t1",
@@ -2443,35 +2445,42 @@ describe("useChat", () => {
         metadata: { type: "approval_request" },
       });
 
-      mockedStream.mockImplementation(async (_req, opts: {
+      const artifactTurn = () => mockedStream.mockImplementationOnce(async (_req, opts: {
         onEvent?: (event: unknown) => void;
         onComplete?: () => void;
       }) => {
         opts.onEvent?.(artifact());
-        opts.onEvent?.(artifact());
         opts.onComplete?.();
       });
+      artifactTurn();
+      artifactTurn();
 
       const { result } = renderHook(() => useTestChat());
-      await act(async () => { await result.current.sendMessage("test"); });
-
+      // Turn 1 establishes the marker; turn 2 delivers the SAME RAR's
+      // artifact onto a DIFFERENT active message — the guard (not a
+      // same-message overwrite) must keep the count at one. Without the
+      // guard, turn 2's active message would carry a second marker.
+      await act(async () => { await result.current.sendMessage("first"); });
       await waitFor(() => {
         expect(result.current.messages.filter(m => m.approvalRef?.ref === "rar-dup")).toHaveLength(1);
       });
+      await new Promise((r) => setTimeout(r, 600));
+      await act(async () => { await result.current.sendMessage("second"); });
+      expect(result.current.messages.filter(m => m.approvalRef?.ref === "rar-dup")).toHaveLength(1);
+      // The marker stays on turn 1's message; turn 2's active message is
+      // marker-free.
+      const lastAgent = result.current.messages.filter(m => m.role === "agent").at(-1)!;
+      expect(lastAgent.approvalRef).toBeUndefined();
     });
 
     it("UT-CONSOLE-406-041: approval_request_resolved converges onto the MARKER message, not the active turn (review finding 3 — the fetch-appended marker corner)", async () => {
       vi.useRealTimers();
       const { streamA2A: streamFn } = await import("../lib/a2a-client");
       const mockedStream = vi.mocked(streamFn);
-      let sendCount = 0;
-
-      mockedStream.mockImplementation(async (_req, opts: {
+      mockedStream.mockImplementationOnce(async (_req, opts: {
         onEvent?: (event: unknown) => void;
         onComplete?: () => void;
       }) => {
-        sendCount += 1;
-        if (sendCount === 1) {
           // Turn 1: the approval marker lands on turn 1's agent message.
           opts.onEvent?.({
             kind: "status-update",
@@ -2490,8 +2499,11 @@ describe("useChat", () => {
             metadata: { type: "approval_request" },
           });
           opts.onComplete?.();
-          return;
-        }
+      });
+      mockedStream.mockImplementationOnce(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
         // Turn 2: the resolution arrives while turn 2 is the active agent
         // message — it must land on TURN 1's marker message, so the
         // transcript marker and the side card both show it.
@@ -2530,6 +2542,75 @@ describe("useChat", () => {
       const lastAgent = result.current.messages.filter(m => m.role === "agent").at(-1)!;
       expect(lastAgent.approvalRef).toBeUndefined();
       expect(lastAgent.approvalResolution).toBeUndefined();
+    });
+
+    it("UT-CONSOLE-406-042: resolution-FIRST ordering converges — the later approval_request marker lands on the resolution's message (OCR round-1, the other #115 direction)", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+      mockedStream.mockImplementationOnce(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+          // Turn 1: the RESOLUTION arrives with no marker on record (the
+          // approval_request artifact was missed — the fetch-first or
+          // dropped-artifact ordering). It takes the active-message
+          // fallback.
+          opts.onEvent?.({
+            kind: "status-update",
+            taskId: "t1",
+            contextId: "ctx-1",
+            status: {
+              state: "working",
+              message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+                name: "rar-res-first",
+                decision: "Approved",
+                decidedBy: "reviewer@acme.com",
+              }) }] },
+            },
+            metadata: { type: "approval_request_resolved" },
+          });
+          opts.onComplete?.();
+      });
+      mockedStream.mockImplementationOnce(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        // Turn 2: the approval_request artifact arrives late — its marker
+        // must converge onto turn 1's resolution message, never split the
+        // pair across messages.
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "t2",
+          contextId: "ctx-1",
+          status: {
+            state: "working",
+            message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+              name: "rar-res-first",
+              confidence: 0.9,
+              confidenceLevel: "High",
+              reason: "Late artifact",
+              requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            }) }] },
+          },
+          metadata: { type: "approval_request" },
+        });
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("first"); });
+      await waitFor(() => {
+        expect(result.current.messages.some(m => m.approvalResolution?.name === "rar-res-first")).toBe(true);
+      });
+      await new Promise((r) => setTimeout(r, 600));
+      await act(async () => { await result.current.sendMessage("second"); });
+      await waitFor(() => {
+        const paired = result.current.messages.find(m => m.approvalRef?.ref === "rar-res-first")!;
+        expect(paired.approvalResolution?.decision).toBe("Approved");
+      });
+      // Exactly one marker message, carrying the pair together.
+      expect(result.current.messages.filter(m => m.approvalRef?.ref === "rar-res-first")).toHaveLength(1);
     });
   });
 

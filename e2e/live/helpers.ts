@@ -252,12 +252,28 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * server-side, not a console bug.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
+  // Wait for the marker first (the approval fact is on record). The
+  // marker budget is the caller's timeout; the side-card probe below uses
+  // the SAME budget (an asymmetric race budget could read a
+  // slow-but-authorized read as denial).
   try {
-    await expect(page.getByTestId("approval-ref-marker")).toBeVisible({ timeout });
-    await expect(page.getByRole("button", { name: "Approve" })).not.toBeVisible({ timeout });
-    return true;
+    await page.getByTestId("approval-ref-marker").waitFor({ state: "visible", timeout });
   } catch {
     return false;
+  }
+  // #406: absence of the Approve button is only evidence of
+  // denial once an in-flight read had its chance — give the side card a
+  // fresh positive probe budget; a slow-but-successful read must not read
+  // as an RBAC regression. MOUNT CONSTRAINT (ADR-014 Rev 1 rule 6): this
+  // helper is only valid on the PANEL mount — the detached popover never
+  // renders decision controls, so a popover view of an authorized session
+  // would read as denied. The live specs drive the investigations screen
+  // (panel), where the side card renders.
+  try {
+    await page.getByRole("button", { name: "Approve" }).waitFor({ state: "visible", timeout });
+    return false;
+  } catch {
+    return true;
   }
 }
 
@@ -299,7 +315,11 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
-  if (await isApprovalDenied(page, 2_000)) {
+  // A 2s marker budget was too tight for the SSE artifact to
+  // land after the 30s gate wait — give the denied-symptom probe a real
+  // budget (the side-card re-probe inside isApprovalDenied then protects
+  // an authorized slow read).
+  if (await isApprovalDenied(page, 10_000)) {
     // #406: the denied symptom is "marker visible, no Approve button". An
     // authorized persona passes through exactly that window between the
     // live approval_request artifact (marker) and the

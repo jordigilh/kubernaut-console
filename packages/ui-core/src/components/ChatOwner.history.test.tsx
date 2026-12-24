@@ -283,7 +283,8 @@ it("IT-CONSOLE-167-008: operational handlers refuse in the restored state and st
 });
 
 // ASVS V5.1: tampered decision-critical content is rejected at restore.
-it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
+it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable");
   localStorage.setItem(derived.snapshot, JSON.stringify({
     version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
@@ -321,13 +322,17 @@ it("IT-CONSOLE-406-003: a restored transcript renders the approval reference mar
   render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument());
   expect(screen.getByText("rar-restored")).toBeInTheDocument();
+  // Restored content drives no live reads (D10) — BOTH the status
+  // subscription and the MCP path, matching the sibling restore tests
+  // (IT-CONSOLE-167-001/003).
+  expect(subscribeRRStatus).not.toHaveBeenCalled();
+  expect(callMcpTool).not.toHaveBeenCalled();
   // No action surface of any kind resurrects from the snapshot: the side
   // card renders only from a live verified read, and no approval MCP call
   // is dispatched for restored content.
   expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /decline/i })).not.toBeInTheDocument();
-  expect(callMcpTool).not.toHaveBeenCalled();
 });
 
 // Round-2 review finding: owners without history (page-memory, degraded

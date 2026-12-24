@@ -86,6 +86,15 @@ describe("approvalRefMarkerFromSessionEventPayload", () => {
     expect(approvalRefMarkerFromSessionEventPayload({ approval_ref: 42 })).toBeNull();
     expect(approvalRefMarkerFromSessionEventPayload(undefined)).toBeNull();
     expect(approvalRefMarkerFromSessionEventPayload(null)).toBeNull();
+    // Near-miss shapes: non-string object/array payloads are
+    // never candidates.
+    expect(approvalRefMarkerFromSessionEventPayload({ approval_ref: {} })).toBeNull();
+    expect(approvalRefMarkerFromSessionEventPayload({ approval_ref: [] })).toBeNull();
+  });
+
+  it("UT-CONSOLE-406-017b: a whitespace-only approval_ref IS a candidate (opaque server-owned ids are never trimmed — pinned at the projection level)", () => {
+    expect(approvalRefMarkerFromSessionEventPayload({ approval_ref: " " }))
+      .toEqual({ ref: " ", source: "session-approval-ref" });
   });
 });
 
@@ -98,5 +107,10 @@ describe("isApprovalRefMarker (persisted/restored shape)", () => {
     expect(isApprovalRefMarker({ ref: "rar-1" })).toBe(false);
     expect(isApprovalRefMarker("rar-1")).toBe(false);
     expect(isApprovalRefMarker(null)).toBe(false);
+    // The source set is CASE-SENSITIVE and whitespace-exact —
+    // near-miss variants are rejected, never normalized.
+    expect(isApprovalRefMarker({ ref: "rar-1", source: "live-RAR" })).toBe(false);
+    expect(isApprovalRefMarker({ ref: "rar-1", source: " live-rar" })).toBe(false);
+    expect(isApprovalRefMarker({ ref: "rar-1", source: "Live-rar" })).toBe(false);
   });
 });

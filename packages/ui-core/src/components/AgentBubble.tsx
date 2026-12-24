@@ -193,13 +193,18 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
               This decision requires human approval. Reference: <code>{message.approvalRef!.ref}</code>.
               {" "}Review and decide in the Approvals console.
             </p>
-            {message.approvalResolution && (
-              <p className="kn-approval-ref-resolution" data-testid="approval-ref-resolution">
-                {message.approvalResolution.decision}
-                {message.approvalResolution.decidedBy ? ` by ${message.approvalResolution.decidedBy}` : ""}.
-              </p>
-            )}
           </div>
+        )}
+
+        {message.approvalResolution && (
+          // Rendered independently of the marker (OCR round-3): the
+          // resolution's convergence fallback can land it on a message
+          // that carries no marker — an orphaned resolution must still
+          // surface, never vanish.
+          <p className="kn-approval-ref-resolution" data-testid="approval-ref-resolution">
+            {message.approvalResolution.decision}
+            {message.approvalResolution.decidedBy ? ` by ${message.approvalResolution.decidedBy}` : ""}.
+          </p>
         )}
 
         {message.phase === "verifying" && message.stabilizationWindow && message.stabilizationWindow > 0 && (

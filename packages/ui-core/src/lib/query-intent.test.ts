@@ -31,4 +31,26 @@ describe("query-intent", () => {
     ];
     expect(isInvestigationEngaged(messages)).toBe(true);
   });
+
+  // #406: the approval reference MARKER keeps the turn
+  // investigation-engaged — the arm was rekeyed from the retired
+  // `approvalRequest`; both directions are pinned so a regression (swap
+  // back or drop) fails a cell.
+  it("UT-CONSOLE-406-050: a marker-bearing agent turn is investigation-engaged", () => {
+    const messages: ChatMessage[] = [
+      { id: "1", role: "user", text: "list active alerts", timestamp: 1 },
+      { id: "2", role: "agent", text: "", timestamp: 2, approvalRef: { ref: "rar-1", source: "live-rar" } },
+    ];
+    expect(isInvestigationEngaged(messages)).toBe(true);
+  });
+
+  it("UT-CONSOLE-406-051: a pre-#406 message carrying only the retired approvalRequest shape is NOT engaged (the arm keys on the marker)", () => {
+    const messages = [
+      { id: "1", role: "user", text: "list active alerts", timestamp: 1 },
+      // Simulated legacy in-memory shape (the ChatMessage type no longer
+      // carries it; the cast stands in for a stale runtime object).
+      { id: "2", role: "agent", text: "", timestamp: 2, approvalRequest: { name: "rar-1" } },
+    ] as unknown as ChatMessage[];
+    expect(isInvestigationEngaged(messages)).toBe(false);
+  });
 });

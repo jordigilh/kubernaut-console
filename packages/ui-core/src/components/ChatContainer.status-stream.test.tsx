@@ -1109,6 +1109,109 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
+  // #406 (OCR round-2): a SECOND RAR on the same RR gets its OWN marker
+  // message — the convergence bail is idempotent only for THIS RAR's
+  // marker, so both markers render, both pair with their resolutions, and
+  // the side card's resolution derivation stays correct for each.
+  it("IT-CONSOLE-406-005: a second RAR on the same RR appends its own marker; each RAR's resolution pairs with its own marker", async () => {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let fetchCount = 0;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        fetchCount += 1;
+        return Promise.resolve({ result: { content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: `kubernaut-system/rar-two-${fetchCount}`, namespace: "kubernaut-system" },
+          confidence: 0.9,
+          confidence_level: "High",
+          reason: `Second RAR ${fetchCount}`,
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-two-1" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("kubernaut-system/rar-two-1")).toBeInTheDocument();
+    });
+    // The same RR reports a SECOND approval request.
+    await act(async () => {
+      statusOpts?.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-two-2" });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByText("kubernaut-system/rar-two-2")).toBeInTheDocument();
+    });
+    // Both markers render — the second did not overwrite or bail on the
+    // first (the old `if (prev[idx].approvalRef) return prev` bail would
+    // have suppressed it).
+    expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(2);
+    // The side card shows the SECOND (latest) RAR's content.
+    expect(screen.getByTestId("approval-side-card")).toHaveTextContent("Second RAR 2");
+
+    // OCR round-3: each RAR's resolution pairs with its OWN marker — the
+    // FIRST RAR's resolution event lands on ITS marker (the second's stays
+    // resolution-free), so each side-card resolution derivation stays
+    // per-RAR correct.
+    mockStreamA2A.mockImplementationOnce(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t3",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+            name: "kubernaut-system/rar-two-1",
+            decision: "Approved",
+            decidedBy: "reviewer@acme.com",
+          }) }] },
+        },
+        metadata: { type: "approval_request_resolved" },
+      });
+      opts.onComplete?.();
+    });
+
+    // The send rate-limit (useChat's 500ms window) is fake-clock time —
+    // advance past it before the third send.
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "and now?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Approved by reviewer@acme.com/i)).toBeInTheDocument();
+    });
+    // Exactly ONE resolution rendered — PAIRED with rar-two-1's marker
+    // (OCR round-6: assert the pairing, not just the count): the resolution
+    // paragraph renders inside rar-two-1's agent row, and rar-two-2's row
+    // carries none.
+    const resolutionRow = screen.getByText(/Approved by reviewer@acme.com/i).closest(".kn-agent-content")!;
+    expect(resolutionRow.textContent).toContain("kubernaut-system/rar-two-1");
+    expect(resolutionRow.textContent).not.toContain("kubernaut-system/rar-two-2");
+    expect(screen.getAllByTestId("approval-ref-resolution")).toHaveLength(1);
+  });
+
   it("IT-CONSOLE-BANNER-007: AwaitingApproval overrides remediation phase (ratchet bypass) [#23]", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
@@ -1256,6 +1359,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // user without approval rights never sees approval UI), no error.
     await waitFor(() => {
       expect(mockCallMcpTool).toHaveBeenCalledWith("kubernaut_get_approval_request", { rar_id: "kubernaut-system/rar-test-denied" }, expect.anything());
+    });
+    // Settle before the negatives so an asynchronously-denied read cannot
+    // render transient UI after the check (OCR round-3: microtask flushes
+    // alone don't cover timer-scheduled work under fake timers — advance
+    // the clock short of the 30s watchdog cadence).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await Promise.resolve();
     });
     expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
     expect(screen.queryByTestId("approval-ref-marker")).not.toBeInTheDocument();

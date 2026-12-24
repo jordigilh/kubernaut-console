@@ -1,4 +1,4 @@
-import type { ChatMessage } from "../hooks/useChat";
+import type { ChatMessage, ApprovalResolution } from "../hooks/useChat";
 
 /**
  * Finds the message that should hold the approval marker for a given RAR,
@@ -30,7 +30,10 @@ import type { ChatMessage } from "../hooks/useChat";
  * attached to them (predates rrId being set, or came from a source that
  * doesn't set it). #406: the convergence key is the approval reference
  * MARKER (`approvalRef.ref` — the live-rar candidate is the RAR name);
- * the transcript never carries the approval card itself.
+ * the transcript never carries the approval card itself. Both branches
+ * converge on the MOST RECENT matching message — a mixed direction could
+ * converge a later fetch onto an older message while the artifact path
+ * updates the newer one.
  *
  * Returns the index of the message to update in place, or -1 if a brand
  * new message should be appended (no existing message ties back to this
@@ -45,7 +48,7 @@ export function findApprovalMessageIndex(
     const byRrId = messages.findLastIndex((m) => m.role === "agent" && m.rrId === rrId);
     if (byRrId !== -1) return byRrId;
   }
-  return messages.findIndex((m) => m.approvalRef?.ref === rarName);
+  return messages.findLastIndex((m) => m.approvalRef?.ref === rarName);
 }
 
 /**
@@ -70,8 +73,144 @@ export function hasRenderedApprovalMarker(
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === "user") { lastUserIdx = i; break; }
   }
+  // An rrId-less marker can only count as CURRENT-TURN when a
+  // turn exists — with NO user message at all, `i >= lastUserIdx` would
+  // degenerate to `i >= -1` (true for every index) and disarm the
+  // watchdog off a marker that provably predates every turn on record.
+  // A live RR implies a send implies a user message, so requiring one
+  // here never blocks the legitimate disarm (pinned by UT-030b).
   return messages.some((m, i) =>
     m.role === "agent" && m.approvalRef !== undefined &&
-    (m.rrId === effectiveRrId || (m.rrId === undefined && i >= lastUserIdx)),
+    (m.rrId === effectiveRrId || (m.rrId === undefined && lastUserIdx !== -1 && i >= lastUserIdx)),
   );
+}
+
+/**
+ * #406: the transcript-side
+ * approval MARKER write — ONE skip/converge/guard/append ladder shared by
+ * BOTH producers (useChat's live `approval_request` artifact and
+ * ChatContainer's status-path fetch), so no producer can drift. Pure:
+ * returns the next message list (same reference on no-op), never mutates.
+ *
+ * Arms, in order:
+ * 1. IDEMPOTENT — a marker for this RAR anywhere (either path already
+ *    converged it) is a no-op (console#115 either-order race).
+ * 2. RESOLUTION-FIRST convergence — when the resolution arrived before
+ *    any marker, the marker lands on the message already carrying this
+ *    RAR's resolution so the pair never splits across messages.
+ * 3. RR-CONVERGE (status-path producers) — findApprovalMessageIndex by
+ *    the live RR identity stamps the rr-bound turn message (adopting the
+ *    RR id when missing), never clobbering a different RAR's marker.
+ * 4. ACTIVE-MESSAGE stamp (live-artifact producers) — the turn's own
+ *    agent message, same no-clobber guard.
+ * 5. Append a dedicated marker message carrying the live RR identity
+ *    (watchdog/disarm and resolution pairing key on it).
+ */
+export interface ApprovalMarkerWriteOptions {
+  rarName: string;
+  /** The live artifact producer's turn message (arm 4). */
+  agentMsgId?: string;
+  /** The status-path producer's live RR identity — drives arm 3 (converge). */
+  convergeRrId?: string;
+  /** Rides the appended marker message (arm 5) for both producers. */
+  appendRrId?: string;
+}
+export function applyApprovalMarkerWrite(
+  messages: ChatMessage[],
+  options: ApprovalMarkerWriteOptions,
+): ChatMessage[] {
+  const { rarName, agentMsgId, convergeRrId, appendRrId } = options;
+  const marker: { ref: string; source: "live-rar" } = { ref: rarName, source: "live-rar" };
+  // Arm 1 — idempotent (same reference: setMessages bails out of re-render).
+  // Conversation-scoped by design (D10): restored and live content coexist
+  // in ONE conversation's transcript, and a marker for this RAR — live or
+  // restored — means the approval fact is already on record; a second
+  // marker (whatever its producer) is a duplicate, never new information.
+  if (messages.some((m) => m.approvalRef?.ref === rarName)) return messages;
+  // Arm 2 — resolution-first convergence (most recent match, mirroring
+  // findApprovalMessageIndex's direction).
+  const resIdx = messages.findLastIndex((m) => m.approvalResolution?.name === rarName);
+  if (resIdx !== -1 && !messages[resIdx].approvalRef) {
+    const updated = [...messages];
+    updated[resIdx] = { ...updated[resIdx], approvalRef: marker };
+    return updated;
+  }
+  // Arm 3 — RR-converge (status-path producers). The matched message
+  // carries the RR id by construction (findApprovalMessageIndex matched
+  // on it), so no adoption write is needed here.
+  if (convergeRrId !== undefined) {
+    const idx = findApprovalMessageIndex(messages, convergeRrId, rarName);
+    if (idx !== -1 && !messages[idx].approvalRef) {
+      const updated = [...messages];
+      updated[idx] = { ...updated[idx], approvalRef: marker };
+      return updated;
+    }
+  }
+  // Arm 4 — active-message stamp (live-artifact producers).
+  if (agentMsgId !== undefined) {
+    const activeIdx = messages.findIndex((m) => m.id === agentMsgId);
+    if (activeIdx !== -1 && !messages[activeIdx].approvalRef) {
+      const updated = [...messages];
+      updated[activeIdx] = { ...updated[activeIdx], approvalRef: marker };
+      return updated;
+    }
+  }
+  // Arm 5 — append.
+  return [...messages, {
+    id: `approval-${rarName}`,
+    role: "agent" as const,
+    text: "",
+    timestamp: Date.now(),
+    rrId: appendRrId,
+    approvalRef: marker,
+  }];
+}
+
+/**
+ * #406: the transcript-side
+ * RESOLUTION write (the live `approval_request_resolved` artifact) — ONE
+ * host-guard/append ladder. IDEMPOTENT by RAR name: a re-delivered
+ * resolution (whether it previously landed on its marker message or the
+ * unpairable append arm) is a same-reference no-op. A message can HOST a
+ * fresh resolution only when it carries no resolution and no OTHER RAR's
+ * marker; an unpairable resolution appends a dedicated message
+ * (AgentBubble's independent orphan-resolution render surfaces it).
+ */
+export function applyApprovalResolutionWrite(
+  messages: ChatMessage[],
+  agentMsgId: string,
+  resolution: ApprovalResolution,
+): ChatMessage[] {
+  // Idempotent by name — covers re-delivery onto the marker message, the
+  // active-message fallback, AND the append arm (a second unpairable
+  // delivery must not append a duplicate resolution message).
+  if (messages.some((m) => m.approvalResolution?.name === resolution.name)) return messages;
+  const canHost = (m: ChatMessage): boolean =>
+    m.approvalResolution === undefined && (m.approvalRef === undefined || m.approvalRef.ref === resolution.name);
+  const appendResolution = (): ChatMessage[] => [...messages, {
+    id: `approval-resolution-${resolution.name}`,
+    role: "agent" as const,
+    text: "",
+    timestamp: Date.now(),
+    approvalResolution: resolution,
+  }];
+  // Prefer the marker message (most recent match — module direction
+  // parity); fall back to the active agent message only when no marker
+  // exists.
+  const markerIdx = messages.findLastIndex((m) => m.approvalRef?.ref === resolution.name);
+  if (markerIdx !== -1) {
+    if (canHost(messages[markerIdx])) {
+      const updated = [...messages];
+      updated[markerIdx] = { ...updated[markerIdx], approvalResolution: resolution };
+      return updated;
+    }
+    return appendResolution();
+  }
+  const activeIdx = messages.findLastIndex((m) => m.id === agentMsgId);
+  if (activeIdx !== -1 && canHost(messages[activeIdx])) {
+    const updated = [...messages];
+    updated[activeIdx] = { ...updated[activeIdx], approvalResolution: resolution };
+    return updated;
+  }
+  return appendResolution();
 }

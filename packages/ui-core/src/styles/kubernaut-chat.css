@@ -1335,11 +1335,12 @@
 }
 
 /* #406: the permission-gated approval SIDE CARD — the action surface,
-   rendered by the presenter OUTSIDE the transcript (between the header
-   and the messages region), fed solely by the verified
-   kubernaut_get_approval_request read. RAR-08/NAV-04: a denied read never
-   renders it. The ApprovalCard inside reuses the kn-card primitives
-   above. */
+   rendered by the presenter OUTSIDE the transcript (immediately after the
+   messages region, before the status announcements and composer), fed
+   solely by the verified kubernaut_get_approval_request read. RAR-08/
+   NAV-04: a denied read never renders it. The ApprovalCard inside reuses
+   the kn-card primitives above. Suppressed in the detached popover mount
+   (ADR-014 Rev 1 rule 6) via ChatSurfaceModeContext. */
 .kn-chat .kn-approval-side-card {
   margin: 0.5rem 0;
   padding: 0 0.75rem;
@@ -1348,8 +1349,9 @@
 /* #406: the transcript's ONLY approval surface — a durable lightweight
    REFERENCE MARKER. Inert by construction: no actions, no links; the
    candidate ref is verified against the authoritative approvals read
-   before any action surface (the side card) appears. */
-.kn-approval-ref-marker {
+   before any action surface (the side card) appears. Scoped to .kn-chat
+   like its side-card sibling. */
+.kn-chat .kn-approval-ref-marker {
   margin-top: 0.5rem;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--kn-border);
@@ -1359,17 +1361,19 @@
   font-size: 0.875rem;
 }
 
-.kn-approval-ref-marker p {
+.kn-chat .kn-approval-ref-marker p {
   margin: 0.25rem 0 0;
 }
 
-.kn-approval-ref-marker code {
-  font-family: inherit;
+.kn-chat .kn-approval-ref-marker code {
+  /* An explicit monospace stack — `inherit` silently overrode the
+     browser's default monospace and set the ref in the body face. */
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.8125rem;
   word-break: break-all;
 }
 
-.kn-approval-ref-resolution {
+.kn-chat .kn-approval-ref-resolution {
   color: var(--kn-text-muted, inherit);
 }
 

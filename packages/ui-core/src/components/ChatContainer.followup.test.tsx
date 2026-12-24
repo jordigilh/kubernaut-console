@@ -593,6 +593,7 @@ describe("UT-CONSOLE-406-004: ADR-014 Rev 1 rule 6 — the approval side card re
     );
     expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /decline/i })).toBeInTheDocument();
     cleanup();
   });
 });

@@ -13,6 +13,7 @@ import { CONVERSATION_ID_SLOT, type PageChatSession } from "../lib/page-chat-ses
 import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, type RestoredChatHistory } from "../lib/chat-history-store";
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
+import { applyApprovalMarkerWrite, applyApprovalResolutionWrite } from "../lib/approval-dedup";
 import type { ApprovalRefMarker } from "../lib/approval-ref";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
 import {
@@ -780,7 +781,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // OWNING send settles (the finally's ownership check keeps a
         // superseded send from clobbering its successor's status).
         setConnectionStatus("connected");
-        // OCR round-2 fb3cc491: the per-send signal is wired INTO the wire
+        // The per-send signal is wired INTO the wire
         // request — a superseding send or cancelStream aborts the in-flight
         // request itself, not merely the result.
         // Grounded round-8 (dedup): ONE helper owns the callTool round-trip —
@@ -831,7 +832,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const reuse = parseFollowupReuseRejection(result.error);
         if (reuse) {
           client.adoptSession(reuse.sessionId);
-          // OCR round-4 high: the RETRY round-trip gets the same throw
+          // The RETRY round-trip gets the same throw
           // contract as the first call — via the SAME helper, so the arms
           // cannot drift.
           const retry = await callFollowupQuery();
@@ -896,7 +897,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           setIsStreaming(false);
           setConnectionStatus("idle");
         } else {
-          // OCR round-2 fb3cc491: a superseded/aborted/retired send must
+          // A superseded/aborted/retired send must
           // never leave its placeholder stuck as a streaming bubble —
           // settle it honestly with a not-delivered note when no content
           // was applied (a completed arm already wrote its text).
@@ -1143,6 +1144,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       }
     };
 
+    // Shared by the two approval branches so the guard and
+    // the payload extraction cannot drift between them.
+    const statusTextOf = (event: StatusUpdateEvent): string =>
+      (event.status.message?.parts ?? [])
+        .filter((p) => p.kind === "text")
+        .map((p) => p.text)
+        .join("") || "";
+    const turnCurrent = () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation();
+
     const handleStatusEvent = (
       event: StatusUpdateEvent,
       update: (u: Partial<ChatMessage>) => void,
@@ -1206,11 +1216,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       if (metaType === "keepalive") return;
 
       if (metaType === "approval_request") {
+        // The fence runs BEFORE the parse — a stale event
+        // (rotated conversation, retired auth) must neither mutate state
+        // nor raise its malformed-payload error into the live turn.
+        if (!turnCurrent()) return;
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = statusTextOf(event);
           const parsed = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): approval_request is
           // operator-decision-critical -- a JSON-syntax-valid but
@@ -1226,18 +1237,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // here: card content and the decision binding come solely from
           // the authoritative `kubernaut_get_approval_request` read that
           // gates the permission-checked side card (kubernaut#2760: a
-          // decision binds to the read the reviewer saw).
-          //
-          // Review finding 2 (console#115 either-order race): the marker
-          // write is IDEMPOTENT — when the status-path fetch already
-          // converged a marker for this RAR (it can append its own
-          // `approval-<rar>` message before this SSE artifact lands), the
-          // artifact must not stamp a SECOND one.
-          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-          setMessages((prev) => {
-            if (prev.some((m) => m.approvalRef?.ref === parsed.name)) return prev;
-            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" } } : m));
-          });
+          // decision binds to the read the reviewer saw). The
+          // skip/converge/guard/append ladder lives in
+          // applyApprovalMarkerWrite (idempotent across the console#115
+          // either-order race with the status-path fetch).
+          setMessages((prev) => applyApprovalMarkerWrite(prev, { rarName: parsed.name, agentMsgId: target.agentMsgId, appendRrId: activeRrIdRef.current }));
         } catch {
           // Non-JSON approval_request payload
         }
@@ -1245,36 +1249,27 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       }
 
       if (metaType === "approval_request_resolved") {
+        // Same fence-before-parse discipline as the request
+        // branch.
+        if (!turnCurrent()) return;
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = statusTextOf(event);
           const parsed = JSON.parse(msgText);
           if (!isApprovalResolution(parsed)) {
             console.error("[a2a] approval_request_resolved payload failed shape validation", parsed);
             setError("Received a malformed approval resolution from the server.");
             return;
           }
-          // #406 (review finding 3): the resolution converges onto the
+          // #406: the resolution converges onto the
           // message carrying the approval MARKER for this RAR — whichever
           // path created it (the SSE artifact's turn message or the
           // status-fetch's appended `approval-<rar>` message) — so the
           // transcript marker AND the side card (whose resolution derives
           // from the marker message) both show it and the card stops
-          // offering decisions on a decided request. Falls back to the
-          // active agent message when no marker exists yet (the
-          // pre-#406 behavior).
-          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-          setMessages((prev) => {
-            const idx = prev.findIndex((m) => m.approvalRef?.ref === parsed.name);
-            if (idx !== -1) {
-              const updated = [...prev];
-              updated[idx] = { ...updated[idx], approvalResolution: parsed };
-              return updated;
-            }
-            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalResolution: parsed } : m));
-          });
+          // offering decisions on a decided request. The
+          // host-guard/append ladder lives in applyApprovalResolutionWrite
+          // (an unpairable resolution never clobbers another RAR's).
+          setMessages((prev) => applyApprovalResolutionWrite(prev, target.agentMsgId, parsed));
         } catch {
           // Non-JSON approval_request_resolved payload
         }

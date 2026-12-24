@@ -475,12 +475,24 @@ describe("createChatHistoryStore", () => {
     });
     const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: unknown[]; interruptedAtSave: boolean };
     const saved = persisted.messages[0] as Record<string, unknown>;
+    // #406 note: `approvalRequest` is no longer a runtime ChatMessage field
+    // (the split removed it), so its entry here is pinned against the
+    // SAVE PROJECTION only — the tamper-side rejection (a snapshot that
+    // smuggles it) is pinned by the restore-rejection cells below.
     for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalRequest", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
       expect(saved[stripped]).toBeUndefined();
     }
+    // A tampered approvalRequest must still be rejected end-to-end: the
+    // save-side projection is only the first layer.
+    const tampered = { ...saved, approvalRequest: { name: "attacker-rar" } };
+    storage.setItem(keys.snapshot, JSON.stringify({ ...persisted, messages: [tampered] }));
+    expect(store.load()).toBeNull();
+    expect(storage.getItem(keys.snapshot)).toBeNull();
     // #406: the marker persists (durable lightweight reference) while the
     // actionable approval content above never does.
-    expect(saved.approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    storage.setItem(keys.snapshot, JSON.stringify(persisted));
+    const reloaded = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: Record<string, unknown>[] };
+    expect(reloaded.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
     expect(persisted.interruptedAtSave).toBe(true);
   });
 
@@ -825,7 +837,7 @@ describe("restore-side projection (D7)", () => {
   it("UT-CONSOLE-406-021: a malformed marker in a tampered snapshot rejects the message (fail-closed, no fabricated candidate)", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const id = "33333333-3333-4333-8333-333333333333";
-    for (const bad of [null, 5, "rar-1", { ref: "", source: "live-rar" }, { ref: "rar-1", source: "unknown" }, { ref: "rar-1" }, { source: "live-rar" }]) {
+    for (const bad of [null, 5, "rar-1", { ref: "", source: "live-rar" }, { ref: "rar-1", source: "unknown" }, { ref: "rar-1" }, { source: "live-rar" }, { ref: 5, source: "live-rar" }, { ref: "rar-1", source: 7 }, []]) {
       storage.setItem(keys.snapshot, JSON.stringify({
         version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now,
         messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, approvalRef: bad }],
@@ -833,6 +845,32 @@ describe("restore-side projection (D7)", () => {
       }));
       expect(store.load()).toBeNull();
     }
+  });
+
+  it("UT-CONSOLE-406-022: extra fields a tampered marker smuggles past the two-field shape guard are DROPPED at restore (explicit construction, mirroring projectRca)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const id = "33333333-3333-4333-8333-333333333333";
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now,
+      messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, approvalRef: { ref: "rar-1", source: "live-rar", smuggled: "drop me", nested: { evil: true } } }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+  });
+
+  it("UT-CONSOLE-406-023: the save side validates the marker — a drifted runtime shape never reaches rest", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      // The runtime type guarantees this shape; the cast simulates drift
+      // (defense-in-depth pinned like the tamper side).
+      messages: [message({ approvalRef: { ref: "rar-1", source: "bogus" } as never })],
+      draft: "", phase: undefined,
+    });
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: Record<string, unknown>[] };
+    expect(persisted.messages[0].approvalRef).toBeUndefined();
   });
 
   it("truncates a single oversized message instead of dropping the save", () => {

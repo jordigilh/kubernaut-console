@@ -238,8 +238,11 @@ export function projectRestoredMessage(value: HistorySnapshotMessage): HistorySn
   if (value.recoverySignal !== undefined) out.recoverySignal = value.recoverySignal;
   if (value.rca !== undefined) out.rca = projectRca(value.rca); // validated sub-allowlist
   // #406: the durable approval reference marker survives restore
-  // (validated above; inert, candidate-only content).
-  if (value.approvalRef !== undefined) out.approvalRef = { ...value.approvalRef };
+  // (validated above; inert, candidate-only content). Constructed
+  // EXPLICITLY (an unfiltered spread would copy any extra
+  // field a tampered snapshot smuggles past the two-field shape guard —
+  // only approved fields belong at rest, mirroring projectRca).
+  if (value.approvalRef !== undefined) out.approvalRef = { ref: value.approvalRef.ref, source: value.approvalRef.source };
   return out;
 }
 
@@ -322,8 +325,13 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   // belong at rest, not just on restore.
   if (message.rca !== undefined) out.rca = projectRca(message.rca);
   // #406: persist the approval reference marker (durable lightweight
-  // reference — the transcript's only approval surface).
-  if (message.approvalRef !== undefined) out.approvalRef = { ...message.approvalRef };
+  // reference — the transcript's only approval surface). VALIDATED on save
+  // (defense-in-depth: the runtime type guarantees the shape, so a drifted
+  // marker cannot reach rest through this path; the validation mirrors the
+  // restore-side guard so save and restore agree on one shape).
+  if (isApprovalRefMarker(message.approvalRef)) {
+    out.approvalRef = { ref: message.approvalRef.ref, source: message.approvalRef.source };
+  }
   return out;
 }
 
