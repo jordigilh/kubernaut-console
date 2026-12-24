@@ -17,9 +17,10 @@
 #
 # The former binding-fixture cases (BINDINGS_OK / BINDINGS_MISSING /
 # BINDINGS_NAMELESS / BINDINGS_NAMELESS_MISSING and the check-3 cases they
-# pinned) were removed per owner ruling D (2026-12-24): the preflight's
-# binding check is gone — the persona's refusal is deny-by-default SAR and
-# rides on no binding.
+# pinned) were removed per owner ruling 2026-12-24 (superseding ruling D
+# of the same date): the preflight's binding check is gone — the persona's
+# refusal is deny-by-default SAR and rides on no binding; the console UI
+# login itself is proven on this lane by the #214 deny cell.
 #
 # Debug knob: PROBE_KEEP_WORK=1 keeps (and prints) the temp workdir.
 set -u
@@ -115,8 +116,15 @@ if [[ "$*" == *"auth can-i"* ]]; then
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --token)
-        [[ -n "${2:-}" ]] && { token_ok=1; token_val="${2:-}"; }
-        shift 2 ;;
+        # Guard the positional before reading it: if --token is the FINAL
+        # argument there is no $2, and shift 2 would fail under set -u
+        # leaving the loop stuck on the same token.
+        if [[ $# -ge 2 ]]; then
+          [[ -n "$2" ]] && { token_ok=1; token_val="$2"; }
+          shift 2
+        else
+          shift
+        fi ;;
       --token=*)
         [[ -n "${1#--token=}" ]] && { token_ok=1; token_val="${1#--token=}"; }
         shift ;;

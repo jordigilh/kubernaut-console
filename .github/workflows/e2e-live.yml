@@ -58,9 +58,10 @@ on:
         default: "300000"
       workspace_flip:
         # Deliberately type: string here (and boolean in the dispatch
-        # block below): the flip export's GitHub expression accepts both
-        # (== true || == 'true'), and callers pass plain strings —
-        # type: choice is invalid for workflow_call inputs.
+        # block below): owner-dispositioned plain-string form for
+        # callers; the flip export's GitHub expression accepts both —
+        # boolean (dispatch) and string (call) — via
+        # `== true || == 'true'`.
         description: "#339 J-3..J-7 workspace leg — 'true' gates the workspace leg (skip-allowlisted without it) and flips the JOURNEY_RECORD posture line; the #310 workspace conversation host ships from the pinned origin-main console build either way"
         required: false
         type: string
@@ -1428,12 +1429,8 @@ jobs:
           # reader console access in the demo lane.
           # The setup-runtime step already exported the realm URL
           # (LIVE_E2E_KEYCLOAK_URL, from the same manifest) — consume it
-          # here instead of re-extracting .urls.keycloak; guard so an
-          # early failure fails loudly instead of passing an empty URL.
-          if [[ -z "${LIVE_E2E_KEYCLOAK_URL:-}" ]]; then
-            echo "::error::deny persona preflight: LIVE_E2E_KEYCLOAK_URL is not set — the setup-runtime step did not run or drifted" >&2
-            exit 1
-          fi
+          # here instead of re-extracting .urls.keycloak; the step-level
+          # export is unconditional, so no unset guard is needed.
           e2e/live/scripts/kind-verify-deny-persona.sh \
             --hub-kubeconfig "${HUB_KUBECONFIG}" \
             --keycloak-url "${LIVE_E2E_KEYCLOAK_URL}"

@@ -21,10 +21,13 @@
 #      anything else = error).
 #
 # The former binding check (the demo-console-reader ClusterRoleBinding
-# lookup) was removed per owner ruling D (2026-12-24): the M-10 denial is
-# API-side and deny-by-default, so the persona's refusal rides on no
-# binding; an upstream kubernaut test/infrastructure follow-up will bind
-# reader console access in the demo lane.
+# lookup) was removed per owner ruling 2026-12-24 (superseding ruling D of
+# the same date): the persona's refusal is deny-by-default SAR — it holds
+# no cancellation capability, so the refusal rides on no binding; the
+# console UI login itself is proven on this lane by the #214 deny cell
+# (e2e/live/audit-lifecycle.spec.ts:669-770). An upstream kubernaut
+# test/infrastructure follow-up will bind reader console access in the
+# demo lane.
 #
 # Usage:
 #   LIVE_E2E_DENY_USERNAME=<user> LIVE_E2E_DENY_PASSWORD=<pass> \
