@@ -23,6 +23,7 @@ import type { ScopeCluster, ScopeFixtureData } from "./scope-fixtures";
 import type { ReadStatus } from "./foundation";
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 import { validRouteParameter } from "./routes";
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 
 export const CLUSTERS_LIST_PATH = "/api/v1/console/clusters";
 
@@ -42,8 +43,14 @@ export interface ClustersReadOutcome {
 
 const DEFAULT_CLUSTERS_TIMEOUT_MS = 10_000;
 
-/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
-const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+// #439 fold: this file's shape-only RFC3339_PATTERN folds onto the canonical
+// isValidRFC3339Timestamp (lib/rfc3339.ts). Acceptance flips, all fail-closed
+// and probed 2026-12-23 (Node 26/V8): hour 24 (parse finite, rolled to next
+// midnight pre-fold), minute/second 60 incl. leap seconds, out-of-range
+// offsets (±24:00, +00:60, +25:00) and impossible calendars (2026-02-30,
+// non-leap Feb 29 — the native parse silently rolled them pre-fold). The
+// permissive-but-real forms (space separator, lowercase t/z, -00:00) stay
+// accepted — the family-wide disposition in rfc3339.ts's header.
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -95,7 +102,7 @@ function parseEnvelope(body: unknown): ParsedEnvelope | null {
   if (!isRecord(body)) return null;
   if (typeof body.state !== "string" || !isConsoleWireState(body.state)) return null;
   if (typeof body.source !== "string" || body.source.trim() === "") return null;
-  if (typeof body.observed_at !== "string" || !RFC3339_PATTERN.test(body.observed_at)) return null;
+  if (typeof body.observed_at !== "string" || !isValidRFC3339Timestamp(body.observed_at)) return null;
   // The schema carries complete|partial; the registry snapshot is
   // all-or-nothing (an unsynced registry fails closed rather than being
   // served as partial). Anything else is invalid.

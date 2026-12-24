@@ -28,6 +28,7 @@
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 
 export const INVESTIGATIONS_CASES_PATH = "/api/v1/console/remediation-cases";
 
@@ -44,8 +45,13 @@ export const INVESTIGATIONS_UPSTREAM_ISSUE = "kubernaut#2565/#2589 follow-ups";
 type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";
 const WIRE_STATES: readonly ConsoleWireState[] = ["success", "empty", "partial", "stale", "unavailable", "forbidden", "not_found"];
 
-/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
-const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+// #439 fold: this file's shape-only RFC3339_PATTERN folds onto the canonical
+// isValidRFC3339Timestamp (lib/rfc3339.ts). Acceptance flips, all fail-closed
+// and probed 2026-12-23 (Node 26/V8): hour 24 (parse finite, rolled to next
+// midnight pre-fold), minute/second 60 incl. leap seconds, out-of-range
+// offsets and impossible calendars (the native parse silently rolled them
+// pre-fold). The permissive-but-real forms (space separator, lowercase t/z,
+// -00:00) stay accepted — the family-wide disposition in rfc3339.ts's header.
 const CURSOR_PATTERN = /^v1:[1-9][0-9]*$/;
 const RR_ID_PATTERN = /^[a-z0-9._-]+$/;
 const RR_ID_MAX_LENGTH = 253;
@@ -197,7 +203,7 @@ function asOptionalString(value: unknown): string | undefined {
 }
 
 function asOptionalDate(value: unknown): string | undefined {
-  return typeof value === "string" && RFC3339_PATTERN.test(value) ? value : undefined;
+  return typeof value === "string" && isValidRFC3339Timestamp(value) ? value : undefined;
 }
 
 /** A present-but-malformed optional date invalidates the row (fail closed). */
@@ -216,7 +222,7 @@ function parseEnvelope(body: unknown): { state: ConsoleWireState; message?: stri
   const state = wireState(body);
   if (state === null) return null;
   if (body.source !== "remediation-request") return null;
-  if (typeof body.observed_at !== "string" || !RFC3339_PATTERN.test(body.observed_at)) return null;
+  if (typeof body.observed_at !== "string" || !isValidRFC3339Timestamp(body.observed_at)) return null;
   return { state, message: asOptionalString(body.message), observedAt: body.observed_at };
 }
 
@@ -348,7 +354,7 @@ function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecor
   const progress = lifecycle.phase_progress;
   if (!isRecord(progress)) return null;
   for (const time of Object.values(progress)) {
-    if (time !== undefined && (typeof time !== "string" || !RFC3339_PATTERN.test(time))) return null;
+    if (time !== undefined && (typeof time !== "string" || !isValidRFC3339Timestamp(time))) return null;
   }
   if (!Array.isArray(lifecycle.conditions)) return null;
   const conditions: { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string }[] = [];
