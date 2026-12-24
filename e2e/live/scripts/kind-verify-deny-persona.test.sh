@@ -344,6 +344,26 @@ run_case "happy path end-to-end" 0 "M-10 will run" \
   --stdin "$EXPECTED_STDIN_BODY" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
+# 12b. Newline-bearing credentials must survive encoding (CodeRabbit
+#      follow-up): jq -Rr processed each line separately, DROPPING embedded
+#      and trailing newlines; jq -Rsr slurps the whole input so they encode
+#      as %0A. The exact stdin match pins the preserved bytes.
+{
+  DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD=$'reader-pass\nsecond-line\n')
+  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-console&username=reader-user&password=reader-pass%0Asecond-line%0A'
+  run_case "newline-bearing password (embedded + trailing)" 0 "M-10 will run" \
+    --stdin "$EXPECTED_STDIN_BODY" -- \
+    CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+}
+{
+  DENY_ENV=(LIVE_E2E_DENY_USERNAME=$'reader\nuser' LIVE_E2E_DENY_PASSWORD="reader-pass-123!")
+  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-console&username=reader%0Auser&password=reader-pass-123%21'
+  run_case "newline-bearing username (embedded)" 0 "M-10 will run" \
+    --stdin "$EXPECTED_STDIN_BODY" -- \
+    CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+}
+
+# 13. Userinfo (@) in the keycloak URL → its own bad-URL-shape fragment
 # 13. Userinfo (@) in the keycloak URL → its own bad-URL-shape fragment
 #     (a userinfo-bearing URL would bypass the host assert).
 run_case "userinfo in keycloak URL" 1 "carries userinfo (@)" -- \
