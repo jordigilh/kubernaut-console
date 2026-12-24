@@ -756,7 +756,8 @@ describe("UT-CONSOLE-199-INV: envelope, evidence and degradation arms", () => {
 // #439 — UT-CONSOLE-439-INV: the investigations family folds its shape-only
 // RFC3339_PATTERN onto the canonical isValidRFC3339Timestamp. Control
 // objectives: validated provenance timestamps (FedRAMP AU-2/AU-3), input
-// validation at the adapter gate (SI-10, OWASP ASVS V5.1). Probed 2026-12-23
+// validation at the adapter gate (SI-10, OWASP ASVS V5.1), and fail-closed
+// withholding on every rejection class (AC-6). Probed 2026-12-23
 // (Node 26/V8): the shape-only pattern ACCEPTED hour 24, minute/second 60,
 // out-of-range offsets and impossible calendars; the canonical rejects them.
 describe("UT-CONSOLE-439-INV: every timestamp seam folds onto the canonical RFC3339 predicate", () => {
@@ -765,8 +766,10 @@ describe("UT-CONSOLE-439-INV: every timestamp seam folds onto the canonical RFC3
     "2026-12-14T24:00:00.5Z",
     "2026-12-14T10:60:00Z", // minute 60
     "2026-12-14T10:00:60Z", // second 60 (ordinary minute)
+    "2026-12-14T10:00:61Z", // second 61
     "1990-12-31T23:59:60Z", // leap second
     "2026-12-14T10:00:00+25:00", // out-of-range offset
+    "2026-12-14T10:00:00+99:99", // offset both-fields out of range
     "2026-12-14T10:00:00+24:00",
     "2026-12-14T10:00:00-24:00",
     "2026-12-14T10:00:00+00:60",

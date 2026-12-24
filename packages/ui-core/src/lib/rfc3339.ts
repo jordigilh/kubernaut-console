@@ -4,7 +4,9 @@
  * captured form below IS the shape — anchored, group-bearing — and the
  * exported name keeps its import surface). Originally matched the family's
  * then-existing pattern (clusters-read.ts and its siblings); #439 folded
- * every console sibling onto THIS predicate — no private copies remain.
+ * every console sibling onto THIS predicate — no private validation
+ * predicates remain (the instantLess comparison pattern in
+ * execution-history-read.ts is #429-scoped, a comparator, not a predicate).
  *
  * SIBLING NOTE (#429, delivered): the executions/execution-history readers
  * carried their own private isValidRfc3339 copies (month/day/leap checks;

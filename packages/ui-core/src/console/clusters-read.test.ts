@@ -220,7 +220,8 @@ describe("UT-CONSOLE-112-072: strict wire validation (no fabricated readiness)",
 // RFC3339_PATTERN onto the canonical isValidRFC3339Timestamp
 // (packages/ui-core/src/lib/rfc3339.ts). Control objectives: timestamps are
 // validated provenance, never fabricated (FedRAMP AU-2/AU-3), information-input
-// validation at the adapter gate (SI-10, OWASP ASVS V5.1). Flip classes probed
+// validation at the adapter gate (SI-10, OWASP ASVS V5.1), and fail-closed
+// withholding on every rejection class (AC-6). Flip classes probed
 // 2026-12-23 (Node 26/V8): the shape-only pattern ACCEPTED hour 24 (parse
 // finite, rolls to next midnight), minute/second 60, out-of-range offsets and
 // impossible calendars; the canonical rejects them — every flip is fail-closed.
@@ -230,8 +231,10 @@ describe("UT-CONSOLE-439-CLU: observed_at folds onto the canonical RFC3339 predi
     "2026-12-14T24:00:00.5Z", // hour 24 + fraction — parse NaN pre-fold too, shape admitted it
     "2026-12-14T10:60:00Z", // minute 60
     "2026-12-14T10:00:60Z", // second 60 (ordinary minute)
+    "2026-12-14T10:00:61Z", // second 61
     "1990-12-31T23:59:60Z", // leap second
     "2026-12-14T10:00:00+25:00", // out-of-range offset
+    "2026-12-14T10:00:00+99:99", // offset both-fields out of range
     "2026-12-14T10:00:00+24:00", // offset boundary (probed: parse NaN)
     "2026-12-14T10:00:00-24:00",
     "2026-12-14T10:00:00+00:60",

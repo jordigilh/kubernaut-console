@@ -334,7 +334,8 @@ describe("UT-CONSOLE-234-HARDEN: policy-context adapter hardening (PR #246 over 
 // second==60 KEPT as leap-second lenience, no finite-parse half) onto the
 // canonical isValidRFC3339Timestamp. Control objectives: validated provenance
 // timestamps (FedRAMP AU-2/AU-3), input validation at the adapter gate
-// (SI-10, OWASP ASVS V5.1). The fold's ONE acceptance flip is the leap-second
+// (SI-10, OWASP ASVS V5.1), and fail-closed withholding on every rejection
+// class (AC-6). The fold's ONE acceptance flip is the leap-second
 // lenience: the canonical rejects second > 59 — unrepresentable via Date.parse
 // (rfc3339.ts header disposition). Every other #234-hardened class is parity.
 describe("UT-CONSOLE-439-PC: the leap-second lenience folds onto the canonical RFC3339 predicate", () => {
@@ -381,9 +382,9 @@ describe("UT-CONSOLE-439-PC: the leap-second lenience folds onto the canonical R
   });
 
   it("parity: the documented leniences the fold must preserve (year 0000, -00:00, permissive forms)", async () => {
-    // #234 docstring (policy-context-read.ts:111-112) accepted ISO 1 BCE and
-    // the unknown-local-offset; the canonical accepts both (probed: parse
-    // FINITE; engine footnote in the #439 plan §2.2).
+    // #234's docstring (deleted in #439 along with its private validator)
+    // accepted ISO 1 BCE and the unknown-local-offset; the canonical accepts
+    // both (probed: parse FINITE; engine footnote in the #439 plan §2.2).
     const accepted = ["0000-01-01T00:00:00Z", "2026-12-05T12:00:00-00:00", "2028-02-29T00:00:00Z", "2026-12-05 12:00:00Z", "2026-12-05t23:59:59z"];
     for (const observedAt of accepted) {
       const fetchFn = fetchReturning([jsonResponse(200, page([engine("aiAnalysis"), engine("signalProcessing")], { observedAt }))]);
