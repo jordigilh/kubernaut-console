@@ -284,6 +284,17 @@ run_case "--deny-password rejected (unknown arg)" 2 "unknown arg: --deny-passwor
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
   "${ARGS[@]}" --deny-password 'reader-pass-123!'
 
+# 1e. Symmetric pin: --deny-username is equally gone.
+run_case "--deny-username rejected (unknown arg)" 2 "unknown arg: --deny-username" -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
+  "${ARGS[@]}" --deny-username "reader-user"
+
+# 1f. A value-bearing flag without its value hits the need_value usage
+#     exit 2 (never a silent empty value).
+run_case "flag without a value" 2 "needs a value" -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
+  "${ARGS[@]}" --hub-kubeconfig
+
 # 2. Keycloak URL without a port fails loudly (not as "network").
 run_case "no port in keycloak URL" 1 "carries no port" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- \
