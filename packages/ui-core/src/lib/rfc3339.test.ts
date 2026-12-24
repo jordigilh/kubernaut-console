@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isValidRFC3339Timestamp, RFC3339_SHAPE } from "./rfc3339";
+import { isValidRFC3339Timestamp, normalizeRFC3339, RFC3339_SHAPE } from "./rfc3339";
 
 // UT-CONSOLE-402-RFC: the FULL predicate's DIRECT unit matrix (OCR round:
 // before this, the predicate was probed only indirectly through the
@@ -19,6 +19,10 @@ describe("UT-CONSOLE-402-RFC: isValidRFC3339Timestamp — the one bridge-time pr
       "2026-12-21T10:00:00.1Z", // short fraction (.1 === .10)
       "2026-12-21T10:00:00+02:00", // positive offset
       "2026-12-21T10:00:00-05:30", // negative offset with minutes
+      "2026-12-21T10:00:00+23:59", // offset boundary (OCR round, #447: the EXACT edge — +24:00 is rejected below)
+      "2026-12-21T23:59:59Z", // clock-field boundary (the +1 forms are rejected below)
+      "2026-01-31T00:00:00Z", // day boundary: 31-day month at its last day
+      "2026-04-30T00:00:00Z", // day boundary: 30-day month at its last day
       "2024-02-29T00:00:00Z", // a REAL leap day
     ]) {
       expect(isValidRFC3339Timestamp(accepted)).toBe(true);
@@ -37,7 +41,9 @@ describe("UT-CONSOLE-402-RFC: isValidRFC3339Timestamp — the one bridge-time pr
       "2026-12-21T10:60:00Z", // minute overflow
       "2026-12-31T23:59:60Z", // leap second (Date.parse cannot represent it — header disposition)
       "2026-12-21T10:00:00+25:00", // offset-hour overflow
+      "2026-12-21T10:00:00+24:00", // offset boundary (OCR round, #447: +23:59 above is the exact accepted edge)
       "2026-12-21T10:00:00+02:99", // offset-minute overflow
+      "2026-04-31T00:00:00Z", // impossible day (a 30-day month at 31 — only Feb cases were probed before)
       "2026-12-21T10:00:00,123Z", // comma fraction separator (family-wide rejection)
       "not-a-timestamp",
       "",
@@ -54,5 +60,13 @@ describe("UT-CONSOLE-402-RFC: isValidRFC3339Timestamp — the one bridge-time pr
     expect(RFC3339_SHAPE.test("2026-12-21")).toBe(false);
     expect(RFC3339_SHAPE.test("2026-12-21T10:00:00")).toBe(false);
     expect(RFC3339_SHAPE.test("2026-12-21T10:00:00,123Z")).toBe(false);
+  });
+
+  it("normalizeRFC3339 canonicalizes the permissive forms and is a no-op on the canonical form (direct contract pin — on V8 the indirect path is vacuous: the native parse accepts the permissive forms, so a regression in the normalization would pass every isValidRFC3339Timestamp cell and surface only as a silent NaN in consumers' Date.parse on stricter engines)", () => {
+    expect(normalizeRFC3339("2026-12-21 10:00:00Z")).toBe("2026-12-21T10:00:00Z"); // space separator
+    expect(normalizeRFC3339("2026-12-21t10:00:00Z")).toBe("2026-12-21T10:00:00Z"); // lowercase t
+    expect(normalizeRFC3339("2026-12-21T10:00:00z")).toBe("2026-12-21T10:00:00Z"); // lowercase z
+    expect(normalizeRFC3339("2026-12-21 10:00:00z")).toBe("2026-12-21T10:00:00Z"); // all three together
+    expect(normalizeRFC3339("2026-12-21T10:00:00Z")).toBe("2026-12-21T10:00:00Z"); // canonical: unchanged
   });
 });
