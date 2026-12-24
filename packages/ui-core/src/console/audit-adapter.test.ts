@@ -89,21 +89,27 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     }
   });
 
-  it("#438 / r5040284803: followup_exchange_id passes through as followupExchangeId — nonempty link, preserved empty legacy shape", async () => {
+  it("#438 / r5040284803: followup_exchange_id passes through as followupExchangeId — the documented \"\" no-link encoding maps to ABSENT on any row", async () => {
     // The exchange-level query↔outcome link (#2899 amendment): nonempty on
-    // exchange rows, "" on pre-upgrade/lifecycle rows (legacy shape, never
-    // corruption) — the adapter preserves BOTH verbatim; the projection
-    // decides what a link is.
+    // exchange rows; "" is the DOCUMENTED no-link encoding (pre-upgrade
+    // rows, lifecycle events, pre-acceptance refusals — never corruption).
+    // CodeRabbit r6490775600: on a NON-followup row "" is schema-conformant
+    // (shared-schema optional field) — the page stays READY and the record
+    // gains no phantom exchange-id field; ordinary audit evidence never
+    // depends on how the provider encodes an absent link. On a followup row
+    // "" likewise maps to absent — the projection's no-link path.
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
       events: [
         { ...apiEvent, id: "evt-fu-x", type: "apifrontend.followup.query_received", question: "what changed?", followup_exchange_id: "ex-42" },
         { ...apiEvent, id: "evt-fu-legacy", type: "apifrontend.followup.query_received", question: "old one", followup_exchange_id: "" },
+        { ...apiEvent, id: "evt-approval-blank", type: "approval.decided.event", followup_exchange_id: "" },
       ],
     })));
     const read = await adapterWith(fetchImpl).read("corr-1");
     expect(read.status).toBe("ready");
     expect(read.lifecycle?.events[0]).toMatchObject({ followupExchangeId: "ex-42" });
-    expect(read.lifecycle?.events[1]).toMatchObject({ followupExchangeId: "" });
+    expect(read.lifecycle?.events[1].followupExchangeId).toBeUndefined();
+    expect(read.lifecycle?.events[2].followupExchangeId).toBeUndefined();
   });
 
   it("#438 / r5040284803: a wrong-typed followup_exchange_id fails the whole page closed; a non-followup row carrying it fails too (family gate)", async () => {

@@ -816,17 +816,6 @@ describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS que
     expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ anchorEventId: "evt-q1" });
   });
 
-  it("OCR escalation: a WHITESPACE-PADDED exchange id NORMALIZES — the probe and the link are the same trimmed value on both rows", () => {
-    const read = projectFollowupTranscript([
-      followupEvent("evt-q-pad", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: " ex-1 " }),
-      followupEvent("evt-a-pad", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "scaled to 3", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-1" }),
-    ]);
-    expect(read.status).toBe("ready");
-    if (read.status !== "ready") return;
-    expect(read.exchanges).toHaveLength(1);
-    expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
-  });
-
   it("an EMPTY exchange id is the documented legacy shape — FIFO pairing applies unchanged (never corruption)", () => {
     const read = projectFollowupTranscript([
       followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: "" }),
@@ -925,7 +914,27 @@ describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS que
     expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "what changed?", anchorEventId: "evt-q-dup" });
   });
 
-  it("OCR escalation: a WHITESPACE-ONLY exchange id is degenerate, not a link — the legacy FIFO path applies", () => {
+  it("CodeRabbit r6490775600: exchange ids compare AS RECEIVED — distinct ids differing only in whitespace NEVER collapse (no server-identity redefinition)", () => {
+    // The id is opaque server metadata; the contract specifies no
+    // canonical whitespace form. " ex-1 " and "ex-1" are DISTINCT
+    // exchanges — trimming would join them or suppress valid links as
+    // duplicates; as-received they simply do not pair, and both rows
+    // render honestly (orphan outcome + answerNotRecorded query).
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-pad", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: " ex-1 " }),
+      followupEvent("evt-a-pad", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "scaled to 3", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-1" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "scaled to 3", question: undefined });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "what changed?" });
+  });
+
+  it("CodeRabbit r6490775600: a WHITESPACE-ONLY id is a link AS RECEIVED — odd but server-owned, never redefined", () => {
+    // No-link is ONLY omission or the documented \"\"; " " is nonempty
+    // server metadata and pairs exactly like any other id.
     const read = projectFollowupTranscript([
       followupEvent("evt-q-ws", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z", followupExchangeId: " " }),
       followupEvent("evt-a-ws", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "scaled to 3", time: "2026-02-01T10:01:00Z", followupExchangeId: " " }),

@@ -192,7 +192,21 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // is gated and mapped together; the only remaining mirror is the
   // ApiAuditEvent interface, which tsc enforces at the api[wireKey] reads.
   const followupPayloadPresent = FOLLOWUP_PAYLOAD_COLUMNS
-    .some(([wireKey]) => api[wireKey] !== undefined && api[wireKey] !== null);
+    .some(([wireKey]) => {
+      const value = api[wireKey];
+      if (value === undefined || value === null) return false;
+      // CodeRabbit r6490775600 (architecture): the exchange id's
+      // DOCUMENTED "" is the no-link encoding, not payload — the field is
+      // shared-schema optional, so a non-followup row carrying "" is
+      // schema-conformant and must not fail the page (ordinary audit
+      // evidence must not depend on how the provider encodes an absent
+      // link). A NONEMPTY link on an unrelated type keeps the
+      // discriminator-dropped fail-closed shape; wrong types still throw
+      // below. The CONTENT columns keep the round-3 ""-is-payload rule —
+      // their blanking is a redaction anomaly, not a documented encoding.
+      if (wireKey === "followup_exchange_id" && value === "") return false;
+      return true;
+    });
   if (followupPayloadPresent && !isFollowupTyped) throw new Error("malformed followup payload");
 
 
@@ -231,7 +245,13 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
     // Grounded round-10/11 (O6): always followupString — the gate above
     // throws for ANY present value on a non-followup row, so the optional
     // arm was unreachable; the mapping names the function directly.
-    ...Object.fromEntries(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey, recordKey]) => [recordKey, followupString(api[wireKey])])) as Pick<AuditEventRecord, typeof FOLLOWUP_PAYLOAD_COLUMNS[number][1]>,
+    // CodeRabbit r6490775600: the exchange id's DOCUMENTED "" is the
+    // no-link encoding — absent on the record (never an anomaly), so a
+    // shared-schema row carrying "" gains no phantom exchange-id field.
+    ...Object.fromEntries(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey, recordKey]) => {
+      const value = followupString(api[wireKey]);
+      return [recordKey, wireKey === "followup_exchange_id" && value === "" ? undefined : value];
+    })) as Pick<AuditEventRecord, typeof FOLLOWUP_PAYLOAD_COLUMNS[number][1]>,
   };
 }
 

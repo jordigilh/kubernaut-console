@@ -124,15 +124,15 @@ const isFollowupEvent = (event: AuditEventRecord): boolean =>
  * pairing. Only a NONEMPTY id is a link.
  */
 const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
+  // CodeRabbit r6490775600 (architecture): the id is OPAQUE server
+  // metadata — compared AS RECEIVED, never trimmed or normalized (the
+  // console must not redefine a server-owned exchange's identity:
+  // trimming could join distinct exchanges or suppress valid links as
+  // duplicates; the published contract specifies no canonical whitespace
+  // form). No-link is ONLY omission/null or the documented "" value —
+  // a whitespace-only id is a link, odd but server-owned.
   const id = event.followupExchangeId;
-  if (typeof id !== "string") return undefined;
-  // OCR escalation round: the id is NORMALIZED (trimmed) — the probe and
-  // the returned link are the same value, so a whitespace-padded id
-  // (" ex-1 ") links consistently with its unpadded counterpart instead
-  // of half-counting as a link. Whitespace-only is degenerate: no link,
-  // the legacy FIFO path applies.
-  const trimmed = id.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  return typeof id === "string" && id.length > 0 ? id : undefined;
 };
 
 /**
