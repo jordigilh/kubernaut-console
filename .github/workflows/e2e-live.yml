@@ -1579,7 +1579,7 @@ jobs:
           JOURNEY_RECORD="${DIAG_ROOT}/JOURNEY_RECORD.md"
           FLIP_POSTURE="DISABLED — workspace leg skip-allowlisted"
           if [[ -n "${LIVE_E2E_310_WORKSPACE_FLIP}" ]]; then
-            FLIP_POSTURE="ENABLED — origin-main build of the #310 workspace conversation host"
+            FLIP_POSTURE="ENABLED — the J-3..J-7 workspace leg runs against the #310 conversation host from the pinned console build"
           fi
           # #437 CodeRabbit round: release.yaml triggers this lane on refs/tags/*,
           # where checkout pins the tag's commit — label those runs with the tag
