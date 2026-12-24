@@ -129,6 +129,17 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     expect(result.message).toContain(MALFORMED_PAGE_MESSAGE);
   });
 
+  it("a 200 body that is any NON-OBJECT SCALAR is the malformed-page state (OCR round, #447 review: only literal null and the array were probed — a guard narrowed to those two would pass every other cell)", async () => {
+    // A JSON string, a number and a boolean: all valid JSON, none a
+    // SessionTranscriptPage — the typeof-body guard must reject each.
+    for (const scalar of ["not-a-page", 42, true]) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(scalar));
+      const result = await readWith(fetchImpl);
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toContain(MALFORMED_PAGE_MESSAGE);
+    }
+  });
+
   it("a 200 body of literal JSON null is the malformed-page state, never the unreachable misreport (gate round)", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(null));
     const result = await readWith(fetchImpl);
@@ -623,6 +634,15 @@ describe("UT-CONSOLE-402-003: per-event structural validation — the D5 third c
       const typeResult = await readWith(fetchImpl);
       expect(typeResult.status).toBe("unavailable");
       expect(typeResult.message).toContain("malformed event");
+    }
+  });
+
+  it("a NULL or SCALAR ELEMENT in the events array fails the whole read as a malformed event (OCR round, #447 review: dereferencing a non-object element throws into mapPage's catch — correct, but unprobed; a future refactor that type-narrows before dereferencing would silently pass)", async () => {
+    for (const badElement of [null, "x"]) {
+      const fetchImpl = pageFetch(apiPage({ events: [badElement] }));
+      const result = await readWith(fetchImpl);
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toContain("malformed event");
     }
   });
 

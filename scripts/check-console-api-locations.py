@@ -188,14 +188,22 @@ def main() -> int:
         failed = True
     else:
         print("OK deploy/nginx.conf: history+sessions zones defined inline")
-    kind_zone_text = (ROOT / KIND).read_text()
-    if "zone=sessions:10m" not in kind_zone_text:
+
+    kind_text = (ROOT / KIND).read_text()
+    # Zone definitions in the ConfigMap's http context (OCR round, #447
+    # review): BOTH directives are pinned in FULL — a location referencing
+    # an undefined zone makes nginx refuse to start, so the drift check
+    # must catch a dropped definition before deploy. History was
+    # previously unpinned here (asymmetric with the nginx.conf/http.conf
+    # checks above); the single kind_text read serves both checks.
+    if "limit_req_zone $binary_remote_addr zone=history:10m" not in kind_text:
+        print("FAIL deploy/kind/oauth2-proxy.yaml: history rate zone missing (ConfigMap http context)")
+        failed = True
+    elif "limit_req_zone $binary_remote_addr zone=sessions:10m" not in kind_text:
         print("FAIL deploy/kind/oauth2-proxy.yaml: sessions rate zone missing (ConfigMap http context)")
         failed = True
     else:
-        print("OK deploy/kind/oauth2-proxy.yaml: sessions zone defined")
-
-    kind_text = (ROOT / KIND).read_text()
+        print("OK deploy/kind/oauth2-proxy.yaml: history+sessions zones defined")
     # G1: the writable inbox mount must sit on the nginx container ALONGSIDE
     # the readOnly serving mount (same console-html volume, two mounts).
     nginx_block = container_block(kind_text, "nginx")
