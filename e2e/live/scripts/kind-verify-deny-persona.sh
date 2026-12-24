@@ -56,7 +56,7 @@ KC_HOST="${KC_HOSTPORT%%:*}"; KC_PORT="${KC_HOSTPORT##*:}"
 # The credential rides stdin (--data @-), never curl's argv, so it is not
 # visible in the runner's process list (the script's own contract: the
 # persona's credentials are never recorded or exposed).
-TOKEN_JSON="$(curl -sk --max-time 20 -o - -w '\n%{http_code}' \
+TOKEN_JSON="$(curl -ksS --max-time 20 -o - -w '\n%{http_code}' \
   --resolve "${KC_HOST}:${KC_PORT}:127.0.0.1" \
   --data @- \
   "${REALM_URL}/protocol/openid-connect/token" \

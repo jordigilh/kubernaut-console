@@ -1022,9 +1022,9 @@ jobs:
       LIVE_E2E_310_WORKSPACE_FLIP: ${{ (inputs.workspace_flip == true || inputs.workspace_flip == 'true') && '1' || '' }}
       # #174 §5 journey-record pins (JOURNEY_RECORD.md, emitted with diagnostics).
       CONSOLE_SHA: ${{ needs.resolve-pins.outputs.console_sha }}
-      KUBERNAUT_PIN_SHA: ${{ needs.resolve-pins.outputs.kubernaut_sha }}
-      KUBERNAUT_OPERATOR_PIN_SHA: ${{ needs.resolve-pins.outputs.operator_sha }}
-      DEMO_SCENARIOS_SHA: ${{ needs.resolve-pins.outputs.scenarios_sha }}
+      KUBERNAUT_SHA: ${{ needs.resolve-pins.outputs.kubernaut_sha }}
+      OPERATOR_SHA: ${{ needs.resolve-pins.outputs.operator_sha }}
+      SCENARIOS_SHA: ${{ needs.resolve-pins.outputs.scenarios_sha }}
       KIND_EXPERIMENTAL_PROVIDER: podman
     steps:
       - name: Checkout Console at the pinned SHA
@@ -1572,9 +1572,9 @@ jobs:
             printf -- '- **Run**: %s (mode: %s)\n' "${GITHUB_RUN_ID}" "${MODE}"
             printf -- '- **Console SHA**: %s — origin-main build (owner-directed), not a tagged qualified release\n' "${CONSOLE_SHA}"
             printf -- '- **Workspace flip (J-3..J-7)**: %s\n' "${FLIP_POSTURE}"
-            printf -- '- **Kubernaut pin**: %s\n' "${KUBERNAUT_PIN_SHA}"
-            printf -- '- **Operator pin**: %s\n' "${KUBERNAUT_OPERATOR_PIN_SHA}"
-            printf -- '- **Demo-scenarios pin**: %s\n' "${DEMO_SCENARIOS_SHA}"
+            printf -- '- **Kubernaut pin**: %s\n' "${KUBERNAUT_SHA}"
+            printf -- '- **Operator pin**: %s\n' "${OPERATOR_SHA}"
+            printf -- '- **Demo-scenarios pin**: %s\n' "${SCENARIOS_SHA}"
             printf -- '- **Deny persona (M-10)**: reader-user — same realm, group /console-remediation-reader only (role pseudonym; credentials never recorded)\n'
             printf -- '- **kubernaut#2899**: recorded OPEN at qualification-lane authoring time — verify current state at run time; while open, #407 transcript projection degrades honestly (expected)\n'
           } > "${JOURNEY_RECORD}"
