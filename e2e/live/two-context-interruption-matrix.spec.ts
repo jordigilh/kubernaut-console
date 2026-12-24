@@ -923,9 +923,10 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // depend on it.)
       const denyUsername = process.env.LIVE_E2E_DENY_USERNAME ?? "reader-user";
       const denyPassword =
-        process.env.LIVE_E2E_DENY_PASSWORD ??
-        process.env.LIVE_E2E_KEYCLOAK_PASSWORD ??
-        "password";
+        // The deny persona's credential is its own — never fall back
+        // to the sre OWNER persona's password: a drifted deny env must
+        // fail loud at token mint, not borrow the owner's credential.
+        process.env.LIVE_E2E_DENY_PASSWORD ?? "password";
       const denyToken = await mintDenyPersonaAccessToken(denyUsername, denyPassword);
       // Fresh API-only context (issue #306; the audit-lifecycle deny
       // precedent): NO cookies and NO UI login — the empty storageState
@@ -943,7 +944,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       try {
         // The refusal: the REST cancellation is SAR-gated per request at
         // AF — the wrong user's POST must be rejected (AC-6), never
-        // silently altering the session. 403 is the typed SAR refusal; anything\n	        // else is a state change or an auth leak.
+        // silently altering the session. 403 is the typed SAR refusal;
+        // anything else is a state change or an auth leak.
         const refusal = await denyContext.request.post(`/api/v1/console/investigations/${encodeURIComponent(rrA.name)}/cancel`, {
           headers: { Authorization: `Bearer ${denyToken}` },
         });
