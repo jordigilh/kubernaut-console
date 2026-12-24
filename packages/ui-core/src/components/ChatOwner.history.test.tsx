@@ -98,13 +98,18 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // cleanup() FIRST (OCR round, #447 review — sibling sweep of the
+  // abandonment finding): vi.unstubAllGlobals() restored the REAL fetch
+  // while components were still mounted; an effect-cleanup path touching
+  // fetch during the unmount could reach the real transport. Unmount
+  // first, then restore mocks/globals, then the scroll stubs (CI round:
+  // restoring the scroll stubs before cleanup left a window where a late
+  // passive effect called the now-deleted scrollTo on jsdom's stubless
+  // prototype: "el.scrollTo is not a function" in IT-167-012 on the slower
+  // runner).
+  cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  // cleanup() FIRST (CI round: unmounting while the scroll stubs are still
-  // in place — restoring before cleanup left a window where a late passive
-  // effect called the now-deleted scrollTo on jsdom's stubless prototype:
-  // "el.scrollTo is not a function" in IT-167-012 on the slower runner).
-  cleanup();
   restoreScrollStubs();
 });
 

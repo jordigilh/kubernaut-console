@@ -111,15 +111,19 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // cleanup() FIRST (OCR round, #447 review — sibling sweep of the
+  // abandonment finding): vi.unstubAllGlobals() restored the REAL fetch
+  // while components were still mounted; an effect-cleanup path touching
+  // fetch during the unmount could reach the real transport. Unmount
+  // first, then the unstub and mock restore, then the scroll stubs (CI
+  // round: restoring the scroll stubs before cleanup left a window where
+  // a late passive effect called the now-deleted scrollTo on jsdom's
+  // stubless prototype on the slower runner).
+  cleanup();
   vi.unstubAllGlobals();
   // Sibling parity (gate round: the history suite restores mocks here; a
   // mock leaking across cells mutates their outcome class invisibly).
   vi.restoreAllMocks();
-  // cleanup() FIRST (CI round: unmounting while the scroll stubs are still
-  // in place — restoring before cleanup left a window where a late passive
-  // effect called the now-deleted scrollTo on jsdom's stubless prototype
-  // on the slower runner).
-  cleanup();
   restoreScrollStubs();
 });
 

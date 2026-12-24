@@ -31,7 +31,7 @@
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { problemDetailMessage } from "../lib/problem-detail";
-import { isValidRFC3339Timestamp } from "../lib/rfc3339";
+import { isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
 // contract (oas/apifrontend-v1.yaml).
@@ -201,7 +201,13 @@ function mapEvent(api: ApiSessionEvent, seenMessageIds: Set<string>): SessionTra
   // at persistence). The predicate includes the FINITE-PARSE half — the
   // parse below cannot yield NaN.
   if (!isValidRFC3339Timestamp(time)) throw new Error("malformed event");
-  const timeMs = Date.parse(time);
+  // The timeMs parses the NORMALIZED value (OCR round, #447 review): the
+  // predicate's finite-parse half runs on normalizeRFC3339(time) — parsing
+  // the raw string here would reintroduce the engine-dependence the
+  // predicate's header disclaims (a permissive form the predicate ADMITTED
+  // could yield NaN on an engine whose native parse rejects it). The
+  // predicate guarantees the normalized parse is finite.
+  const timeMs = Date.parse(normalizeRFC3339(time));
   if (seenMessageIds.has(messageId)) throw new Error("malformed event");
   seenMessageIds.add(messageId);
   return {
