@@ -943,13 +943,14 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       try {
         // The refusal: the REST cancellation is SAR-gated per request at
         // AF — the wrong user's POST must be rejected (AC-6), never
-        // silently altering the session. 401 and 403 are both typed
-        // refusals (the adapter maps both to forbidden); anything else
-        // would be a state change or an auth leak.
+        // silently altering the session. 403 is the typed SAR refusal; anything\n	        // else is a state change or an auth leak.
         const refusal = await denyContext.request.post(`/api/v1/console/investigations/${encodeURIComponent(rrA.name)}/cancel`, {
           headers: { Authorization: `Bearer ${denyToken}` },
         });
-        expect([401, 403]).toContain(refusal.status());
+        // AC-6 under test is the SAR denial: an AUTHENTICATED wrong user
+        // gets 403. A 401 would mean the token never authenticated and the
+        // SAR refusal was never exercised — a wiring failure, not a pass.
+        expect(refusal.status(), "AC-6 is the SAR refusal: 403 for an authenticated wrong user").toBe(403);
 
         // The session is unchanged: same RR, still live, zero abandonment
         // dispatched from the authorized principal's frame.
