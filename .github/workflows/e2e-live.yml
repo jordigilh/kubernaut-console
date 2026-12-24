@@ -1553,6 +1553,7 @@ jobs:
           e2e/live/scripts/collect-kind-diagnostics.sh "${args[@]}"
 
       - name: Emit the #174 §5 journey record
+        shell: bash
         # #339 provenance for this run, emitted beside the diagnostics
         # so the qualification record travels with the run's evidence
         # (owner disposition 2026-12-22: the flip surface is an
