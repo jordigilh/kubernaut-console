@@ -922,11 +922,10 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // reader console access in the demo lane; this cell does not
       // depend on it.)
       const denyUsername = process.env.LIVE_E2E_DENY_USERNAME ?? "reader-user";
-      const denyPassword =
-        // The deny persona's credential is its own — never fall back
-        // to the sre OWNER persona's password: a drifted deny env must
-        // fail loud at token mint, not borrow the owner's credential.
-        process.env.LIVE_E2E_DENY_PASSWORD ?? "password";
+      // The deny persona's credential is its own env var — it never falls
+      // back to the sre OWNER persona's LIVE_E2E_KEYCLOAK_PASSWORD. The
+      // default is the demo realm's staged reader-user password.
+      const denyPassword = process.env.LIVE_E2E_DENY_PASSWORD ?? "password";
       const denyToken = await mintDenyPersonaAccessToken(denyUsername, denyPassword);
       // Fresh API-only context (issue #306; the audit-lifecycle deny
       // precedent): NO cookies and NO UI login — the empty storageState
