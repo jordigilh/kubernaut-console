@@ -47,6 +47,15 @@ export interface AuditEventRecord {
    */
   question?: string; answer?: string; contextAsOf?: string; mcpSessionId?: string;
   refusalReason?: string; boundPrincipal?: string; requestedRrId?: string;
+  /**
+   * #438 / CodeRabbit r5040284803 (adopted into #436): the per-exchange
+   * correlation id pairing one query_received with its at-most-one
+   * outcome (#2899 amendment). Empty on lifecycle events,
+   * pre-acceptance refusals and pre-upgrade rows (legacy shape, never
+   * corruption) — the projection treats "" as "no link" and falls back
+   * to the legacy FIFO pairing.
+   */
+  followupExchangeId?: string;
 }
 
 /** One remediation lifecycle, reconstructed from audit traces by correlation ID. */
@@ -121,6 +130,14 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     {event.refusalReason !== undefined && <Field label="Refusal reason" value={followupValue(event.refusalReason)} />}
     {event.boundPrincipal !== undefined && <Field label="Bound principal" value={followupValue(event.boundPrincipal)} />}
     {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={followupValue(event.requestedRrId)} />}
+    {/* #438 (OCR round escalation, sibling sweep): the eighth follow-up
+     * payload column renders beside its seven siblings — the exchange id
+     * is the exact query↔outcome link an auditor needs to verify a
+     * pairing; withholding it from the typed-event detail hides the very
+     * field the projection's determinate pairing rides on. "" is the
+     * documented legacy shape and renders as the empty-string anomaly
+     * (same followupValue rule as the siblings). */}
+    {event.followupExchangeId !== undefined && <Field label="Follow-up exchange ID" value={followupValue(event.followupExchangeId)} />}
   </>;
 }
 

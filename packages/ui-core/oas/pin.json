@@ -1,10 +1,10 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "44c62c8133cda105f92f476aa8fc0e8eb91a6df7",
-  "branch": "main (merge of PR #2879 — docs(oas): execution-history wording, Fixes kubernaut#2874 — on top of #2842's executionId-keyed query + row-qualified effectiveness scores, which landed after the #2837 pin)",
-  "upstream": "kubernaut PR #2879 merged 2026-12-18; description-only delta vs the previous pin (008641737): 77 lines inside description blocks — the execution-history list/detail route descriptions, the detail 200 response, ConsoleExecutionHistoryVerification, ConsoleExecutionHistoryDetail and the shared ConsoleExecutionEffectiveness now state that observed_at rides the envelope and that the effectiveness dimension carries the #2842 row-qualified score riding the DS reconstruction row (per-case missing_fields marker when absent); no schema, example, or response-shape changes (4135 -> 4152 lines).",
-  "fetched": "2026-12-19",
-  "spec_sha256": "1010643ef01139c8af043b231484e08b6510c4b5f33c232985302e4e00afb4a5",
+  "commit": "53d1d3b6cd4aafcd9b1fe7600042b8862560be5c",
+  "branch": "main (kubernaut#2908 merged 2026-12-23; the #402 pre-merge pins superseded: 3aeb1a76b → c84b591c7)",
+  "upstream": "kubernaut#2908 (merged as 53d1d3b6): floor-then-tail composition, message_id stability (dropped-head offset counting), tightened truncated semantics, replay redaction hardening; plus #2899 follow-up event fields (question/answer/context_as_of/mcp_session_id) — additive only vs the 3aeb1a76b pin, SessionTranscriptPage/SessionEvent/ConsoleReadState unchanged.",
+  "fetched": "2026-12-23",
+  "spec_sha256": "dff0c4064a99cfe4fe9ac4094dc08cac0b571a678c2857d574adec08906e6953",
   "openapi-typescript": "7.13.0"
 }
