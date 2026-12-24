@@ -50,11 +50,17 @@ SERVER_COPIES = [
 
 UPSTREAM = re.compile(r"proxy_pass http://apifrontend")
 AUTH = 'proxy_set_header Authorization "Bearer $http_x_forwarded_access_token"'
-LIMIT = "limit_req zone=history"
 
+# (location opener, required rate zone). OCR round, #447 review: the #402
+# sessions location carries the SAME authenticated-boundary contract (AF
+# upstream + Authorization bearer rewrite) as the execution-history pair,
+# so a future edit dropping its Authorization line or pointing it at the
+# wrong upstream must fail this drift check — on ITS zone (api), the zone
+# the investigations prefix already shares, not history's.
 LOCATIONS = [
-    "location = /api/v1/console/execution-history {",
-    "location ^~ /api/v1/console/execution-history/ {",
+    ("location = /api/v1/console/execution-history {", "limit_req zone=history"),
+    ("location ^~ /api/v1/console/execution-history/ {", "limit_req zone=history"),
+    ("location ^~ /api/v1/console/sessions/ {", "limit_req zone=api"),
 ]
 
 KIND = "deploy/kind/oauth2-proxy.yaml"
@@ -139,7 +145,7 @@ def main() -> int:
     failed = False
     for copy in SERVER_COPIES:
         text = (ROOT / copy).read_text()
-        for location in LOCATIONS:
+        for location, limit in LOCATIONS:
             idx = text.find(location)
             if idx < 0:
                 print(f"FAIL {copy}: missing `{location}`")
@@ -151,13 +157,13 @@ def main() -> int:
                 problems.append("proxy_pass AF upstream")
             if AUTH not in block:
                 problems.append("Authorization bearer header")
-            if LIMIT not in block:
-                problems.append("limit_req zone=history")
+            if limit not in block:
+                problems.append(limit)
             if problems:
                 print(f"FAIL {copy}: `{location}` missing {problems}")
                 failed = True
             else:
-                print(f"OK {copy}: `{location}` proxy_pass+auth+history-zone")
+                print(f"OK {copy}: `{location}` proxy_pass+auth+{limit}")
     http_conf = (ROOT / "deploy/nginx-http.conf").read_text()
     if "location" in http_conf:
         print("FAIL deploy/nginx-http.conf: http-context copy must carry no location blocks")

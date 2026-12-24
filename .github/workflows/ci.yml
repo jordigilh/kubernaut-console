@@ -111,6 +111,15 @@ jobs:
         # round's state/dual-probe requirements — regress them cluster-free.
         run: bash e2e/live/scripts/test-kind-thanos-dataplane-gate.sh
 
+      - name: Regression-test the deny-persona preflight probe
+        # #437: the preflight is a fail-closed gate for the qualification
+        # lane — its curl/kubectl stubs pin the stdin credential transport,
+        # the can-i stdout tri-state, the KUBECONFIG wiring and every
+        # ::error:: branch, cluster-free (the $v unbound-variable abort
+        # shipped because nothing executed the script; this lane closes
+        # that gap). Requires real jq (preinstalled on ubuntu-latest).
+        run: bash e2e/live/scripts/kind-verify-deny-persona.test.sh
+
       - name: Self-test the artifact credential scanner
         # The scanner is an upload gate: verify it still catches real
         # same-line credential assignments while ignoring YAML schema

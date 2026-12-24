@@ -45,6 +45,20 @@ function expectExactlyOneSessionRead(fetchSpy: ReturnType<typeof vi.fn>): void {
   }
 }
 
+/** The cancellation-request bound shared by IT-340-019/021 (OCR round,
+ * #447 review: the inline verbatim copies invited the exact drift the
+ * session-read helper above was introduced to prevent). The call is
+ * IDENTIFIED by its exact endpoint — exact match or query-prefixed only,
+ * never a substring near-miss. */
+function expectExactlyOneCancelCall(fetchSpy: ReturnType<typeof vi.fn>, rrId: string): void {
+  const cancelPath = abandonmentCancelPath(rrId);
+  const cancelCalls = fetchSpy.mock.calls.filter(([url]) => {
+    const u = String(url);
+    return u === cancelPath || u.startsWith(cancelPath + "?");
+  });
+  expect(cancelCalls).toHaveLength(1);
+}
+
 vi.mock("../lib/a2a-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/a2a-client")>(),
   buildStreamRequest: vi.fn((text: string, contextId?: string) => ({
@@ -404,12 +418,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     // the settle (a pre-settle filter misses late calls). The prefix is
     // the shared module-level helper (gate round: one derivation).
     expectExactlyOneSessionRead(fetchMock);
-    const cancelPath = abandonmentCancelPath(RR_ID);
-    const cancellationCalls = fetchMock.mock.calls.filter(([url]) => {
-      const u = String(url);
-      return u === cancelPath || u.startsWith(cancelPath + "?");
-    });
-    expect(cancellationCalls).toHaveLength(1);
+    expectExactlyOneCancelCall(fetchMock, RR_ID);
     // The unload itself adds exactly the cancellation request — AND the
     // ABSOLUTE total is pinned (CodeRabbit): TWO calls in this cell's whole
     // history (the resync read + the cancellation), so any other request —
@@ -503,12 +512,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     await settleResync();
     pagehide();
     await settleResync();
-    const cancelPath = abandonmentCancelPath(RR_ID);
-    const cancelCalls = fetchMock.mock.calls.filter(([url]) => {
-      const u = String(url);
-      return u === cancelPath || u.startsWith(cancelPath + "?");
-    });
-    expect(cancelCalls).toHaveLength(1);
+    expectExactlyOneCancelCall(fetchMock, RR_ID);
     // The shared helper (OCR round: the hand-rolled prefix filter bypassed
     // the per-URL expectedReadUrl pin the other cells carry).
     expectExactlyOneSessionRead(fetchMock);
