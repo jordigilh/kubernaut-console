@@ -236,14 +236,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0);
   const interactiveShapeBlocksWatchdog = currentRrDecisionHasContent
     || (hasWorkflowOptions && lastDecisionMessage !== undefined && lastDecisionMessage.rrId === undefined);
-  // #295 → #406: an approval marker already rendered for this RR (either
-  // path — SSE approval_request event or the status-replay fetch). The
-  // predicate is extracted and unit-pinned (approval-dedup.test.ts) so the
-  // restored-marker corner is covered without a live owner.
-  const hasRenderedApproval = useMemo(
-    () => hasRenderedApprovalMarker(messages, effectiveRrId),
-    [messages, effectiveRrId],
-  );
   const alertName = messages.findLast(m => m.role === "agent" && m.alertName)?.alertName
     ?? lastRca?.signalName
     ?? (statusMetadata?.alert_name as string | undefined)
@@ -534,6 +526,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // kubernaut_approve decision must name the reviewed instance and
   // content, so keep the token next to the fetch that read it.
   const approvalReviewTokensRef = useRef<Record<string, string>>({});
+
+  // #295 → #406: the watchdog disarms only when the ACTIONABLE surface
+  // rendered for this RR — the permission-gated side card (the status-path
+  // read), scoped to the card's RAR. The transcript's inert marker does
+  // NOT disarm it: a marker whose status-path read never fired (missed
+  // subscription, transiently-failed fetch) is exactly the silent
+  // AwaitingApproval stall the watchdog exists to heal (#295's
+  // sub-second pickup-ordering removal). The marker predicate is
+  // extracted and unit-pinned (approval-dedup.test.ts); the side-card
+  // gating lives here because only the owner knows whether the card
+  // rendered.
+  const hasRenderedApproval = useMemo(
+    () => sideCardApproval !== null && hasRenderedApprovalMarker(messages, effectiveRrId, sideCardApproval.name),
+    [messages, effectiveRrId, sideCardApproval],
+  );
+
   const clearConversation = useCallback(() => {
     // Cancel any pending debounced draft save before clearing: its callback
     // would otherwise write the old transcript under the new conversation id.

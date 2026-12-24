@@ -67,6 +67,7 @@ export function findApprovalMessageIndex(
 export function hasRenderedApprovalMarker(
   messages: readonly ChatMessage[],
   effectiveRrId: string | undefined,
+  rarName?: string,
 ): boolean {
   if (effectiveRrId === undefined) return false;
   let lastUserIdx = -1;
@@ -79,8 +80,11 @@ export function hasRenderedApprovalMarker(
   // watchdog off a marker that provably predates every turn on record.
   // A live RR implies a send implies a user message, so requiring one
   // here never blocks the legitimate disarm (pinned by UT-030b).
+  // `rarName`, when given, scopes the predicate to ONE RAR's marker (the
+  // watchdog's side-card disarm: the card's own RAR, never a sibling's).
   return messages.some((m, i) =>
     m.role === "agent" && m.approvalRef !== undefined &&
+    (rarName === undefined || m.approvalRef.ref === rarName) &&
     (m.rrId === effectiveRrId || (m.rrId === undefined && lastUserIdx !== -1 && i >= lastUserIdx)),
   );
 }

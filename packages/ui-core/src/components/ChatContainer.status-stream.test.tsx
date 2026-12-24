@@ -2034,6 +2034,90 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // Invariant); the business behavior is the operator-decision availability
   // the approval gate exists for — a held RAR MUST reach an ApprovalCard.
 
+
+  // #406 (the recall-pass HIGH observation, pinned): the transcript's
+  // INERT marker does not disarm the #295 watchdog — a marker whose
+  // status-path read transiently failed is exactly the silent
+  // AwaitingApproval stall the watchdog exists to heal. The resync's
+  // replayed AwaitingApproval retries the fetch and renders the side card.
+  it("IT-CONSOLE-406-080 [console#295/#406]: a rendered marker with a FAILED status read keeps the watchdog armed — the resync retries and the side card renders", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+      // The SSE approval_request artifact lands the INERT marker with no
+      // actionable content under #406.
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+            name: "rar-295-marker-only",
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason: "Production approval required",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          }) }] },
+        },
+        metadata: { type: "approval_request" },
+      });
+      opts.onComplete?.();
+    });
+
+    let subscribeCalls = 0;
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      subscribeCalls += 1;
+      // Every subscription replays AwaitingApproval; the FIRST read
+      // fails transiently (non-permission error releases the latch).
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-marker-only" });
+    });
+    let reads = 0;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        reads += 1;
+        if (reads === 1) {
+          return Promise.resolve({ error: { code: -32000, message: "Tool call failed" } });
+        }
+        return Promise.resolve({ result: { content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "rar-295-marker-only", namespace: "kubernaut-system" },
+          confidence: 0.95,
+          confidence_level: "High",
+          reason: "Production approval required",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] } });
+      }
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    // The marker rendered (inert) and the first read failed — NO side
+    // card yet. The marker alone must NOT have disarmed the watchdog.
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+
+    // One watchdog interval: still armed → resync → replayed
+    // AwaitingApproval → the retry fetch succeeds → the side card renders.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
+    });
+    expect(reads).toBeGreaterThanOrEqual(2);
+  });
+
   it("IT-CONSOLE-APPROVAL-PICKUP-001 [console#295]: the rr-watchdog resyncs a silently-dead status subscription and the replayed AwaitingApproval fetches the RAR and renders the card", async () => {
     // Autonomous shape: rr_update lands the live rr_id, the reply closes the
     // stream, and NO workflow-selection decision ever appears.

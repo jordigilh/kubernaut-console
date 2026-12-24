@@ -146,9 +146,11 @@ export interface ApprovalResolution {
 // this guard checks exactly the fields the marker consumes — a non-empty
 // `name` — and deliberately drops the pre-#406 demands on
 // confidence/confidenceLevel/reason/requiredBy (fields the UI no longer
-// reads from this payload). The resolution guard keeps checking its full
-// render contract (decision enum).
-export function isApprovalRequest(data: unknown): data is ApprovalRequest {
+// reads from this payload). The predicate's TYPE claim is exactly what it
+// checks: `{ name: string }`, never the full ApprovalRequest (whose
+// card-shaped fields arrive only through the DTO mapper). The resolution
+// guard keeps checking its full render contract (decision enum).
+export function isApprovalRequest(data: unknown): data is { name: string } {
   if (!isRecord(data)) return false;
   return typeof data.name === "string" && data.name.length > 0;
 }
