@@ -368,7 +368,6 @@ run_case "happy path end-to-end" 0 "M-10 will run" \
 }
 
 # 13. Userinfo (@) in the keycloak URL → its own bad-URL-shape fragment
-# 13. Userinfo (@) in the keycloak URL → its own bad-URL-shape fragment
 #     (a userinfo-bearing URL would bypass the host assert).
 run_case "userinfo in keycloak URL" 1 "carries userinfo (@)" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no -- \

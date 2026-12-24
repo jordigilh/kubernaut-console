@@ -1426,13 +1426,17 @@ jobs:
           # refusal), so the cell runs rather than degrading mid-suite.
           # Grant-surface drift detection returns when kubernaut#2934 binds
           # reader console access in the demo lane.
-          deny_keycloak_url="$(jq -er '.urls.keycloak' "${LIVE_E2E_SETUP_MANIFEST}")" || {
-            echo "::error::deny persona preflight: setup manifest carries no .urls.keycloak: ${LIVE_E2E_SETUP_MANIFEST}" >&2
+          # The setup-runtime step already exported the realm URL
+          # (LIVE_E2E_KEYCLOAK_URL, from the same manifest) — consume it
+          # here instead of re-extracting .urls.keycloak; guard so an
+          # early failure fails loudly instead of passing an empty URL.
+          if [[ -z "${LIVE_E2E_KEYCLOAK_URL:-}" ]]; then
+            echo "::error::deny persona preflight: LIVE_E2E_KEYCLOAK_URL is not set — the setup-runtime step did not run or drifted" >&2
             exit 1
-          }
+          fi
           e2e/live/scripts/kind-verify-deny-persona.sh \
             --hub-kubeconfig "${HUB_KUBECONFIG}" \
-            --keycloak-url "${deny_keycloak_url}"
+            --keycloak-url "${LIVE_E2E_KEYCLOAK_URL}"
           # (the deny-persona credentials ride the job-level env:
           # LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD)
 
