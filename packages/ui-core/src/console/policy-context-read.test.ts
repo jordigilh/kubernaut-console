@@ -276,8 +276,13 @@ describe("UT-CONSOLE-234-HARDEN: policy-context adapter hardening (PR #246 over 
     }
   });
 
-  it("accepts the lenient-but-real timestamp forms: leap-year Feb 29, leap second, lowercase and space separator", async () => {
-    const fetchFn = fetchReturning([jsonResponse(200, page([engine("aiAnalysis", { updatedAt: "2028-02-29t23:59:60z" }), engine("signalProcessing")], { observedAt: "2026-12-05 12:00:00Z" }))]);
+  it("accepts the lenient-but-real timestamp forms: leap-year Feb 29, lowercase and space separator", async () => {
+    // #439: this cell previously pinned the LEAP SECOND (:60) as accepted —
+    // the #234 lenience the fold removes. The canonical isValidRFC3339Timestamp
+    // rejects second > 59 (unrepresentable via Date.parse — rfc3339.ts header);
+    // the leap-second rejection now lives in UT-CONSOLE-439-PC below. The
+    // leap-year Feb 29, lowercase t/z and space-separator acceptances stay.
+    const fetchFn = fetchReturning([jsonResponse(200, page([engine("aiAnalysis", { updatedAt: "2028-02-29t23:59:59z" }), engine("signalProcessing")], { observedAt: "2026-12-05 12:00:00Z" }))]);
     const outcome = await readPolicyContext({ fetchFn });
     expect(outcome.status).toBe("ready");
   });
@@ -321,5 +326,75 @@ describe("UT-CONSOLE-234-HARDEN: policy-context adapter hardening (PR #246 over 
     const outcome = await readPolicyContext({ fetchFn, timeoutMs: 5 });
     expect(outcome.status).toBe("unavailable");
     expect(outcome.message).toBe("Policy-context read timed out.");
+  });
+});
+
+// #439 — UT-CONSOLE-439-PC: the policy-context family folds its private
+// isValidTimestamp (the #234 hardening: shape + calendar + clock + offset,
+// second==60 KEPT as leap-second lenience, no finite-parse half) onto the
+// canonical isValidRFC3339Timestamp. Control objectives: validated provenance
+// timestamps (FedRAMP AU-2/AU-3), input validation at the adapter gate
+// (SI-10, OWASP ASVS V5.1). The fold's ONE acceptance flip is the leap-second
+// lenience: the canonical rejects second > 59 — unrepresentable via Date.parse
+// (rfc3339.ts header disposition). Every other #234-hardened class is parity.
+describe("UT-CONSOLE-439-PC: the leap-second lenience folds onto the canonical RFC3339 predicate", () => {
+  it("rejects second-60 values at every timestamp seam (the #234 lenience flips; AU-2/AU-3)", async () => {
+    // The leap second at the canonical minute, the ordinary-minute :60, and
+    // each at a second seam — all accepted pre-fold (second > 60 check).
+    const bodies = [
+      page([engine("aiAnalysis"), engine("signalProcessing")], { observedAt: "1990-12-31T23:59:60Z" }),
+      page([engine("aiAnalysis"), engine("signalProcessing")], { observedAt: "2026-12-14T10:00:60Z" }),
+      page([engine("aiAnalysis", { updatedAt: "2028-02-29t23:59:60z" }), engine("signalProcessing")]),
+      page([engine("aiAnalysis", { health: { status: "healthy", source: "s", observedAt: "2026-12-14T10:00:60Z" } }), engine("signalProcessing")]),
+      page([engine("aiAnalysis"), engine("signalProcessing")], { freshness: { state: "fresh", as_of: "1990-12-31T23:59:60Z" } }),
+      page([engine("aiAnalysis", { recentEvaluations: [{ source: "AIAnalysis", observedAt: "2026-12-14T10:00:60Z" }] }), engine("signalProcessing")]),
+    ];
+    for (const body of bodies) {
+      const fetchFn = fetchReturning([jsonResponse(200, body)]);
+      const outcome = await readPolicyContext({ fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("parity: the #234-hardened classes stay rejected after the fold (hour 24, offset boundaries, impossible calendars)", async () => {
+    // The fold must add no regression on the #234 hardening: these were
+    // rejected by isValidTimestamp and are rejected identically by the
+    // canonical predicate (pinned by UT-CONSOLE-234-HARDEN above; re-pinned
+    // here at the fold's own seams).
+    const hardened = [
+      "2026-01-01T24:00:00Z", // hour 24
+      "2026-01-01T00:60:00Z", // minute 60
+      "2026-01-01T00:00:61Z", // second 61
+      "2026-01-01T00:00:00+24:00", // offset boundary
+      "2026-01-01T00:00:00+00:60",
+      "2026-01-01T00:00:00+25:00",
+      "2026-02-30T00:00:00Z", // impossible calendar
+      "2027-02-29T00:00:00Z", // non-leap Feb 29
+    ];
+    for (const observedAt of hardened) {
+      const fetchFn = fetchReturning([jsonResponse(200, page([engine("aiAnalysis"), engine("signalProcessing")], { observedAt }))]);
+      const outcome = await readPolicyContext({ fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("parity: the documented leniences the fold must preserve (year 0000, -00:00, permissive forms)", async () => {
+    // #234 docstring (policy-context-read.ts:111-112) accepted ISO 1 BCE and
+    // the unknown-local-offset; the canonical accepts both (probed: parse
+    // FINITE; engine footnote in the #439 plan §2.2).
+    const accepted = ["0000-01-01T00:00:00Z", "2026-12-05T12:00:00-00:00", "2028-02-29T00:00:00Z", "2026-12-05 12:00:00Z", "2026-12-05t23:59:59z"];
+    for (const observedAt of accepted) {
+      const fetchFn = fetchReturning([jsonResponse(200, page([engine("aiAnalysis"), engine("signalProcessing")], { observedAt }))]);
+      const outcome = await readPolicyContext({ fetchFn });
+      expect(outcome.status).toBe("ready");
+    }
+  });
+
+  it("parity: the comma fraction stays rejected (family-wide decision, rfc3339.ts header)", async () => {
+    const fetchFn = fetchReturning([jsonResponse(200, page([engine("aiAnalysis"), engine("signalProcessing")], { observedAt: "2026-12-14T10:00:00,123Z" }))]);
+    const outcome = await readPolicyContext({ fetchFn });
+    expect(outcome.status).toBe("unavailable");
   });
 });

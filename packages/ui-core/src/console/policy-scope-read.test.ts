@@ -383,6 +383,87 @@ describe("UT-CONSOLE-199-SCOPE: item, envelope and paging arms", () => {
   });
 });
 
+// #439 — UT-CONSOLE-439-SCOPE: the policy-scope family folds its shape-only
+// RFC3339_PATTERN onto the canonical isValidRFC3339Timestamp. Control
+// objectives: validated provenance timestamps (FedRAMP AU-2/AU-3), input
+// validation at the adapter gate (SI-10, OWASP ASVS V5.1). Probed 2026-12-23
+// (Node 26/V8): the shape-only pattern ACCEPTED hour 24, minute/second 60,
+// out-of-range offsets and impossible calendars; the canonical rejects them.
+describe("UT-CONSOLE-439-SCOPE: envelope, freshness and historical-evaluation timestamps fold onto the canonical RFC3339 predicate", () => {
+  const rejectedByFold = [
+    "2026-12-14T24:00:00Z", // hour 24 — parse FINITE, rolled pre-fold
+    "2026-12-14T24:00:00.5Z",
+    "2026-12-14T10:60:00Z", // minute 60
+    "2026-12-14T10:00:60Z", // second 60 (ordinary minute)
+    "1990-12-31T23:59:60Z", // leap second
+    "2026-12-14T10:00:00+25:00", // out-of-range offset
+    "2026-12-14T10:00:00+24:00",
+    "2026-12-14T10:00:00-24:00",
+    "2026-12-14T10:00:00+00:60",
+    "2026-02-30T00:00:00Z", // impossible calendar — parse FINITE, rolled pre-fold
+    "2026-13-01T00:00:00Z",
+    "2027-02-29T00:00:00Z", // non-leap Feb 29 — parse FINITE, rolled pre-fold
+  ];
+
+  it("envelope: rejects the shape-valid-but-unreal observedAt values (fail closed)", async () => {
+    for (const observedAt of rejectedByFold) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ observedAt })));
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("freshness: rejects the same unreal values in freshness.as_of", async () => {
+    for (const as_of of rejectedByFold) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ freshness: { state: "fresh", as_of } })));
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("historical evaluations: rejects the same unreal values in observedAt (AU-2/AU-3: not evidence)", async () => {
+    for (const observedAt of rejectedByFold) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({
+        items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt, policyHash: "sha256:abc", matchedRules: ["rule.a"], decision: "manual-review" }] })],
+      })));
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("keeps accepting the permissive-but-real forms at every seam (family disposition, rfc3339.ts header)", async () => {
+    const accepted = ["2026-12-14T10:00:00Z", "2026-12-14T10:00:00-00:00", "0000-01-01T00:00:00Z", "2028-02-29T00:00:00Z", "2026-12-05 12:00:00Z", "2026-12-05t23:59:59z"];
+    for (const value of accepted) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({
+        observedAt: value,
+        freshness: { state: "fresh", as_of: value },
+        items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: value, policyHash: "sha256:abc", matchedRules: ["rule.a"], decision: "manual-review" }] })],
+      })));
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("ready");
+    }
+  });
+
+  it("still rejects the comma fraction at every seam (family-wide decision, rfc3339.ts header)", async () => {
+    const good = "2026-12-02T12:00:00Z";
+    const bad = "2026-12-14T10:00:00,123Z";
+    const bodies = [
+      contractPage({ observedAt: bad }),
+      contractPage({ freshness: { state: "fresh", as_of: bad } }),
+      contractPage({ items: [policyScopeItem({ historicalEvaluations: [{ source: "AIAnalysis", observedAt: bad }] })] }),
+      contractPage({ observedAt: good, freshness: { state: "fresh", as_of: bad } }),
+    ];
+    for (const body of bodies) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, body));
+      const outcome = await readPolicyScope({ clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+    }
+  });
+});
+
 describe("UT-CONSOLE-337-002: adapter fails closed on a resource id a route cannot address (#337 identity gate; AC-6 fail-closed, ASVS V5)", () => {
   it("fails a served item whose resource id is a dot segment closed as a whole-read unavailable, mirroring the executions row gate", async () => {
     // The scope item's inventory link composes the embedded resource id into
