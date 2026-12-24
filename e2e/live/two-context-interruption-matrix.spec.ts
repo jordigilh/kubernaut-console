@@ -129,8 +129,17 @@ const nsQ = () => fixtureNamespace("console-e2e-339-q");
 const nsR = () => fixtureNamespace("console-e2e-339-r");
 const nsS = () => fixtureNamespace("console-e2e-339-s");
 
-/** The deny persona is provisioned only on the Keycloak disposable lane (#215/#214 precedent). */
-const denyPersonaProvisioned = Boolean(process.env.LIVE_E2E_KEYCLOAK_USERNAME);
+/**
+ * The deny persona is provisioned only on the Keycloak disposable lane
+ * (#215/#214 precedent). The gate expresses exactly what the M-10 cell
+ * consumes (owner ruling D, 2026-12-24): the lane's realm URL
+ * (LIVE_E2E_KEYCLOAK_URL — mintDenyPersonaAccessToken throws without it)
+ * plus the deny persona's credentials (LIVE_E2E_DENY_USERNAME/PASSWORD,
+ * defaulted to the staged reader-user inside the cell). The sre persona's
+ * LIVE_E2E_KEYCLOAK_USERNAME is the OWNER session's credential — gating
+ * on it (the pre-OCR shape) described the wrong consumer.
+ */
+const denyPersonaProvisioned = Boolean(process.env.LIVE_E2E_KEYCLOAK_URL);
 
 /**
  * Owner ruling D (2026-12-24): the deny persona (reader-user) CANNOT pass
@@ -143,6 +152,20 @@ const denyPersonaProvisioned = Boolean(process.env.LIVE_E2E_KEYCLOAK_USERNAME);
  * no client secret — over a per-request TLS agent (the lane's Keycloak
  * serves a self-signed cert; the runner's /etc/hosts maps the realm host
  * to the kind loopback).
+ *
+ * Deliberate divergence from keycloak-token.mjs's fetchKeycloakToken
+ * (reuse was assessed and rejected): that helper composes
+ * `${keycloakUrl}/realms/${realm}/...` from the OpenShift cluster's BASE
+ * Keycloak URL, requires a client secret (confidential client), sends
+ * `scope=openid email profile`, and scopes its TLS bypass by mutating
+ * NODE_TLS_REJECT_UNAUTHORIZED around a global fetch. This cell needs the
+ * FULL realm URL the kind lane exports (LIVE_E2E_KEYCLOAK_URL), the demo
+ * realm's PUBLIC client (no secret), no scope, and a per-request
+ * https.Agent — reusing it would either reintroduce the process-global
+ * env mutation (a prior-round finding explicitly forbids that here: this
+ * spec runs alongside live page traffic) or require rewriting the shared
+ * script's transport for its existing OpenShift-lane callers. The
+ * duplication is confined to this helper and documented here.
  */
 async function mintDenyPersonaAccessToken(username: string, password: string): Promise<string> {
   const realmUrl = process.env.LIVE_E2E_KEYCLOAK_URL;
@@ -167,6 +190,14 @@ async function mintDenyPersonaAccessToken(username: string, password: string): P
   }).toString();
   try {
     return await new Promise<string>((resolve, reject) => {
+      // The deadline rides a holder so `fail` (defined before the timer
+      // exists) can clear it on every non-response exit path without a
+      // reassignment lint.
+      const timerRef: { deadline?: ReturnType<typeof setTimeout> } = {};
+      const fail = (err: Error) => {
+        if (timerRef.deadline) clearTimeout(timerRef.deadline);
+        reject(err);
+      };
       const req = https.request(
         tokenUrl,
         {
@@ -178,9 +209,15 @@ async function mintDenyPersonaAccessToken(username: string, password: string): P
           agent,
         },
         (res) => {
+          // A mid-response TLS abort or socket error on the RESPONSE
+          // stream must reject the promise — without this handler the
+          // error goes unobserved and the promise hangs until the
+          // deadline below.
+          res.on("error", fail);
           const chunks: Buffer[] = [];
           res.on("data", (chunk: Buffer) => chunks.push(chunk));
           res.on("end", () => {
+            if (timerRef.deadline) clearTimeout(timerRef.deadline);
             const text = Buffer.concat(chunks).toString("utf8");
             if (res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300) {
               try {
@@ -199,13 +236,17 @@ async function mintDenyPersonaAccessToken(username: string, password: string): P
           });
         },
       );
-      req.on("error", reject);
-      // Match the sibling preflight's curl --max-time 20: a hung or
-      // unresponsive token endpoint must fail the cell in bounded time,
-      // not stall it until the Playwright budget expires.
-      req.setTimeout(20_000, () => {
-        req.destroy(new Error("deny persona token request timed out after 20s"));
-      });
+      req.on("error", fail);
+      // Match the sibling preflight's curl --max-time 20 as a TOTAL
+      // deadline, not an inactivity timeout: a hard timer bounds the
+      // whole request (hung connect, stalled socket, or slow-drip
+      // response alike), and every exit path — response end, request
+      // error, or the timer's own destroy — clears it. req.setTimeout
+      // alone (the pre-OCR shape) only fires on socket inactivity, so a
+      // slow-drip response could outlive it indefinitely.
+      timerRef.deadline = setTimeout(() => {
+        req.destroy(new Error("deny persona token request exceeded its 20s total budget (curl --max-time parity)"));
+      }, 20_000);
       req.write(body);
       req.end();
     });
@@ -927,9 +968,10 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     // OCR round 16: worst case — investigation + the deny persona's
     // API-side refusal + the 120s audit toPass poll.
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2);
-    // Gate this to the Keycloak-provisioned lanes exactly like the
-    // audit-lifecycle deny precedent (#214): the disposable lane's realm
-    // provisions reader-user; the preserved Dex harness does not.
+    // Gate this to the lanes that export the Keycloak realm URL — the
+    // cell's own mint input — exactly like the audit-lifecycle deny
+    // precedent (#214): the disposable lane's realm provisions reader-user;
+    // the preserved Dex harness and the v15 OpenShift lane do not.
     test.skip(
       !denyPersonaProvisioned,
       "the deny persona (reader-user) requires the Keycloak-provisioned disposable lane (the preserved Dex harness and the v15 OpenShift lane stage no reader-user realm) — skip-allowlisted elsewhere",
@@ -983,13 +1025,34 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
         // AF — the wrong user's POST must be rejected (AC-6), never
         // silently altering the session. 403 is the typed SAR refusal;
         // anything else is a state change or an auth leak.
+        //
+        // Proxy-chain behavior (verified against deploy/kind/
+        // oauth2-proxy.yaml — the kind-lane proxy chain the Keycloak
+        // demo lane mirrors): oauth2-proxy runs
+        // --skip-jwt-bearer-tokens with --pass-access-token, so a bearer
+        // it ACCEPTS is forwarded
+        // upstream (nginx rewrites Authorization from
+        // X-Forwarded-Access-Token) and AF's SAR answers 403 — but a
+        // bearer it REJECTS is treated as unauthenticated and answered
+        // with a 30x redirect to the IdP login, never 403. Playwright's
+        // APIRequestContext follows redirects by default, which would
+        // launder a proxy 302 into a followed login-page 200 — so the
+        // refusal POST pins maxRedirects: 0 and treats any 30x or 401 as
+        // a loud wiring failure rather than a pass.
         const refusal = await denyContext.request.post(`/api/v1/console/investigations/${encodeURIComponent(rrA.name)}/cancel`, {
           headers: { Authorization: `Bearer ${denyToken}` },
+          maxRedirects: 0,
         });
+        const refusalStatus = refusal.status();
+        if (refusalStatus === 401 || (refusalStatus >= 300 && refusalStatus < 400)) {
+          throw new Error(
+            `M-10 wiring failure: the deny POST drew HTTP ${refusalStatus} from the proxy chain (30x login redirect or 401) — the persona's bearer was not accepted upstream; the typed 403 SAR refusal was never exercised`,
+          );
+        }
         // AC-6 under test is the SAR denial: an AUTHENTICATED wrong user
         // gets 403. A 401 would mean the token never authenticated and the
         // SAR refusal was never exercised — a wiring failure, not a pass.
-        expect(refusal.status(), "AC-6 is the SAR refusal: 403 for an authenticated wrong user").toBe(403);
+        expect(refusalStatus, "AC-6 is the SAR refusal: 403 for an authenticated wrong user").toBe(403);
 
         // The session is unchanged: same RR, still live, zero abandonment
         // dispatched from the authorized principal's frame.
