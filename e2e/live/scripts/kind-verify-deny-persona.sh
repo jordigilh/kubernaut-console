@@ -27,7 +27,10 @@
 #   2026-12-23; the workflow exports them at the job level)
 set -euo pipefail
 
-usage() { grep '^#' "$0" | sed 's/^# \{0,1\}//' | sed -n '2,20p'; exit 2; }
+# The usage window is anchored, not line-numbered: it spans the whole
+# header comment block (from line 2 to just before `set -euo pipefail`),
+# so a longer header can never silently truncate the Usage block again.
+usage() { awk 'NR>1 { if ($0 ~ /^set -/) exit; sub(/^# ?/, ""); print }' "$0"; exit 2; }
 [[ $# -ge 1 ]] || usage
 
 need_value() { [[ $# -ge 2 ]] || { echo "$1 needs a value" >&2; usage; }; }

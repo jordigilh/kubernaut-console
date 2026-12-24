@@ -166,10 +166,21 @@ KC_URL="https://keycloak:8443/realms/kubernaut-demo"
 ARGS=(--hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "$KC_URL")
 # Credentials ride the environment (owner disposition 2026-12-23), never argv.
 DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD='reader-pass-123!')
+# The exact credential body the script must put on curl's stdin: jq @uri
+# percent-encodes the password's `!` as %21. Every --stdin assertion compares
+# the stub's stdin log against this EXACTLY (no substring slack).
+EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-console&username=reader-user&password=reader-pass-123%21'
 
 PASS=0
 FAIL=0
 FAILED_NAMES=()
+
+# stdin_log_matches <log-path> <expected-body> — the stdin-transport
+# assertion. The stub's stdin log must EQUAL the expected credential body
+# exactly: no substring slack, no trailing content, nothing longer.
+stdin_log_matches() {
+  [[ -f "$1" && "$(cat "$1" 2>/dev/null)" == "$2" ]]
+}
 
 # run_case <name> <expected-exit> <output-fragment> [--stdin <credential-fragment>]
 #   [--no-deny-env] -- <env assignments...> -- <args...>
@@ -194,7 +205,7 @@ run_case() {
   [[ "$code" -eq "$expected" ]] || ok=0
   [[ "$out" == *"$fragment"* ]] || ok=0
   if [[ -n "$stdin_fragment" ]]; then
-    [[ -f "$STDIN_LOG" && "$(cat "$STDIN_LOG" 2>/dev/null)" == *"$stdin_fragment"* ]] || ok=0
+    stdin_log_matches "$STDIN_LOG" "$stdin_fragment" || ok=0
   fi
   if [[ $ok -eq 1 ]]; then
     PASS=$((PASS+1))
@@ -216,6 +227,13 @@ echo "=== deny-persona preflight probe: $(basename "$SCRIPT_UNDER_TEST") ==="
 
 # 1. No args → usage, exit 2 (never reaches the credential transport).
 run_case "missing-arg usage" 2 "M-10" -- --
+
+# 1e/1f. The usage window must cover the WHOLE header comment block: the
+#     env-borne invocation (the last lines of the Usage block) must appear
+#     in usage output, not be truncated before it.
+run_case "usage covers env invocation (env line)" 2 "LIVE_E2E_DENY_USERNAME=<user>" -- --
+run_case "usage covers env invocation (script+flags line)" 2 "kind-verify-deny-persona.sh --hub-kubeconfig <kc> --keycloak-url <url>" -- --
+
 
 # 1b. Credentials ride the environment (owner disposition 2026-12-23):
 #     LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD unset → usage exit 2,
@@ -246,7 +264,7 @@ run_case "curl network failure" 1 "failed (network)" -- \
 
 # 4. HTTP 401 → the realm-drift message, with the credential still on stdin.
 run_case "HTTP 401 realm drift" 1 "realm drift removed the persona" \
-  --stdin "grant_type=password&client_id=kubernaut-console&username=reader-user&password=" -- \
+  --stdin "$EXPECTED_STDIN_BODY" -- \
   CURL_MODE=serve CURL_BODY="$BODY_401" CURL_CODE=401 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
 
 # 5. 200 without access_token fails.
@@ -288,9 +306,10 @@ run_case "can-i tool error (empty)" 1 "errored" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=empty -- "${ARGS[@]}"
 
 # 14. Happy path end-to-end: full success chain + stdin transport contract +
-#     the can-i token-forwarding pin (F3).
+#     the can-i token-forwarding pin (F3). The stdin log must equal the
+#     expected body EXACTLY.
 run_case "happy path end-to-end" 0 "M-10 will run" \
-  --stdin "grant_type=password&client_id=kubernaut-console&username=reader-user&password=reader-pass-123" -- \
+  --stdin "$EXPECTED_STDIN_BODY" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 15. Userinfo (@) in the keycloak URL → rejected as a bad URL shape, not a
@@ -329,6 +348,17 @@ else
   FAIL=$((FAIL+1)); FAILED_NAMES+=("stub self-test: --token mismatch")
   echo "FAIL: stub self-test: --token mismatch — expected exit 3, got $self_code"
   echo "  output: ${self_out//$'\n'/ | }"
+fi
+
+# 20. Harness self-test (F2): the stdin-transport assertion must be EXACT —
+# a stdin log carrying the expected body PLUS trailing garbage must FAIL the
+# case (a substring match would wrongly pass it).
+printf '%s' "${EXPECTED_STDIN_BODY}&extra=trailing-garbage" > "$STDIN_LOG"
+if stdin_log_matches "$STDIN_LOG" "$EXPECTED_STDIN_BODY"; then
+  FAIL=$((FAIL+1)); FAILED_NAMES+=("stdin exact-match self-test")
+  echo "FAIL: stdin exact-match self-test — garbage-bearing log was ACCEPTED (match is not exact)"
+else
+  PASS=$((PASS+1)); echo "PASS: stdin exact-match self-test: garbage-bearing log rejected"
 fi
 
 echo "=== summary: $PASS passed, $FAIL failed ==="
