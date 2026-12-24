@@ -104,8 +104,8 @@ const optionalString = (value: unknown): string | undefined => (typeof value ===
  */
 // Grounded round-10: ONE frozen list of the #397 follow-up payload
 // columns — the fail-closed presence gate and the record mapping both
-// derive from it (the ApiAuditEvent interface's seven optional fields are
-// its wire-side mirror).
+// derive from it (the ApiAuditEvent interface's eight optional fields
+// are its wire-side mirror; #438 added the eighth, the exchange link).
 const FOLLOWUP_PAYLOAD_KEYS = ["question", "answer", "context_as_of", "mcp_session_id", "refusal_reason", "bound_principal", "requested_rr_id", "followup_exchange_id"] as const;
 // wire key → record field (the names differ on three columns).
 const FOLLOWUP_PAYLOAD_COLUMNS = [
@@ -182,8 +182,9 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // OCR round-3 (low 8): "" IS payload — a redaction layer that BLANKS a
   // column must not bypass the fail-closed gate; only null/undefined are
   // absent.
-  // Grounded round-10: the seven columns derive from ONE frozen list —
-  // the gate and the mapping below cannot drift apart (an eighth column
+  // Grounded round-10 (OCR round-1 #436: count refreshed): the eight
+  // columns derive from ONE frozen list —
+  // the gate and the mapping below cannot drift apart (a ninth column
   // added to the mapping but forgotten here would silently bypass the
   // fail-closed gate).
   const followupPayloadPresent = FOLLOWUP_PAYLOAD_KEYS

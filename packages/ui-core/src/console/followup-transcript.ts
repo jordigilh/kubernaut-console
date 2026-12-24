@@ -306,28 +306,34 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // orphaned, or unparseable-time fail-closed) consumed nothing and maps
   // to no group.
   const consumedBy = new Map<string, { outcome: AuditEventRecord; exchangeIndex: number; pairedById: boolean }>();
+  // Grounded round-10 (symmetry): the cross-bucket fallback is MIRRORED —
+  // on a single-session trail an outcome CARRYING a session id also
+  // falls back to a session-LESS query (the former asymmetry left such a
+  // query unconsumed and fabricated a phantom "answerNotRecorded"
+  // exchange for a question that was in fact answered).
+  // Round-12: candidate ENUMERATION is hoisted (find → filtered list) —
+  // pairing semantics unchanged; the list feeds the group accounting.
+  // The group-ambiguity post-pass below flags exchanges whose repeated
+  // identical question text outnumbers its text-bearing consumers;
+  // TEXTLESS pairings made here are not demand for that count (the
+  // finding scopes the flag to the text-bearing arm).
+  // #438 (OCR round-1): the scope is SHARED by the exchange-id branch —
+  // the exact link never cross-pairs across the session boundary the
+  // FIFO path respects (a cross-session id collision fails closed as
+  // unmatched, never fabricates).
+  const candidateScopeOf = (event: AuditEventRecord): AuditEventRecord[] =>
+    event.mcpSessionId === undefined
+      ? (crossBucketSafe ? orderedQueries : orderedQueries.filter((q) => (q.mcpSessionId ?? "") === ""))
+      : (crossBucketSafe
+        ? orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined)
+        : orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId));
   const takeQuery = (event: AuditEventRecord, requireQuestionText?: string): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
     // otherwise match the earliest unconsumed PRECEDING query of the same
     // session (CodeRabbit PR #407: on a newest-first partial page a later
     // query can be loaded while its predecessor remains unloaded —
     // consuming it fabricates a pairing; unmatched outcomes stay unpaired).
-    // Grounded round-10 (symmetry): the cross-bucket fallback is MIRRORED —
-    // on a single-session trail an outcome CARRYING a session id also
-    // falls back to a session-LESS query (the former asymmetry left such a
-    // query unconsumed and fabricated a phantom "answerNotRecorded"
-    // exchange for a question that was in fact answered).
-    // Round-12: candidate ENUMERATION is hoisted (find → filtered list) —
-    // pairing semantics unchanged; the list feeds the group accounting.
-    // The group-ambiguity post-pass below flags exchanges whose repeated
-    // identical question text outnumbers its text-bearing consumers;
-    // TEXTLESS pairings made here are not demand for that count (the
-    // finding scopes the flag to the text-bearing arm).
-    const candidateScope = event.mcpSessionId === undefined
-      ? (crossBucketSafe ? orderedQueries : orderedQueries.filter((q) => (q.mcpSessionId ?? "") === ""))
-      : (crossBucketSafe
-        ? orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined)
-        : orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId));
+    const candidateScope = candidateScopeOf(event);
     // #438 / r5040284803: a query carrying its own nonempty exchange id is
     // NOT FIFO-eligible — its outcome is determinately the server-linked
     // one (possibly not loaded yet); a legacy outcome consuming it here
@@ -365,7 +371,11 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   const resolveOutcomeQuery = (event: AuditEventRecord): { query?: AuditEventRecord; pairedById: boolean } => {
     const exchangeId = exchangeIdOf(event);
     if (exchangeId !== undefined) {
-      const query = orderedQueries.find((q) => !consumedQueries.has(q.id) && exchangeIdOf(q) === exchangeId);
+      // #438 (OCR round-1, session-scope sibling sweep): the exact link
+      // searches the SAME session-scoped candidate pool the FIFO path
+      // uses — a cross-session id collision fails closed as unmatched
+      // (never fabricates a cross-bucket pairing).
+      const query = candidateScopeOf(event).find((q) => !consumedQueries.has(q.id) && exchangeIdOf(q) === exchangeId);
       if (query !== undefined) consumedQueries.add(query.id);
       return { query, pairedById: query !== undefined };
     }
@@ -510,6 +520,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     };
     for (const event of ordered) {
       if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived || event.question === undefined) continue;
+      // #438 (OCR round-1, determinism consistency): a query carrying a
+      // NONEMPTY exchange id is determinate by construction — its only
+      // possible consumer is the server-linked outcome (it is not
+      // FIFO-eligible, mirroring takeQuery's rule), so it never counts as
+      // an ambiguous attempt and never inflates another attempt's flag.
+      if (exchangeIdOf(event) !== undefined) continue;
       push(attemptsByKey, groupKey(event), event);
     }
     for (const [queryId, { outcome, pairedById }] of consumedBy) {

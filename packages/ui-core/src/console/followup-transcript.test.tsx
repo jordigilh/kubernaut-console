@@ -821,6 +821,63 @@ describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS que
     expect(read.exchanges).toHaveLength(1);
     expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
   });
+
+  it("OCR round-1 (boundary, outcome side): an id-bearing outcome carrying its own question text never falls back — not even by text match — when its attempt is unloaded", () => {
+    // The linked query (ex-UNLOADED) is not in the trail; a same-text
+    // legacy query IS. The link is authoritative: no FIFO fallback, no
+    // text-match fallback — the outcome renders self-contained and the
+    // legacy query stays determinately unanswered.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-legacy", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-a-self", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "answer for an unloaded attempt", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-UNLOADED" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const answered = read.exchanges.find((e) => e.answer !== undefined);
+    expect(answered).toMatchObject({ question: "what changed?", answer: "answer for an unloaded attempt", anchorEventId: "evt-a-self" });
+    expect(answered?.attributionAmbiguous).toBeUndefined();
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ anchorEventId: "evt-q-legacy" });
+  });
+
+  it("OCR round-1 (session-scope sibling sweep): a cross-session exchange-id collision never cross-pairs — the outcome fails closed as unmatched", () => {
+    // Two sessions on record (crossBucketSafe false); the outcome in
+    // sess-2 carries an id that collides with sess-1's query. The exact
+    // link searches only the outcome's own session scope — unmatched,
+    // never a fabricated cross-bucket pairing.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-s1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "sess-1 question", time: "2026-02-01T10:00:00Z", mcpSessionId: "sess-1", followupExchangeId: "ex-X" }),
+      followupEvent("evt-a-s2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, answer: "sess-2 answer", time: "2026-02-01T10:05:00Z", mcpSessionId: "sess-2", followupExchangeId: "ex-X" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.answer !== undefined);
+    expect(orphan).toMatchObject({ answer: "sess-2 answer", question: undefined, mcpSessionId: "sess-2" });
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ anchorEventId: "evt-q-s1", mcpSessionId: "sess-1" });
+  });
+
+  it("OCR round-1 (determinism consistency): id-bearing attempts never inflate a repeated-text group's ambiguity — only genuinely ambiguous legacy attempts flag", () => {
+    // qA (linked, ex-1) and qB (legacy) share text; a1 answers qA by the
+    // exact link, a2 answers qB by FIFO. Both pairings are determinate —
+    // no exchange may flag, and qA must not count as an ambiguous attempt
+    // against a2.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-a", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z", followupExchangeId: "ex-1" }),
+      followupEvent("evt-q-b", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first", time: "2026-02-01T10:03:00Z", followupExchangeId: "ex-1" }),
+      followupEvent("evt-a-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+      expect(exchange.answerNotRecorded).toBeUndefined();
+    }
+    expect(read.exchanges.find((e) => e.answer === "first")).toMatchObject({ anchorEventId: "evt-a-1" });
+    expect(read.exchanges.find((e) => e.answer === "second")).toMatchObject({ anchorEventId: "evt-a-2" });
+  });
 });
 
 afterEach(() => cleanup());
