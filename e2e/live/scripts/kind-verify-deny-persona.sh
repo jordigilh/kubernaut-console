@@ -17,7 +17,8 @@
 #   3. The operator-rendered reader ClusterRoleBinding exists with that
 #      group among its subjects (the SAR surface the refusal rides on).
 #   4. The persona's token cannot create remediation requests (writer
-#      posture refused; can-i exit code 1 = refused, anything else = error).
+#      posture refused; can-i stdout `no` = refused, `yes` = writer leak;
+#      anything else = error).
 #
 # Usage:
 #   kind-verify-deny-persona.sh --hub-kubeconfig <kc> --keycloak-url <url> \
@@ -49,6 +50,8 @@ REALM_URL="${KEYCLOAK_URL%/}"
 # loudly at the assert below instead of silently failing as "network".
 KC_HOSTPORT="$(awk -F/ '{print $3}' <<<"${REALM_URL}")"
 [[ "${KC_HOSTPORT}" == *:* ]] || { echo "::error::deny persona preflight: keycloak URL carries no port: ${REALM_URL}" >&2; exit 1; }
+[[ "${KC_HOSTPORT}" != *"@"* ]] || { echo "::error::deny persona preflight: keycloak URL carries userinfo (@) — bad URL shape: ${REALM_URL}" >&2; exit 1; }
+[[ -n "${KC_HOSTPORT%%:*}" ]] || { echo "::error::deny persona preflight: keycloak URL carries no host — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 KC_HOST="${KC_HOSTPORT%%:*}"; KC_PORT="${KC_HOSTPORT##*:}"
 # The credential rides stdin (--data @-), never curl's argv, so it is not
 # visible in the runner's process list (the script's own contract: the
@@ -89,7 +92,7 @@ if ! jq -e 'type == "object"' <<<"$(jq -R '@base64d | fromjson' <<<"${JWT_PAYLOA
   exit 1
 fi
 GROUPS_CLAIM="$(jq -R '@base64d | fromjson | .groups // []' <<<"${JWT_PAYLOAD_B64}")"
-if ! jq -e --arg g "/console-remediation-reader" 'index($g) != null' <<<"${GROUPS_CLAIM}" >/dev/null; then
+if ! jq -e --arg g "/console-remediation-reader" 'type == "array" and (index($g) != null)' <<<"${GROUPS_CLAIM}" >/dev/null; then
   echo "::error::deny persona preflight: ${DENY_USERNAME}'s token carries no /console-remediation-reader group (groups: ${GROUPS_CLAIM}) — realm drift changed the persona's group membership" >&2
   exit 1
 fi
@@ -101,6 +104,10 @@ BINDINGS_JSON="$(KUBECONFIG="${HUB_KUBECONFIG}" kubectl get clusterrolebindings 
   echo "::error::deny persona preflight: cannot read clusterrolebindings (kubectl error)" >&2
   exit 1
 }
+if ! jq -e 'type == "object" and (.items | type == "array")' <<<"${BINDINGS_JSON}" >/dev/null 2>&1; then
+  echo "::error::deny persona preflight: cannot parse clusterrolebindings — a tool failure, not binding drift" >&2
+  exit 1
+fi
 if ! jq -e --arg g "console-remediation-reader" \
   '[.items[] | select(.metadata.name | startswith("demo-console-reader")) | .subjects[]? | select(.kind == "Group" and .name == $g)] | length > 0' \
   <<<"${BINDINGS_JSON}" >/dev/null; then

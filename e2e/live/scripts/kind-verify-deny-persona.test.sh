@@ -108,6 +108,7 @@ make_jwt() {
 JWT_HEADER="$(b64url '{"alg":"RS256","typ":"JWT"}')"
 JWT_OK="$(make_jwt '{"groups":["/console-remediation-reader"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_NOGROUP="$(make_jwt '{"groups":["/some-other-group"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
+JWT_STRING_GROUP="$(make_jwt '{"groups":"/console-remediation-reader","iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_TAMPERED="${JWT_HEADER}.$(b64url 'this-is-not-json').stub-signature"
 
 token_body() { printf '{"access_token":"%s"}' "$1"; }
@@ -136,7 +137,7 @@ run_case() {
   shift
   rm -f "$STDIN_LOG"
   local out code
-  out="$(env "${envs[@]}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
+  out="$(env "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
   code=$?
   local ok=1
   [[ "$code" -eq "$expected" ]] || ok=0
@@ -220,6 +221,23 @@ run_case "can-i tool error (empty)" 1 "errored" -- \
 run_case "happy path end-to-end" 0 "M-10 will run" \
   --stdin "grant_type=password&client_id=kubernaut-console&username=reader-user&password=reader-pass-123" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
+
+# 15. Userinfo (@) in the keycloak URL → rejected as a bad URL shape, not a
+# network failure (a userinfo-bearing URL would bypass the host assert).
+run_case "userinfo in keycloak URL" 1 "bad URL shape" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- \
+  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://user:secret@keycloak:8443/realms/kubernaut-demo" \
+  --deny-username "reader-user" --deny-password 'reader-pass-123!'
+
+# 16. Bindings JSON without an .items array (tool emitted garbage, exit 0) →
+# parse failure, explicitly NOT binding drift.
+run_case "bindings JSON not parseable" 1 "cannot parse clusterrolebindings" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_BINDINGS_JSON='{"not":"items"}' KCTL_CANI=no -- "${ARGS[@]}"
+
+# 17. String-typed groups claim (not an array) fails the group check —
+# a scalar claim must never satisfy the array contract.
+run_case "string-typed groups claim" 1 "no /console-remediation-reader group" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_STRING_GROUP")" CURL_CODE=200 KCTL_BINDINGS_JSON="$BINDINGS_OK" KCTL_CANI=no -- "${ARGS[@]}"
 
 echo "=== summary: $PASS passed, $FAIL failed ==="
 if [[ $FAIL -gt 0 ]]; then
