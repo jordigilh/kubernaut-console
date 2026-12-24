@@ -22,6 +22,7 @@ import {
   type RestoredChatHistory,
 } from "../lib/chat-history-store";
 import { isInvestigationEngaged } from "../lib/query-intent";
+import { useChatSurfaceMode } from "./chat-surface-mode";
 import { createAbandonmentCancelSender, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
 import { findApprovalMessageIndex, hasRenderedApprovalMarker } from "../lib/approval-dedup";
 import { maxChatPhase } from "../lib/phase-rank";
@@ -1797,10 +1798,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // #406: the side card's resolution — derived from the transcript's marker
   // (the single source: the live `approval_request_resolved` event and the
   // decision handlers both write `approvalResolution` onto the marker
-  // message). The side card stops offering decisions once resolved.
+  // message). The name must ALSO match so a marker can never surface
+  // another RAR's resolution. The side card stops offering decisions once
+  // resolved.
   const sideCardResolution = useMemo(() => {
     if (sideCardApproval === null) return undefined;
-    return messages.findLast((m) => m.approvalRef?.ref === sideCardApproval.name)?.approvalResolution;
+    return messages.findLast((m) =>
+      m.approvalRef?.ref === sideCardApproval.name && m.approvalResolution?.name === sideCardApproval.name,
+    )?.approvalResolution;
   }, [messages, sideCardApproval]);
 
   const handleSignOut = useCallback((event: MouseEvent<HTMLAnchorElement>) => {
@@ -2209,6 +2214,10 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
 export function ChatPresenter() {
   const owner = useContext(ChatOwnerContext);
   if (!owner) throw new Error("ChatPresenter requires a chat owner provider");
+  // ADR-014 Rev 1 rule 6: the presenter can be portaled into the detached
+  // popover body (ChatSurfaceModeContext "popover") — decision surfaces
+  // read the mode through the same seam AgentBubble uses.
+  const surfaceMode = useChatSurfaceMode();
   const {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,
     currentPhase, investigationEngaged, rrId, effectiveRrId, statusConnection, statusMetadata,
@@ -2390,10 +2399,15 @@ export function ChatPresenter() {
        * verified `kubernaut_get_approval_request` read (owner-held state);
        * a denied read never renders it. Reuses ApprovalCard for the
        * decision surface so the RAR audit path (kubernaut_approve +
-       * review_token, AU-2/AU-3) is unchanged. ADR-014 Rev 1 rule 6: the
-       * presenter mounts only in the panel; the detached window shows the
-       * phase-driven "Needs decision" banner instead. */}
-      {sideCardApproval !== null && (
+       * review_token, AU-2/AU-3) is unchanged.
+       * ADR-014 Rev 1 rule 6: decision controls NEVER render in the
+       * detached popover — the presenter is portaled into the popover body
+       * under ChatSurfaceModeContext "popover" (InvestigationChatHost), so
+       * the same seam that suppresses AgentBubble's decision controls
+       * (IT-CONSOLE-POPOVER-043) suppresses the side card; the popover
+       * shows the phase-driven "Needs decision" banner + "Open panel →"
+       * instead. */}
+      {sideCardApproval !== null && surfaceMode !== "popover" && (
         <aside className="kn-approval-side-card" aria-label="Pending approval request" data-testid="approval-side-card">
           <ApprovalCard
             request={sideCardApproval}

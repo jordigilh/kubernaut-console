@@ -1,6 +1,6 @@
 # Implementation Plan: #406 — Approval surface split (transcript reference marker + permission-gated side card, RAR-08/NAV-04)
 
-Status: ephemeral plan, **revision 2 — post pre-implementation adversarial review (9 findings folded: rekey table, decision-2 rationale corrected + SSE-only-flow residual, query-intent + decisionPending wiring, verification-seam scoping, followup stub, marker mount note, restored-marker watchdog cell, no version bump)**.
+Status: ephemeral plan, **revision 3 — post-implementation review fixes folded (two parallel area reviews converged: HIGH popover side-card suppression via `useChatSurfaceMode` + `UT-CONSOLE-406-004`; MED idempotent SSE marker write + resolution convergence onto the marker message, `UT-CONSOLE-406-040/041`; LOW e2e denied-probe re-check; LOW sideCardResolution name-match hardening)**. Revision 2 was the pre-implementation adversarial review (9 findings folded).
 Session worktree: `406-approval-ref-verify`, branch `feat/406-approval-ref-verify`, base `origin/main` @ `052011a` (spec repinned to kubernaut#2908's merged commit per #436).
 Confidence score: **0.85** (resync-read consumer does not exist yet — see §1.3).
 
@@ -50,7 +50,19 @@ Every site that today matches messages by `approvalRequest.name` must be rekeyed
 
 ### 1.2 Side-card pending guard (review finding 4)
 
-The side card's `ApprovalCard` receives `decisionPending={pendingApprovalDecisionRars.has(sideCardApproval.name)}` — the R18-4 owner-held in-flight guard survives the split. Cell: a second Approve click while the first dispatch is in flight dispatches exactly one `kubernaut_approve`.
+The side card's `ApprovalCard` receives `decisionPending={pendingApprovalDecisionRars.has(sideCardApproval.name)}` — the R18-4 owner-held in-flight guard survives the split. Cell: a second Approve click while the first dispatch is in flight dispatches exactly one `kubernaut_approve`. (Covered by the existing `IT-CONSOLE-APPROVAL-DECISION-003` R18-4 family, which drives the side card.)
+
+### 1.3 Post-implementation review round (rev 3)
+
+| Finding | Fix |
+| --- | --- |
+| HIGH (both reviewers): side card rendered in the popover mount — ADR-014 rule 6 violation, false in-code comment, missing promised cell | `ChatPresenter` reads `useChatSurfaceMode()` and suppresses the aside in `"popover"` (the same seam AgentBubble honors); `UT-CONSOLE-406-004` pins popover-suppress/panel-keep |
+| MED: SSE marker write not idempotent — fetch-first ordering could stamp a second marker | `useChat` approval_request branch skips when a marker for the ref already exists (`UT-CONSOLE-406-040`) |
+| MED: `approval_request_resolved` wrote the active turn message — resolution invisible on the fetch-appended marker and the side card stayed decidable | resolution converges onto the marker message by ref, falling back to the active message (`UT-CONSOLE-406-041`) |
+| LOW: e2e `isApprovalDenied` false-positive for an authorized slow read | `assertApprovalGateReachable` re-probes the side card with a fresh 10s budget before declaring denial |
+| LOW: sideCardResolution could surface another RAR's resolution | findLast requires `approvalResolution.name === sideCardApproval.name` too |
+| INFO: two pending RARs in one conversation — the second fetch replaces the side card; the first is decidable only on the approvals page | Named behavior change (RAR-08 posture); stated in the PR body |
+| Owner disposition requested: AC5 is discharged via the seam + snapshot persistence + unit pins (resync-read adapter is #402's, riding `feat/397-terminal-followup`) | Stated plainly in the PR body for the owner's merge-time ratification |
 
 
 ## 2. Files

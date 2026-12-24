@@ -1139,13 +1139,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (event.kind === "status-update") {
         if (event.metadata) console.debug("[useChat] status-update metadata:", JSON.stringify(event.metadata));
-        handleStatusEvent(event, updateAgent);
+        handleStatusEvent(event, updateAgent, { agentMsgId });
       }
     };
 
     const handleStatusEvent = (
       event: StatusUpdateEvent,
-      update: (u: Partial<ChatMessage>) => void
+      update: (u: Partial<ChatMessage>) => void,
+      target: { agentMsgId: string },
     ) => {
       const metaType = event.metadata?.type;
 
@@ -1226,8 +1227,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // the authoritative `kubernaut_get_approval_request` read that
           // gates the permission-checked side card (kubernaut#2760: a
           // decision binds to the read the reviewer saw).
-          update({
-            approvalRef: { ref: parsed.name, source: "live-rar" },
+          //
+          // Review finding 2 (console#115 either-order race): the marker
+          // write is IDEMPOTENT — when the status-path fetch already
+          // converged a marker for this RAR (it can append its own
+          // `approval-<rar>` message before this SSE artifact lands), the
+          // artifact must not stamp a SECOND one.
+          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          setMessages((prev) => {
+            if (prev.some((m) => m.approvalRef?.ref === parsed.name)) return prev;
+            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" } } : m));
           });
         } catch {
           // Non-JSON approval_request payload
@@ -1247,7 +1256,25 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             setError("Received a malformed approval resolution from the server.");
             return;
           }
-          update({ approvalResolution: parsed });
+          // #406 (review finding 3): the resolution converges onto the
+          // message carrying the approval MARKER for this RAR — whichever
+          // path created it (the SSE artifact's turn message or the
+          // status-fetch's appended `approval-<rar>` message) — so the
+          // transcript marker AND the side card (whose resolution derives
+          // from the marker message) both show it and the card stops
+          // offering decisions on a decided request. Falls back to the
+          // active agent message when no marker exists yet (the
+          // pre-#406 behavior).
+          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.approvalRef?.ref === parsed.name);
+            if (idx !== -1) {
+              const updated = [...prev];
+              updated[idx] = { ...updated[idx], approvalResolution: parsed };
+              return updated;
+            }
+            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalResolution: parsed } : m));
+          });
         } catch {
           // Non-JSON approval_request_resolved payload
         }

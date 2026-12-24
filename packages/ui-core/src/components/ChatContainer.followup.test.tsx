@@ -22,6 +22,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 // makes the reference explicit and lint-observable.
 import type { ContextType } from "react";
 import { ChatPresenter, ChatOwnerContext, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { ChatSurfaceModeContext } from "./chat-surface-mode";
 import { followupFetchStub } from "./followup-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import type { A2AEvent } from "../lib/a2a-types";
@@ -556,6 +557,42 @@ describe("UT-CONSOLE-397-010b: the armed-but-unpublished window disables the sen
       </ChatOwnerContext.Provider>,
     );
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    cleanup();
+  });
+});
+
+describe("UT-CONSOLE-406-004: ADR-014 Rev 1 rule 6 — the approval side card renders on the panel, never in the popover", () => {
+  it("popover mount suppresses the side card (marker-independent decision surface); the panel mount keeps it", () => {
+    const approval = {
+      name: "kubernaut-system/rar-mode",
+      confidence: 0.9,
+      confidenceLevel: "High",
+      reason: "Production approval required",
+      requiredBy: new Date(Date.now() + 300_000).toISOString(),
+    };
+    const owner = buildStubOwner({ sideCardApproval: approval, sideCardResolution: undefined });
+    // The presenter can be portaled into the detached popover body under
+    // ChatSurfaceModeContext "popover" (InvestigationChatHost) — the same
+    // seam AgentBubble's decision controls honor.
+    const view = render(
+      <ChatSurfaceModeContext.Provider value="popover">
+        <ChatOwnerContext.Provider value={owner}>
+          <ChatPresenter />
+        </ChatOwnerContext.Provider>
+      </ChatSurfaceModeContext.Provider>,
+    );
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /decline/i })).not.toBeInTheDocument();
+    view.rerender(
+      <ChatSurfaceModeContext.Provider value="panel">
+        <ChatOwnerContext.Provider value={owner}>
+          <ChatPresenter />
+        </ChatOwnerContext.Provider>
+      </ChatSurfaceModeContext.Provider>,
+    );
+    expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
     cleanup();
   });
 });

@@ -2420,6 +2420,117 @@ describe("useChat", () => {
       expect(agentMsg.approvalResolution!.decision).toBe("Approved");
       expect(agentMsg.approvalResolution!.decidedBy).toBe("jane.doe@acme.com");
     });
+
+    it("UT-CONSOLE-406-040: a repeated approval_request for the SAME RAR converges — exactly one marker (review finding 2, console#115 either-order race)", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      const artifact = () => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+            name: "rar-dup",
+            confidence: 0.9,
+            confidenceLevel: "High",
+            reason: "Same RAR delivered twice",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          }) }] },
+        },
+        metadata: { type: "approval_request" },
+      });
+
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        opts.onEvent?.(artifact());
+        opts.onEvent?.(artifact());
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        expect(result.current.messages.filter(m => m.approvalRef?.ref === "rar-dup")).toHaveLength(1);
+      });
+    });
+
+    it("UT-CONSOLE-406-041: approval_request_resolved converges onto the MARKER message, not the active turn (review finding 3 — the fetch-appended marker corner)", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+      let sendCount = 0;
+
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        sendCount += 1;
+        if (sendCount === 1) {
+          // Turn 1: the approval marker lands on turn 1's agent message.
+          opts.onEvent?.({
+            kind: "status-update",
+            taskId: "t1",
+            contextId: "ctx-1",
+            status: {
+              state: "working",
+              message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+                name: "rar-converge",
+                confidence: 0.9,
+                confidenceLevel: "High",
+                reason: "Marker on turn 1",
+                requiredBy: new Date(Date.now() + 300_000).toISOString(),
+              }) }] },
+            },
+            metadata: { type: "approval_request" },
+          });
+          opts.onComplete?.();
+          return;
+        }
+        // Turn 2: the resolution arrives while turn 2 is the active agent
+        // message — it must land on TURN 1's marker message, so the
+        // transcript marker and the side card both show it.
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "t2",
+          contextId: "ctx-1",
+          status: {
+            state: "working",
+            message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+              name: "rar-converge",
+              decision: "Rejected",
+              decidedBy: "reviewer@acme.com",
+            }) }] },
+          },
+          metadata: { type: "approval_request_resolved" },
+        });
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("first"); });
+      await waitFor(() => {
+        expect(result.current.messages.some(m => m.approvalRef?.ref === "rar-converge")).toBe(true);
+      });
+      // The send-lock settle window (same as UT-CONSOLE-CHAT-047's
+      // follow-up-turn pattern).
+      await new Promise((r) => setTimeout(r, 600));
+      await act(async () => { await result.current.sendMessage("second"); });
+      await waitFor(() => {
+        const markerMsg = result.current.messages.find(m => m.approvalRef?.ref === "rar-converge")!;
+        expect(markerMsg.approvalResolution?.decision).toBe("Rejected");
+      });
+      // The active turn-2 agent message stays resolution-free (the marker
+      // message owns the resolution).
+      const lastAgent = result.current.messages.filter(m => m.role === "agent").at(-1)!;
+      expect(lastAgent.approvalRef).toBeUndefined();
+      expect(lastAgent.approvalResolution).toBeUndefined();
+    });
   });
 
   // kubernaut-console#90 (F-12): shape-validation guards for

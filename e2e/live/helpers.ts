@@ -300,6 +300,13 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
   if (await isApprovalDenied(page, 2_000)) {
+    // #406: the denied symptom is "marker visible, no Approve button". An
+    // authorized persona passes through exactly that window between the
+    // live approval_request artifact (marker) and the
+    // kubernaut_get_approval_request read resolving (side card) — so
+    // re-probe the side card with a fresh budget before declaring denial;
+    // a slow (but successful) read must not read as an RBAC regression.
+    if (await isApprovalRequested(page, 10_000)) return true;
     throw new Error(
       "RemediationOrchestrator required approval and created a real RAR, but the console's " +
         "kubernaut_get_approval_request call was denied for the sre persona. The known RBAC gap " +
