@@ -1580,6 +1580,9 @@ jobs:
           # evidence needs it (#339 wiring review).
           DIAG_ROOT="${LIVE_E2E_DIAGNOSTICS_ROOT:-${RUNNER_TEMP}/kubernaut-console-live-${MODE}-${GITHUB_RUN_ID}/diagnostics}"
           mkdir -p "${DIAG_ROOT}"
+          # Parity with the runtime-paths step: the diagnostics root is
+          # 0700 there; the fallback root must not be looser.
+          chmod 700 "${DIAG_ROOT}"
           # Export the resolved root so downstream always() steps (the
           # credentials scan) read ONE derivation instead of re-deriving it;
           # on the normal path this re-exports the runtime-paths value
