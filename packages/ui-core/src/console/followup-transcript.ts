@@ -25,23 +25,23 @@
 
 import type { AuditEventRecord } from "./audit-screen";
 
-/** The five typed follow-up lifecycle/Q&A event types (data-storage OpenAPI family, `apifronted.*` prefix as specified). */
+/** The five typed follow-up lifecycle/Q&A event types (data-storage OpenAPI family, `apifrontend.*` prefix as specified). */
 export const FOLLOWUP_EVENT_TYPES = {
-  sessionStarted: "apifronted.followup.session_started",
-  queryReceived: "apifronted.followup.query_received",
-  answerDelivered: "apifronted.followup.answer_delivered",
-  outOfScopeRefused: "apifronted.followup.out_of_scope_refused",
-  sessionDisposed: "apifronted.followup.session_disposed",
+  sessionStarted: "apifrontend.followup.session_started",
+  queryReceived: "apifrontend.followup.query_received",
+  answerDelivered: "apifrontend.followup.answer_delivered",
+  outOfScopeRefused: "apifrontend.followup.out_of_scope_refused",
+  sessionDisposed: "apifrontend.followup.session_disposed",
 } as const;
 
 /**
  * Version-skew note (owner decision 4 on PR #2887): DataStorage must
  * upgrade together with AF; older correlation readers reject the new
- * apifronted.followup.* event types — and a pre-extension #2749 read does
+ * apifrontend.followup.* event types — and a pre-extension #2749 read does
  * not carry the Q&A payload columns. Both degrade to this honest note.
  */
 export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
-  "Follow-up Q&A content is not carried by this audit read yet: DataStorage must upgrade together with API Frontend (kubernaut#2899), and older correlation readers reject the apifronted.followup.* event types. The transcript projection fails closed.";
+  "Follow-up Q&A content is not carried by this audit read yet: DataStorage must upgrade together with API Frontend (kubernaut#2899), and older correlation readers reject the apifrontend.followup.* event types. The transcript projection fails closed.";
 
 /** One Q&A exchange, reconstructed from typed follow-up events. */
 export interface FollowupExchange {
@@ -103,17 +103,37 @@ export type FollowupTranscriptRead =
 
 /**
  * OCR round-2 652fb53c/16dac801: family membership is PREFIX-based, matching
- * the adapter's `apifronted.followup.` gate — the exact five known types
+ * the adapter's `apifrontend.followup.` gate — the exact five known types
  * drive pairing; unknown future subtypes stay family members (fail-closed
  * toward degraded, never silently absent).
  */
 const isFollowupEvent = (event: AuditEventRecord): boolean =>
   // Grounded round-11 (O5): a NON-EMPTY suffix is required — the bare
-  // "apifronted.followup." (trailing dot, empty subtype) is a malformed
+  // "apifrontend.followup." (trailing dot, empty subtype) is a malformed
   // type, not a family member. All five known types have suffixes.
   event.type !== undefined
-  && event.type.startsWith("apifronted.followup.")
-  && event.type.length > "apifronted.followup.".length;
+  && event.type.startsWith("apifrontend.followup.")
+  && event.type.length > "apifrontend.followup.".length;
+
+/**
+ * #438 / CodeRabbit r5040284803 (adopted into #436): the nonempty
+ * per-exchange correlation id (#2899 amendment) — the server's EXACT
+ * link between an outcome and its query attempt. "" is the documented
+ * legacy shape (pre-upgrade rows, lifecycle events, pre-acceptance
+ * refusals) and reads as "no link": such rows keep the legacy FIFO
+ * pairing. Only a NONEMPTY id is a link.
+ */
+const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
+  // CodeRabbit r6490775600 (architecture): the id is OPAQUE server
+  // metadata — compared AS RECEIVED, never trimmed or normalized (the
+  // console must not redefine a server-owned exchange's identity:
+  // trimming could join distinct exchanges or suppress valid links as
+  // duplicates; the published contract specifies no canonical whitespace
+  // form). No-link is ONLY omission/null or the documented "" value —
+  // a whitespace-only id is a link, odd but server-owned.
+  const id = event.followupExchangeId;
+  return typeof id === "string" && id.length > 0 ? id : undefined;
+};
 
 /**
  * Chronological ordering key (post-implementation review, store finding 5):
@@ -292,31 +312,48 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // post-pass. An outcome that found no candidate (self-contained,
   // orphaned, or unparseable-time fail-closed) consumed nothing and maps
   // to no group.
-  const consumedBy = new Map<string, { outcome: AuditEventRecord; exchangeIndex: number }>();
+  const consumedBy = new Map<string, { outcome: AuditEventRecord; exchangeIndex: number; pairedById: boolean }>();
+  // Grounded round-10 (symmetry): the cross-bucket fallback is MIRRORED —
+  // on a single-session trail an outcome CARRYING a session id also
+  // falls back to a session-LESS query (the former asymmetry left such a
+  // query unconsumed and fabricated a phantom "answerNotRecorded"
+  // exchange for a question that was in fact answered).
+  // Round-12: candidate ENUMERATION is hoisted (find → filtered list) —
+  // pairing semantics unchanged; the list feeds the group accounting.
+  // The group-ambiguity post-pass below flags exchanges whose repeated
+  // identical question text outnumbers its text-bearing consumers;
+  // TEXTLESS pairings made here are not demand for that count (the
+  // finding scopes the flag to the text-bearing arm).
+  // #438 (OCR round-1: shared with the exchange-id branch initially; OCR
+  // round-2 r6489551771 moved the exact link to a conflict-only session
+  // check — see resolveOutcomeQuery. The FIFO path keeps this pool
+  // scoping.)
+  const candidateScopeOf = (event: AuditEventRecord): AuditEventRecord[] => {
+    // OCR escalation round: flat early-return ladder — the mandatory
+    // style rule prohibits nested ternaries.
+    if (event.mcpSessionId === undefined) {
+      if (crossBucketSafe) return orderedQueries;
+      return orderedQueries.filter((q) => (q.mcpSessionId ?? "") === "");
+    }
+    if (crossBucketSafe) {
+      return orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined);
+    }
+    return orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId);
+  };
   const takeQuery = (event: AuditEventRecord, requireQuestionText?: string): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
     // otherwise match the earliest unconsumed PRECEDING query of the same
     // session (CodeRabbit PR #407: on a newest-first partial page a later
     // query can be loaded while its predecessor remains unloaded —
     // consuming it fabricates a pairing; unmatched outcomes stay unpaired).
-    // Grounded round-10 (symmetry): the cross-bucket fallback is MIRRORED —
-    // on a single-session trail an outcome CARRYING a session id also
-    // falls back to a session-LESS query (the former asymmetry left such a
-    // query unconsumed and fabricated a phantom "answerNotRecorded"
-    // exchange for a question that was in fact answered).
-    // Round-12: candidate ENUMERATION is hoisted (find → filtered list) —
-    // pairing semantics unchanged; the list feeds the group accounting.
-    // The group-ambiguity post-pass below flags exchanges whose repeated
-    // identical question text outnumbers its text-bearing consumers;
-    // TEXTLESS pairings made here are not demand for that count (the
-    // finding scopes the flag to the text-bearing arm).
-    const candidateScope = event.mcpSessionId === undefined
-      ? (crossBucketSafe ? orderedQueries : orderedQueries.filter((q) => (q.mcpSessionId ?? "") === ""))
-      : (crossBucketSafe
-        ? orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined)
-        : orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId));
+    const candidateScope = candidateScopeOf(event);
+    // #438 / r5040284803: a query carrying its own nonempty exchange id is
+    // NOT FIFO-eligible — its outcome is determinately the server-linked
+    // one (possibly not loaded yet); a legacy outcome consuming it here
+    // would fabricate the exact misattribution the link exists to prevent.
     const candidates = candidateScope.filter((candidate) =>
-      !consumedQueries.has(candidate.id) && notAfter(candidate, event)
+      !consumedQueries.has(candidate.id) && exchangeIdOf(candidate) === undefined
+      && notAfter(candidate, event)
       && (requireQuestionText === undefined || candidate.question === requireQuestionText));
     const match = candidates[0];
     if (match) {
@@ -335,6 +372,66 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     }
   }
 
+  // OCR escalation round: SYMMETRIC duplicate-id corruption handling. The
+  // query side already fails closed (a duplicate id across candidate
+  // queries voids the match — linked.length !== 1); the outcome side now
+  // mirrors it — an id duplicated across OUTCOMES is a corrupt exchange
+  // family, so NO outcome under it pairs (the former asymmetry let the
+  // first outcome pair determinately while the record was corrupt).
+  const duplicateOutcomeExchangeIds = new Set<string>();
+  {
+    const seenOnce = new Set<string>();
+    for (const event of ordered) {
+      if (event.type !== FOLLOWUP_EVENT_TYPES.answerDelivered && event.type !== FOLLOWUP_EVENT_TYPES.outOfScopeRefused) continue;
+      const id = exchangeIdOf(event);
+      if (id === undefined) continue;
+      if (seenOnce.has(id)) duplicateOutcomeExchangeIds.add(id);
+      else seenOnce.add(id);
+    }
+  }
+
+  // #438 / r5040284803: outcome→query resolution is EXCHANGE-ID-FIRST. A
+  // nonempty followup_exchange_id is the server's exact link — it matches
+  // the query carrying the SAME id and nothing else, with NO FIFO fallback
+  // (an explicitly linked outcome whose attempt is not loaded stays
+  // unmatched, never guessing at the earliest query — the architecture
+  // finding's fail-closed rule) and no temporal constraint (the server
+  // asserts the pairing; the loaded trail's clock must not orphan a
+  // linked pair). Id-less (legacy, "" or absent) outcomes keep the
+  // round-2 owner-accepted chronological-precedence FIFO rule below.
+  const resolveOutcomeQuery = (event: AuditEventRecord): { query?: AuditEventRecord; pairedById: boolean } => {
+    const exchangeId = exchangeIdOf(event);
+    if (exchangeId !== undefined) {
+      // Corrupt exchange family: a duplicate id across outcomes fails
+      // closed for EVERY outcome under it — symmetric with the query
+      // side's unique-match rule below.
+      if (duplicateOutcomeExchangeIds.has(exchangeId)) {
+        return { query: undefined, pairedById: false };
+      }
+      // #438 (OCR round-2, bot architecture r6489551771): the exact link
+      // must not depend on OPTIONAL session metadata or on which sessions
+      // the loaded trail happens to show — the FIFO pool scoping above
+      // would split a linked pair once a continuation reveals a second
+      // session. The session guard is therefore a CONFLICT check only:
+      // two explicitly DIFFERENT session ids on the linked rows are a
+      // corrupt record and fail closed as unmatched; a missing session on
+      // either side never conflicts with an otherwise unique link. A
+      // duplicate id across candidate queries is likewise corrupt — only
+      // a UNIQUE unconsumed link pairs.
+      const linked = orderedQueries.filter((q) => !consumedQueries.has(q.id) && exchangeIdOf(q) === exchangeId
+        && !(q.mcpSessionId !== undefined && event.mcpSessionId !== undefined && q.mcpSessionId !== event.mcpSessionId));
+      const query = linked.length === 1 ? linked[0] : undefined;
+      if (query !== undefined) consumedQueries.add(query.id);
+      return { query, pairedById: query !== undefined };
+    }
+    return {
+      query: event.question === undefined
+        ? takeQuery(event)
+        : takeQuery(event, event.question),
+      pairedById: false,
+    };
+  };
+
   for (const event of ordered) {
     if (event.type === FOLLOWUP_EVENT_TYPES.answerDelivered) {
       // CodeRabbit PR #407 (architecture): an outcome that CARRIES its own
@@ -343,15 +440,13 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // answered by it and render as unanswered). Only an outcome WITHOUT
       // its question text pairs with a recorded query. Round-12: whatever it
       // consumes feeds the group-ambiguity accounting below.
-      const query = event.question === undefined
-        ? takeQuery(event)
-        : takeQuery(event, event.question);
+      const { query, pairedById } = resolveOutcomeQuery(event);
       const question = event.question ?? query?.question;
       // Grounded round-10: the resolved session id hoisted ONCE — the
       // branch and its disposed-flag derivation share it, no re-evaluation
       // drift.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
-      if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length });
+      if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
       exchanges.push({
         question,
         answer: event.answer,
@@ -370,13 +465,11 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         ...(session !== undefined && disposedSessions.has(session) ? { sessionDisposed: true as const } : {}),
       });
     } else if (event.type === FOLLOWUP_EVENT_TYPES.outOfScopeRefused) {
-      const query = event.question === undefined
-        ? takeQuery(event)
-        : takeQuery(event, event.question);
+      const { query, pairedById } = resolveOutcomeQuery(event);
       // Grounded round-11 (O1): the same one-home hoist as the answer
       // branch — no triple re-evaluation, no non-null assertions.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
-      if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length });
+      if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
       exchanges.push({
         question: event.question ?? query?.question,
         refused: true,
@@ -472,16 +565,26 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     };
     for (const event of ordered) {
       if (event.type !== FOLLOWUP_EVENT_TYPES.queryReceived || event.question === undefined) continue;
+      // #438 (OCR round-1, determinism consistency): a query carrying a
+      // NONEMPTY exchange id is determinate by construction — its only
+      // possible consumer is the server-linked outcome (it is not
+      // FIFO-eligible, mirroring takeQuery's rule), so it never counts as
+      // an ambiguous attempt and never inflates another attempt's flag.
+      if (exchangeIdOf(event) !== undefined) continue;
       push(attemptsByKey, groupKey(event), event);
     }
-    for (const [queryId, { outcome }] of consumedBy) {
+    for (const [queryId, { outcome, pairedById }] of consumedBy) {
       // consumedBy keys are query ids; find the query row to read its text.
       const query = orderedQueries.find((q) => q.id === queryId);
       // A consumed query always exists in orderedQueries (takeQuery drew
       // from it); undefined only if ids collided, which the dedup prevents.
+      // #438: an EXCHANGE-ID pairing is determinate — the server supplied
+      // the exact link, so it is never ambiguity and never counts as text
+      // group demand (counting it would suppress the flag for the remaining
+      // genuinely ambiguous attempts).
       // Defect 2: only outcomes CARRYING their own question text are
       // demand — a textless consumer's exchange still flags below.
-      if (query !== undefined && query.question !== undefined && outcome.question !== undefined) {
+      if (query !== undefined && !pairedById && query.question !== undefined && outcome.question !== undefined) {
         push(consumersByKey, groupKey(query), outcome);
       }
     }
@@ -515,9 +618,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         return attempt !== undefined && notAfter(attempt, outcome);
       }).length > 1;
   };
-  for (const [queryId, { outcome, exchangeIndex }] of consumedBy) {
+  for (const [queryId, { outcome, exchangeIndex, pairedById }] of consumedBy) {
     const query = orderedQueries.find((q) => q.id === queryId);
-    if (query !== undefined && outcomeAmbiguous(outcome, query)) {
+    // #438: exchange-id pairings are determinate — never flagged.
+    if (query !== undefined && !pairedById && outcomeAmbiguous(outcome, query)) {
       exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
     }
   }

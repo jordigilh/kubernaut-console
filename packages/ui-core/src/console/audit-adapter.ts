@@ -62,6 +62,9 @@ interface ApiAuditEvent {
   question?: unknown; answer?: unknown; context_as_of?: unknown;
   mcp_session_id?: unknown; refusal_reason?: unknown;
   bound_principal?: unknown; requested_rr_id?: unknown;
+  // #438 / r5040284803: the exchange-level query↔outcome link (#2899
+  // amendment; "" on lifecycle/pre-acceptance/pre-upgrade rows).
+  followup_exchange_id?: unknown;
 }
 
 interface ApiAuditLifecyclePage {
@@ -99,13 +102,18 @@ const optionalString = (value: unknown): string | undefined => (typeof value ===
  * projection; the whole-page fail-closed (mapPage's catch) is the honest
  * outcome (AC-6 fail-closed, mirroring the required-field discipline).
  */
-// Grounded round-10: ONE frozen list of the #397 follow-up payload
-// columns — the fail-closed presence gate and the record mapping both
-// derive from it (the ApiAuditEvent interface's seven optional fields are
-// its wire-side mirror).
-const FOLLOWUP_PAYLOAD_KEYS = ["question", "answer", "context_as_of", "mcp_session_id", "refusal_reason", "bound_principal", "requested_rr_id"] as const;
-// wire key → record field (the names differ on three columns).
-const FOLLOWUP_PAYLOAD_COLUMNS = [
+// Grounded round-10 → OCR escalation round: the #397 follow-up payload
+// columns live in ONE frozen list — the fail-closed presence gate and the
+// record mapping BOTH read it below, so a column added here is
+// automatically both gated and mapped (no second list to drift). The
+// ApiAuditEvent interface's optional fields are its wire-side mirror and
+// are type-checked at build (a wire key missing there is a tsc error at
+// the api[wireKey] reads). The every-column-gated probe lives in
+// audit-adapter.test.ts.
+// wire key → record field (the names differ on three columns). The
+// single frozen list: the presence gate above and the mapping below both
+// read it.
+export const FOLLOWUP_PAYLOAD_COLUMNS = [
   ["question", "question"],
   ["answer", "answer"],
   ["context_as_of", "contextAsOf"],
@@ -113,6 +121,7 @@ const FOLLOWUP_PAYLOAD_COLUMNS = [
   ["refusal_reason", "refusalReason"],
   ["bound_principal", "boundPrincipal"],
   ["requested_rr_id", "requestedRrId"],
+  ["followup_exchange_id", "followupExchangeId"],
 ] as const;
 
 function followupString(value: unknown): string | undefined {
@@ -169,21 +178,35 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // is malformed — it would silently vanish the transcript's exchanges.
   const typeText = typeof api.type === "string" ? api.type : undefined;
   // Grounded round-11 (O5): a NON-EMPTY suffix is required — the bare
-  // "apifronted.followup." (trailing dot, empty subtype) is malformed,
+  // "apifrontend.followup." (trailing dot, empty subtype) is malformed,
   // not a family member; a payload-carrying row under it fails the page
   // closed. Sibling gate: followup-transcript.ts isFollowupEvent.
   const isFollowupTyped = typeText !== undefined
-    && typeText.startsWith("apifronted.followup.")
-    && typeText.length > "apifronted.followup.".length;
+    && typeText.startsWith("apifrontend.followup.")
+    && typeText.length > "apifrontend.followup.".length;
   // OCR round-3 (low 8): "" IS payload — a redaction layer that BLANKS a
   // column must not bypass the fail-closed gate; only null/undefined are
   // absent.
-  // Grounded round-10: the seven columns derive from ONE frozen list —
-  // the gate and the mapping below cannot drift apart (an eighth column
-  // added to the mapping but forgotten here would silently bypass the
-  // fail-closed gate).
-  const followupPayloadPresent = FOLLOWUP_PAYLOAD_KEYS
-    .some((key) => api[key] !== undefined && api[key] !== null);
+  // Grounded round-10 → OCR escalation round: the gate reads the SAME
+  // frozen COLUMNS list as the mapping below — a column added to the list
+  // is gated and mapped together; the only remaining mirror is the
+  // ApiAuditEvent interface, which tsc enforces at the api[wireKey] reads.
+  const followupPayloadPresent = FOLLOWUP_PAYLOAD_COLUMNS
+    .some(([wireKey]) => {
+      const value = api[wireKey];
+      if (value === undefined || value === null) return false;
+      // CodeRabbit r6490775600 (architecture): the exchange id's
+      // DOCUMENTED "" is the no-link encoding, not payload — the field is
+      // shared-schema optional, so a non-followup row carrying "" is
+      // schema-conformant and must not fail the page (ordinary audit
+      // evidence must not depend on how the provider encodes an absent
+      // link). A NONEMPTY link on an unrelated type keeps the
+      // discriminator-dropped fail-closed shape; wrong types still throw
+      // below. The CONTENT columns keep the round-3 ""-is-payload rule —
+      // their blanking is a redaction anomaly, not a documented encoding.
+      if (wireKey === "followup_exchange_id" && value === "") return false;
+      return true;
+    });
   if (followupPayloadPresent && !isFollowupTyped) throw new Error("malformed followup payload");
 
 
@@ -222,7 +245,13 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
     // Grounded round-10/11 (O6): always followupString — the gate above
     // throws for ANY present value on a non-followup row, so the optional
     // arm was unreachable; the mapping names the function directly.
-    ...Object.fromEntries(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey, recordKey]) => [recordKey, followupString(api[wireKey])])) as Pick<AuditEventRecord, typeof FOLLOWUP_PAYLOAD_COLUMNS[number][1]>,
+    // CodeRabbit r6490775600: the exchange id's DOCUMENTED "" is the
+    // no-link encoding — absent on the record (never an anomaly), so a
+    // shared-schema row carrying "" gains no phantom exchange-id field.
+    ...Object.fromEntries(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey, recordKey]) => {
+      const value = followupString(api[wireKey]);
+      return [recordKey, wireKey === "followup_exchange_id" && value === "" ? undefined : value];
+    })) as Pick<AuditEventRecord, typeof FOLLOWUP_PAYLOAD_COLUMNS[number][1]>,
   };
 }
 

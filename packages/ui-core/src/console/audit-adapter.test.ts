@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAuditLifecycleAdapter, type AuditLifecyclePageRead } from "./audit-adapter";
+import { createAuditLifecycleAdapter, FOLLOWUP_PAYLOAD_COLUMNS, type AuditLifecyclePageRead } from "./audit-adapter";
 
 const apiEvent = {
   id: "evt-1",
@@ -49,7 +49,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
       events: [{
         ...apiEvent,
         id: "evt-fu-1",
-        type: "apifronted.followup.answer_delivered",
+        type: "apifrontend.followup.answer_delivered",
         question: "what changed?",
         answer: "the deployment scaled to 3",
         context_as_of: "2026-02-01T09:55:00Z",
@@ -77,6 +77,57 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     });
   });
 
+  it("OCR escalation: EVERY payload column in the frozen list is gated — a non-followup row carrying any one of them fails the page closed (single-list probe)", async () => {
+    // The gate reads the SAME COLUMNS list as the mapping; this probe
+    // pins that no column can ride outside the fail-closed family.
+    for (const [wireKey] of FOLLOWUP_PAYLOAD_COLUMNS) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+        events: [{ ...apiEvent, id: `evt-gate-${wireKey}`, type: "approval.decided.event", [wireKey]: "x" }],
+      })));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read.status, wireKey).toBe("unavailable");
+    }
+  });
+
+  it("#438 / r5040284803: followup_exchange_id passes through as followupExchangeId — the documented \"\" no-link encoding maps to ABSENT on any row", async () => {
+    // The exchange-level query↔outcome link (#2899 amendment): nonempty on
+    // exchange rows; "" is the DOCUMENTED no-link encoding (pre-upgrade
+    // rows, lifecycle events, pre-acceptance refusals — never corruption).
+    // CodeRabbit r6490775600: on a NON-followup row "" is schema-conformant
+    // (shared-schema optional field) — the page stays READY and the record
+    // gains no phantom exchange-id field; ordinary audit evidence never
+    // depends on how the provider encodes an absent link. On a followup row
+    // "" likewise maps to absent — the projection's no-link path.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [
+        { ...apiEvent, id: "evt-fu-x", type: "apifrontend.followup.query_received", question: "what changed?", followup_exchange_id: "ex-42" },
+        { ...apiEvent, id: "evt-fu-legacy", type: "apifrontend.followup.query_received", question: "old one", followup_exchange_id: "" },
+        { ...apiEvent, id: "evt-approval-blank", type: "approval.decided.event", followup_exchange_id: "" },
+      ],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0]).toMatchObject({ followupExchangeId: "ex-42" });
+    expect(read.lifecycle?.events[1].followupExchangeId).toBeUndefined();
+    expect(read.lifecycle?.events[2].followupExchangeId).toBeUndefined();
+  });
+
+  it("#438 / r5040284803: a wrong-typed followup_exchange_id fails the whole page closed; a non-followup row carrying it fails too (family gate)", async () => {
+    // The exchange id joins the #397 validate-and-throw family: a
+    // wrong-typed value never silently drops (a false "no link" would
+    // fabricate a FIFO misattribution), and the column on a
+    // non-followup-typed row is the discriminator-dropped shape.
+    const wrongTyped = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-bad-x", type: "apifrontend.followup.answer_delivered", followup_exchange_id: 42 }],
+    })));
+    expect((await adapterWith(wrongTyped).read("corr-1")).status).toBe("unavailable");
+
+    const nonFollowup = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-nofamily-x", type: "approval.decided.event", followup_exchange_id: "ex-42" }],
+    })));
+    expect((await adapterWith(nonFollowup).read("corr-1")).status).toBe("unavailable");
+  });
+
   it("Grounded round-10: a BLANKED payload column on a NON-followup row fails the page closed (the redaction-layer arm of the gate)", async () => {
     // The gate deliberately treats "" as present payload — a redaction
     // layer that blanks a column on a row whose type discriminator was
@@ -90,13 +141,13 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
   });
 
   it("Grounded round-10: a NEAR-MISS followup type prefix carrying payload columns fails closed (incidental no longer — pinned)", async () => {
-    // "apifronted.followup" (no trailing dot) and "apifronted.followupX"
+    // "apifrontend.followup" (no trailing dot) and "apifrontend.followupX"
     // are NOT family members — payload-carrying rows under them are the
     // discriminator-dropped shape, not a followup row.
     // Grounded round-11 (O5): the empty-suffix boundary joins the pinned
-    // near-misses — "apifronted.followup." (trailing dot) is malformed,
+    // near-misses — "apifrontend.followup." (trailing dot) is malformed,
     // not a family member.
-    for (const nearMiss of ["apifronted.followup", "apifronted.followupX", "apifronted.followup."]) {
+    for (const nearMiss of ["apifrontend.followup", "apifrontend.followupX", "apifrontend.followup."]) {
       const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
         events: [{ ...apiEvent, id: `evt-nearmiss-${nearMiss}`, type: nearMiss, question: "what changed?" }],
       })));
@@ -113,7 +164,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
       events: [{
         ...apiEvent,
         id: "evt-fu-null",
-        type: "apifronted.followup.answer_delivered",
+        type: "apifrontend.followup.answer_delivered",
         question: "what changed?",
         answer: "scaled to 3",
         context_as_of: null,
@@ -128,7 +179,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     // Round-2 finding 5: silently dropping a wrong-typed answer would
     // fabricate a false "answer not recorded" degradation downstream.
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
-      events: [{ ...apiEvent, id: "evt-fu-bad", type: "apifronted.followup.answer_delivered", answer: { nested: "object" } }],
+      events: [{ ...apiEvent, id: "evt-fu-bad", type: "apifrontend.followup.answer_delivered", answer: { nested: "object" } }],
     })));
     const read = await adapterWith(fetchImpl).read("corr-1");
     expect(read.status).toBe("unavailable");
@@ -153,7 +204,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     // legitimately carrying e.g. requested_rr_id must fail the page here
     // and be re-classified in the adapter when that type exists.
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
-      events: [{ ...apiEvent, id: "evt-future", type: "apifronted.config.reloaded", requested_rr_id: "rr-42" }],
+      events: [{ ...apiEvent, id: "evt-future", type: "apifrontend.config.reloaded", requested_rr_id: "rr-42" }],
     })));
     const read = await adapterWith(fetchImpl).read("corr-1");
     expect(read.status).toBe("unavailable");
