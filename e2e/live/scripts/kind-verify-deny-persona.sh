@@ -61,8 +61,13 @@ KC_HOSTPORT="$(awk -F/ '{print $3}' <<<"${REALM_URL}")"
 [[ "${KC_HOSTPORT}" != *"@"* ]] || { echo "::error::deny persona preflight: keycloak URL carries userinfo (@) — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 [[ -n "${KC_HOSTPORT%%:*}" ]] || { echo "::error::deny persona preflight: keycloak URL carries no host — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 KC_HOST="${KC_HOSTPORT%%:*}"; KC_PORT="${KC_HOSTPORT##*:}"
-# The persona PASSWORD rides curl's stdin (--data @-), never curl's argv,
-# so it is not visible in the runner's process list. The short-lived
+# The persona credentials ride stdin through BOTH the jq URL-encoding and
+# the curl request (#437 CodeRabbit round: `jq --arg` put them on jq's
+# argv, visible in the process list). `printf '%s'` feeds jq an
+# unterminated final line; `jq -R` still encodes it (probed: no %0A, no
+# truncation), and command substitution strips jq's trailing newline. The
+# final body then rides curl's stdin (--data @-), never curl's argv,
+# so no credential appears on ANY process's argv. The short-lived
 # ACCESS_TOKEN does ride kubectl's argv (--token) on the single-tenant
 # ephemeral runner — that is the only credential on any argv (the script's
 # contract: the persona's credentials are not recorded or exposed).
@@ -70,7 +75,7 @@ TOKEN_JSON="$(curl -ksS --max-time 20 -o - -w '\n%{http_code}' \
   --resolve "${KC_HOST}:${KC_PORT}:127.0.0.1" \
   --data @- \
   "${REALM_URL}/protocol/openid-connect/token" \
-  <<<"grant_type=password&client_id=kubernaut-console&username=$(jq -rn --arg v "${DENY_USERNAME}" '$v|@uri')&password=$(jq -rn --arg v "${DENY_PASSWORD}" '$v|@uri')")" || {
+  <<<"grant_type=password&client_id=kubernaut-console&username=$(printf '%s' "${DENY_USERNAME}" | jq -Rr '@uri')&password=$(printf '%s' "${DENY_PASSWORD}" | jq -Rr '@uri')")" || {
   echo "::error::deny persona preflight: token request to ${REALM_URL} failed (network)" >&2
   exit 1
 }

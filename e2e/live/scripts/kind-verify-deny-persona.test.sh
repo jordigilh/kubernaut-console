@@ -103,6 +103,13 @@ if [[ "$*" == *clusterrolebindings* ]]; then
   exit 0
 fi
 if [[ "$*" == *"auth can-i"* ]]; then
+  # #437 CodeRabbit round: pin the exact verb/resource the writer probe
+  # must use — a drifted can-i invocation fails loudly here instead of
+  # being served by the tri-state below.
+  [[ "$*" == *"auth can-i create remediationrequests.kubernaut.ai"* ]] || {
+    echo "stub kubectl: unexpected can-i verb/resource: $*" >&2
+    exit 3
+  }
   token_ok=0
   token_val=""
   while [[ $# -gt 0 ]]; do

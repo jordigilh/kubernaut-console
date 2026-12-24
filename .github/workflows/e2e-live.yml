@@ -1571,10 +1571,18 @@ jobs:
           if [[ -n "${LIVE_E2E_310_WORKSPACE_FLIP}" ]]; then
             FLIP_POSTURE="ENABLED — origin-main build of the #310 workspace conversation host"
           fi
+          # #437 CodeRabbit round: release.yaml triggers this lane on refs/tags/*,
+          # where checkout pins the tag's commit — label those runs with the tag
+          # (provenance) instead of the origin-main posture, which stays for
+          # main-branch runs. Neither wording claims a qualified release.
+          CONSOLE_SHA_DESC="${CONSOLE_SHA} — origin-main build (owner-directed), not a tagged qualified release"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            CONSOLE_SHA_DESC="${CONSOLE_SHA} — release-gate build of tag ${GITHUB_REF#refs/tags/}"
+          fi
           {
             printf '# Journey Record — #339 qualification lane (#174 §5 template)\n\n'
             printf -- '- **Run**: %s (mode: %s)\n' "${GITHUB_RUN_ID}" "${MODE}"
-            printf -- '- **Console SHA**: %s — origin-main build (owner-directed), not a tagged qualified release\n' "${CONSOLE_SHA}"
+            printf -- '- **Console SHA**: %s\n' "${CONSOLE_SHA_DESC}"
             printf -- '- **Workspace flip (J-3..J-7)**: %s\n' "${FLIP_POSTURE}"
             printf -- '- **Kubernaut pin**: %s\n' "${KUBERNAUT_SHA}"
             printf -- '- **Operator pin**: %s\n' "${OPERATOR_SHA}"
@@ -1617,9 +1625,16 @@ jobs:
           }
           trap cleanup_credential EXIT
           scan_paths=()
-          [[ -d "${LIVE_E2E_DIAGNOSTICS_ROOT}" ]] && scan_paths+=("${LIVE_E2E_DIAGNOSTICS_ROOT}")
-          [[ -f "${LIVE_E2E_SETUP_MANIFEST}" ]] && scan_paths+=("${LIVE_E2E_SETUP_MANIFEST}")
-          [[ -f "${LIVE_E2E_REPORT}" ]] && scan_paths+=("${LIVE_E2E_REPORT}")
+          # Same fallback derivation as the journey-record step (#437 CodeRabbit
+          # round): an early failure (for example pnpm install) leaves
+          # LIVE_E2E_DIAGNOSTICS_ROOT unset, and the record step then creates
+          # the fallback root — scan that root so the record IS scanned and the
+          # upload gate can publish it, instead of aborting on an unbound
+          # variable and withholding the evidence.
+          DIAG_ROOT="${LIVE_E2E_DIAGNOSTICS_ROOT:-${RUNNER_TEMP}/kubernaut-console-live-${MODE}-${GITHUB_RUN_ID}/diagnostics}"
+          [[ -d "${DIAG_ROOT}" ]] && scan_paths+=("${DIAG_ROOT}")
+          [[ -f "${LIVE_E2E_SETUP_MANIFEST:-}" ]] && scan_paths+=("${LIVE_E2E_SETUP_MANIFEST}")
+          [[ -f "${LIVE_E2E_REPORT:-}" ]] && scan_paths+=("${LIVE_E2E_REPORT}")
           [[ -d "test-results" ]] && scan_paths+=("test-results")
           [[ "${#scan_paths[@]}" -gt 0 ]] || { echo "error: no live-E2E output exists to scan" >&2; exit 1; }
           secret_args=()
