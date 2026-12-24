@@ -38,6 +38,7 @@ mkdir -p "$BIN"
 # CURL_BODY / CURL_CODE. CURL_MODE=netfail simulates a network failure.
 # No single quotes appear in this stub, so it embeds cleanly below.
 # ---------------------------------------------------------------------------
+# shellcheck disable=SC2016  # the stub body is single-quoted on purpose: it is a literal script
 printf '%s' '#!/usr/bin/env bash
 set -u
 MODE="${CURL_MODE:-serve}"
@@ -89,6 +90,7 @@ chmod +x "$BIN/curl"
 # (KCTL_BINDINGS=fail simulates a kubectl error) and the can-i tri-state.
 # No single quotes appear in this stub, so it embeds cleanly below.
 # ---------------------------------------------------------------------------
+# shellcheck disable=SC2016  # the stub body is single-quoted on purpose: it is a literal script
 printf '%s' '#!/usr/bin/env bash
 set -u
 if [[ -n "${KCTL_EXPECT_KUBECONFIG:-}" && "${KUBECONFIG:-}" != "${KCTL_EXPECT_KUBECONFIG}" ]]; then
