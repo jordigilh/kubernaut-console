@@ -97,14 +97,14 @@ TOKEN_JSON="$(curl -ksS --max-time 20 -o - -w '\n%{http_code}' \
 TOKEN_BODY="$(echo "${TOKEN_JSON}" | sed '$d')"
 TOKEN_CODE="$(echo "${TOKEN_JSON}" | tail -1)"
 if [[ "${TOKEN_CODE}" != "200" ]]; then
-  echo "::error::deny persona preflight: ${DENY_USERNAME} could not authenticate (HTTP ${TOKEN_CODE}) — realm drift removed the persona or changed its credentials" >&2
+  echo "::error::deny persona preflight: the deny persona could not authenticate (HTTP ${TOKEN_CODE}) — realm drift removed the persona or changed its credentials" >&2
   exit 1
 fi
 ACCESS_TOKEN="$(jq -er '.access_token' <<<"${TOKEN_BODY}")" || {
   echo "::error::deny persona preflight: token response missing access_token" >&2
   exit 1
 }
-echo "✅ deny persona ${DENY_USERNAME} authenticated against the lane's realm"
+echo "✅ deny persona authenticated against the lane's realm"
 
 # 2. The token's groups claim carries /console-remediation-reader (the
 #    persona's identity is its group, not any direct grant).
@@ -122,7 +122,7 @@ JWT_PAYLOAD="$(jq -R '@base64d | fromjson | if type == "object" then . else erro
 }
 GROUPS_CLAIM="$(jq '.groups // []' <<<"${JWT_PAYLOAD}")"
 if ! jq -e --arg g "/console-remediation-reader" 'type == "array" and (index($g) != null)' <<<"${GROUPS_CLAIM}" >/dev/null; then
-  echo "::error::deny persona preflight: ${DENY_USERNAME}'s token carries no /console-remediation-reader group (groups: ${GROUPS_CLAIM}) — realm drift changed the persona's group membership" >&2
+  echo "::error::deny persona preflight: the deny persona's token carries no /console-remediation-reader group (groups: ${GROUPS_CLAIM}) — realm drift changed the persona's group membership" >&2
   exit 1
 fi
 echo "✅ token carries /console-remediation-reader"
@@ -141,11 +141,11 @@ WRITE_STDERR="$(cat "${CAN_I_STDERR_FILE}")"
 rm -f "${CAN_I_STDERR_FILE}"
 case "${WRITE_ANSWER}" in
   yes)
-    echo "::error::deny persona preflight: ${DENY_USERNAME} can create remediation requests — the persona must be reader-ONLY" >&2
+    echo "::error::deny persona preflight: the deny persona can create remediation requests — the persona must be reader-ONLY" >&2
     exit 1
     ;;
   no)
-    echo "✅ deny persona ${DENY_USERNAME} is reader-only (create refused) — M-10 will run"
+    echo "✅ deny persona is reader-only (create refused) — M-10 will run"
     ;;
   *)
     echo "::error::deny persona preflight: can-i writer probe errored (answer: '${WRITE_ANSWER}', stderr: '${WRITE_STDERR}') — a tool failure is a preflight failure, never a silent pass" >&2

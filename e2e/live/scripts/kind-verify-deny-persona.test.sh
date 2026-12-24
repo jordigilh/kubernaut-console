@@ -178,6 +178,12 @@ JWT_OK="$(make_jwt '{"groups":["/console-remediation-reader"],"iss":"https://key
 JWT_NOGROUP="$(make_jwt '{"groups":["/some-other-group"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_STRING_GROUP="$(make_jwt '{"groups":"/console-remediation-reader","iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_TAMPERED="${JWT_HEADER}.$(b64url 'this-is-not-json').stub-signature"
+# Valid base64url of valid JSON that is NOT an object — hits the decode
+# branch's error("payload is not an object") path, distinct from garbage.
+JWT_ARRAY_PAYLOAD="$(make_jwt '[1,2]')"
+# Invalid base64url characters in the payload — hits the @base64d failure
+# path, distinct from the fromjson error.
+JWT_BAD_B64="${JWT_HEADER}.!!!!not-base64!!!!.stub-signature"
 
 token_body() { printf '{"access_token":"%s"}' "$1"; }
 
@@ -318,6 +324,16 @@ run_case "missing access_token" 1 "missing access_token" -- \
 # 6. Tampered JWT payload → decode error, explicitly NOT realm drift.
 run_case "JWT decode error" 1 "not realm drift" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_TAMPERED")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
+
+# 6b. Valid JSON, non-object payload → the same decode-error branch
+#      (error("payload is not an object")), still NOT realm drift.
+run_case "JWT payload is not an object" 1 "not realm drift" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_ARRAY_PAYLOAD")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
+
+# 6c. Invalid base64url in the payload segment → @base64d failure, still
+#      NOT realm drift.
+run_case "JWT payload is not base64url" 1 "not realm drift" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_BAD_B64")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 7. Token without the reader group → missing-group failure (distinct message).
 run_case "missing reader group" 1 "no /console-remediation-reader group" -- \
