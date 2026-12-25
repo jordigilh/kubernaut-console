@@ -1,8 +1,9 @@
 # Implementation Plan: #448 — explicit oauth2-proxy session duration on the kind demo lane
 
-Status: plan of record, revision 2 (pre-implementation; owner scope decision taken
+Status: plan of record, revision 3 (pre-implementation; owner scope decision taken
 2026-12-25: "fix here + re-triage nightly", §1 row 1; round-1 adversarial review
-findings 1-6 folded in).
+findings 1-6 folded rev 2; helios08 probe receipts folded rev 3 — P-1/P-3 GREEN,
+P-2 RED replay, plus a pre-existing cookie-secret defect fixed in `0233018`).
 Session worktree: `kubernaut-console-448`, branch `fix/448-oauth2-proxy-session-ttl`,
 base `origin/main` @ `8607615`.
 Confidence score: 0.85 (one unprobed Dex-side premise, named probe P-1).
@@ -74,30 +75,39 @@ Confidence score: 0.85 (one unprobed Dex-side premise, named probe P-1).
 cross-repo — re-triage on #448); Dex server-side config (upstream runtime state);
 no security-flag changes on this manifest.
 
-## 3. Probes (empirical; RED→GREEN analog for a config change)
+## 3. Probes — EXECUTED on helios08 (fullpipeline-e2e kind cluster, 2026-12-25)
 
-- **P-1 (pre-implementation, gates the fix shape):** on the local demo lane,
-  confirm Dex actually issues a refresh token to this `public: true` client when
-  `offline_access` is requested. Mechanism: enable oauth2-proxy debug logging
-  (or inspect the token exchange) after applying the scope change; a missing
-  refresh token = the refresh path silently no-ops (upstream #3326 shape).
-  **Fallback if Dex refuses offline_access for public clients or the upstream
-  connector lacks refresh support:** the lane fix reduces to (c) the explicit
-  cookie-expire alone, and the refresh-path premise is posted to #448 as a named
-  residual for the cross-repo triage — do NOT force it with server-side hacks.
-- **P-2 (RED analog):** pre-change, on the demo lane with a live browser
-  session, outlive the IDP token lifetime and observe the 401/cookie-clear at
-  `ExpiresOn` (mirrors the nightly's cascade, on the lane this file owns). If
-  the lane's Dex tokens outlive the demo budget, downscale the probe by patching
-  the Dex ConfigMap expiry only in the probe run (probe-only; not committed).
-- **P-3 (GREEN):** post-change, same setup survives the same boundary with the
-  refresh **actually observed**: oauth2-proxy debug logs show the token refresh
-  at the 30m window **AND** userinfo keeps returning 200 past the pre-change
-  expiry point **AND** the session cookie is the same one (creation vs.
-  last-seen recorded in the probe). Userinfo-200 alone is explicitly
-  **insufficient** — a silent Dex re-auth (fresh cookie issued at
-  `/oauth2/start`) also yields 200 while the refresh path stays dead, which is
-  exactly the upstream-#3326 no-op shape P-3 exists to discriminate against.
+Probe topology note: the cluster's Dex serves HTTPS (issuer `https://dex:5556/dex`),
+not the manifest's `http://dex.kubernaut-system.svc:5556/dex`; the probe deployment
+therefore probe-overrode the issuer URL (+ `--ssl-insecure-skip-verify`, Dev-only)
+and compressed `--cookie-refresh` to 1m. This validates the FLAG SEMANTICS and the
+Dex refresh path end-to-end; the manifest's own demo-lane issuer values are
+untouched (their lane was not available). oauth2-proxy version identical (v7.9.0).
+
+- **P-1 GREEN (authorization_code flow):** a real login through oauth2-proxy
+  (proxy → Dex auth → local login form → approval → callback) produced
+  `AuthSuccess … Session{… token:true id_token:true … refresh_token:true …}` —
+  Dex DOES issue a refresh token to this client when `offline_access` is
+  requested. (The password grant returns no refresh token — a grant-type
+  limitation, not a client/connector one; do not probe refresh via password grant.)
+- **P-3 GREEN (compressed, 1m window):** after the window, proxy logs show
+  `stored_session.go:189] Refreshing session - … SessionAge: 1m19s` (fired twice
+  at two windows), userinfo stayed 200 throughout, no error/session-clear lines,
+  same session cookie. The mandatory log signal (round-1 review finding 2) was
+  present — this is a real refresh, not a silent re-auth.
+- **P-2 RED (pre-fix replay, same lane):** with pre-fix args (`--scope=openid
+  email profile groups`, no `--cookie-refresh`), the session shows NO
+  `refresh_token` field and cookie settings log `refresh:disabled`; no refresh
+  fires at the window. The session only survives because this Dex's tokens live
+  24h — the 68-min mid-suite 401 cascade on the nightly's Keycloak lane is the
+  production-grade manifestation of exactly this shape (issue receipt, run
+  51549313456).
+- **Binary flag check GREEN:** `docker run …:v7.9.0 --help` confirms both flags
+  and prints `--cookie-expire … (default 168h0m0s)` — receipt for §0.
+- **Rollout backstop caught a pre-existing defect:** the manifest's dummy
+  cookie-secret was 36 raw bytes (base64 of 27) — never a valid AES size, so
+  oauth2-proxy v7.9.0 crashlooped at startup on ANY lane applying this manifest.
+  Fixed in its own commit (`0233018`).
 
 ## 4. Execution gates
 
@@ -125,9 +135,17 @@ no security-flag changes on this manifest.
 
 ## 5. Risks / named residuals
 
-- **Dex-side refresh support unprobed (P-1):** public-client offline_access and
-  the upstream connector's refresh capability are premises from docs, not this
-  lane's runtime. Fallback receipted in §3 P-1.
+- **Dex-side refresh support:** CLOSED GREEN by P-1 (this client, this Dex,
+  authorization_code + offline_access → refresh token issued). The password-grant
+  probe returns no refresh token; that is a grant-type limitation, not an
+  offline_access failure.
+- **Demo-lane issuer URL unverified on its own lane:** the manifest's
+  `--oidc-issuer-url=http://dex.kubernaut-system.svc:5556/dex` could not be
+  exercised — the available probe cluster's Dex serves HTTPS on a different
+  issuer (`https://dex:5556/dex`). If the demo lane's Dex matches the probe
+  cluster's topology, the manifest's issuer URL is a third pre-existing defect;
+  routed to the owner with the #448 evidence rather than fixed blind (in-loop
+  scope rule: new finding, unverifiable here).
 - **Dex refresh-token rotation vs cookie session store:** concurrent requests
   with the same cookie can clobber rotated refresh tokens (upstream-known,
   cookie-store limitation). A single-browser e2e/demo workload makes this
