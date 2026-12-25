@@ -236,6 +236,44 @@ Gates at the fix HEAD: ui-core vitest 3191 passed / 2 skipped; repo lint
 0 errors; `tsc -b packages/ui-core` — the 16 error-file baseline set is
 UNCHANGED (verified by before/after stash diff, zero new files).
 
+Confirming-pass ensemble round 3 (2026-12-26, base 052011a @ ecad2f7,
+post-batch): 4 runs (config receipts: variant sha256 7bc20e19×2 = B-354,
+eaf65cbc = B-354-prime, 199de750 = variant-A; the SERVED-list writer is a
+known cosmetic defect — empty against any file set), 36 clusters. One
+fix-induced HIGH was probe-verified REAL and fixed; the rest split as
+below. (Round 2 was invalidated: run3 corrupt 'LLM completion error:
+context canceled', union never produced.)
+
+| Cluster (severity, corroboration) | Disposition | Receipt |
+| --- | --- | --- |
+| [HIGH×3] `marker.source in APPROVAL_REF_SOURCES` walks the prototype chain ("toString"/"constructor" pass) | FIXED (fix-induced — introduced by the ecad2f7 Record change) | `Object.hasOwn` membership; prototype-key probes pinned in UT-CONSOLE-406-018 |
+| [MED] list-row id trim/short-circuit inconsistency in verifyApprovalRefAgainstApprovalsList | FIXED (fix-induced refinement) | validated AS RECEIVED (non-empty, never trimmed — UT-406-010 parity); unusable rows SKIPPED not fatal; pinned UT-CONSOLE-406-089 |
+| [MED] whitespace-padded name accepted but unusable downstream | FIXED | guards now require non-blank AND unpadded (`trim() === name`), request + resolution; probes in UT-CONSOLE-CHAT-056/UT-406-087 |
+| [MED] turn-2 marker-free assertion can pass vacuously | FIXED | positive gate: second agent message asserted landed before the negative read (useChat.test dup-marker cell) |
+| [MED] helpers budget prose understated worst case | FIXED (prose) | present-step budgets + sequential full-timeout probes stated (~4× timeout + 20s worst) |
+| [MED] arm-2/active-message divergence (resolution on a DIFFERENT message than the live turn) unpinned | FIXED | UT-CONSOLE-406-088 pins arm 2 winning over the active-message stamp |
+| [MED] resync-seam fixture provenance (UT-406-076b) + arm-1 "ANY source" prose | FIXED (prose) | comment states the shape is CONSTRUCTED (the real seam's ref is the RR identity, never a RAR name); arm-1 prose bounds the source dimension |
+| [LOW×3] role filter missing on name-fallback arm + arm-2/marker-idx lookups | FIXED | agent-only convergence targets (suppression `some` stays role-blind, fail-safe, receipted in prose) |
+| [LOW] "Pure" docblock overclaim (Date.now() stamps) | FIXED (prose) | "never mutates; same reference on no-op" — determinism claim removed |
+| [LOW] statusTextOf `join("") \|\| ""` dead fallback | FIXED | removed |
+| [LOW] resolution-note a11y parity (role="note") | FIXED | sibling parity with the marker |
+| [LOW] decidedBy-absent branch unprobed | FIXED | UT-CONSOLE-BUBBLE-018 |
+| [LOW] custom otherCall hardcodes jsonrpc id | FIXED | echoes body.id (sibling sweep of the ecad2f7 default-arm fix) |
+| [LOW] triplicated resolution factory | FIXED | one module-level factory |
+| [MED] AgentBubble pending copy when resolved (2/4 runs) | REJECTED — settled (re-derive) | plan §1 row 6; the pair is now deliberately pinned by UT-CONSOLE-BUBBLE-017 |
+| [MED] out-of-order status reads resurrect stale side card | REJECTED — deliberate (re-derive) | documented replacement semantics (4982606523); token travels with card content |
+| [MED] slow in-flight read reads as RBAC-gap alarm | REJECTED — bounded probe (re-derive) | full-budget sequential probes; the alarm text itself instructs live re-verification |
+| [MED] assertApprovalGateReachable conflates cannot-present with no-gate | REJECTED — pre-#406 contract | isApprovalRequested reads false exactly as before the helper existed; callers proceed on no-gate |
+| [MED] restoredReadOnly suppression class outside the mount guard | REJECTED — unreachable in live specs | D7-documented; live e2e specs never restore a read-only session |
+| [MED×2] status-stream negative assertions lack falsification power | REJECTED — positive assertions present | tokenA pinned exactly at 2039-2042; denied-RAR fetch positively asserted at 1434-1436 |
+| [LOW] mount-agnostic marker probe demand | REJECTED — settled | ADR-014 rule 6: the marker is transcript content, not a decision control (pinned UT-406-004/POPOVER-043) |
+| [LOW] integration fixture shape divergence (top-level vs spec-nested) | REJECTED — benign | both shapes accepted by the shared DTO mapper (pinned by the passing cells) |
+| [LOW] popover re-check unreachable | REJECTED + prose | rule-2 floating-window reclaim is a reachable mid-probe race; comment now states it |
+
+Gates at the round-3 fix HEAD: ui-core vitest 3194 passed / 2 skipped;
+repo lint 0 errors; `tsc -b packages/ui-core` — 16-file error baseline
+unchanged.
+
 | Finding (verbatim gist) | Code location | Probe | Resolution |
 | --- | --- | --- | --- |
 | setItem→getItem→parse roundtrip re-reads a local variable — exercises no store behavior | chat-history-store.test.ts D7 cell | same cell (unchanged intent) | asserted directly on the store's own save projection (`saved.approvalRef`); roundtrip removed |

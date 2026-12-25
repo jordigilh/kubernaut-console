@@ -1499,14 +1499,16 @@ describe("Chat Integration", () => {
       reviewToken: `v1:${"03".repeat(32)}`,
       // The RAR read succeeds (the side card renders); only the DECISION
       // write is refused server-side (SAR check). The handshake and
-      // notifications keep the success envelope.
+      // notifications keep the success envelope. Every response echoes the
+      // request's own jsonrpc id (the helper's default arm does; a
+      // hardcoded id desyncs responses from requests).
       otherCall: (body) => body.method === "tools/call" && body.params?.name === "kubernaut_approve"
         ? new Response(JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: body.id ?? 1,
             error: { code: -32603, message: "SAR check failed: user lacks remediation-approver role" },
           }), { status: 200, headers: { "Content-Type": "application/json" } })
-        : new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "ok" }] } }), { status: 200, headers: { "Content-Type": "application/json" } }),
+        : new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: { content: [{ type: "text", text: "ok" }] } }), { status: 200, headers: { "Content-Type": "application/json" } }),
     });
 
     render(<ChatSurfaceFixture />);

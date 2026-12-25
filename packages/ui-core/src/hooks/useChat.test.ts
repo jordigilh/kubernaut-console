@@ -2474,6 +2474,13 @@ describe("useChat", () => {
       });
       await settleSendCooldown();
       await act(async () => { await result.current.sendMessage("second"); });
+      // Positive gate: turn 2's stream actually landed a SECOND agent
+      // message before reading the marker-free assertion off it — without
+      // this, a turn whose artifact never processed would satisfy the
+      // marker-free check vacuously.
+      await waitFor(() => {
+        expect(result.current.messages.filter(m => m.role === "agent")).toHaveLength(2);
+      });
       expect(result.current.messages.filter(m => m.approvalRef?.ref === "rar-dup")).toHaveLength(1);
       // The marker stays on turn 1's message; turn 2's active message is
       // marker-free.
@@ -2651,19 +2658,22 @@ describe("useChat", () => {
       const { isApprovalRequest } = await import("./useChat");
       expect(isApprovalRequest({ reason: "test" })).toBe(false);
       expect(isApprovalRequest({ name: "" })).toBe(false);
-      // Whitespace-only (ensemble round): such a name can never match the
-      // server-owned RAR identity downstream (dedup, side-card gating) —
-      // it is a wrong shape, not a candidate, and must not stamp a marker
-      // whose candidate key can never verify.
+      // Whitespace-only AND whitespace-PADDED (ensemble r2/r3): the raw
+      // value is consumed verbatim as the candidate key, so a padded name
+      // would stamp a marker that can never match the server-owned RAR
+      // identity — wrong shape, not a candidate.
       expect(isApprovalRequest({ name: "   " })).toBe(false);
+      expect(isApprovalRequest({ name: " rar-1" })).toBe(false);
+      expect(isApprovalRequest({ name: "rar-1 " })).toBe(false);
       expect(isApprovalRequest(null)).toBe(false);
       expect(isApprovalRequest("not an object")).toBe(false);
     });
 
-    it("UT-CONSOLE-406-087: isApprovalResolution rejects a blank/whitespace name (sibling parity with the request guard — a blank name can never pair with a marker and would render a garbled self-identifying note)", async () => {
+    it("UT-CONSOLE-406-087: isApprovalResolution rejects a blank/whitespace/padded name (sibling parity with the request guard — a bad name can never pair with a marker and would render a garbled self-identifying note)", async () => {
       const { isApprovalResolution } = await import("./useChat");
       expect(isApprovalResolution({ name: "   ", decision: "Approved" })).toBe(false);
       expect(isApprovalResolution({ name: "", decision: "Approved" })).toBe(false);
+      expect(isApprovalResolution({ name: " rar-1", decision: "Approved" })).toBe(false);
       expect(isApprovalResolution({ name: "rar-1", decision: "Approved" })).toBe(true);
     });
 

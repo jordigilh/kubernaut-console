@@ -206,7 +206,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           // so the note is self-identifying exactly in that orphan (or
           // name-mismatch) case — the reader can tell WHICH decision it
           // concerns without a marker to pair against.
-          <p className="kn-approval-ref-resolution" data-testid="approval-ref-resolution">
+          <p className="kn-approval-ref-resolution" data-testid="approval-ref-resolution" role="note">
             Decision {message.approvalResolution.name}: {message.approvalResolution.decision}
             {message.approvalResolution.decidedBy ? ` by ${message.approvalResolution.decidedBy}` : ""}.
           </p>

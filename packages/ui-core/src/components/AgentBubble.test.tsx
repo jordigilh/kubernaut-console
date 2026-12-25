@@ -91,6 +91,17 @@ describe("AgentBubble", () => {
     expect(note).toHaveTextContent("Decision kubernaut-system/rar-orphan-1: Approved by jane.doe@acme.com.");
   });
 
+  it("UT-CONSOLE-BUBBLE-018: the resolution note renders WITHOUT a decidedBy (boundary: the optional-attribution branch, ensemble r3)", () => {
+    const msg: ChatMessage = {
+      id: "1", role: "agent", text: "Remediation requires approval.", timestamp: Date.now(),
+      approvalResolution: { name: "kubernaut-system/rar-auto-1", decision: "Expired" },
+    };
+    render(<AgentBubble message={msg} />);
+    const note = screen.getByTestId("approval-ref-resolution");
+    expect(note).toHaveTextContent("Decision kubernaut-system/rar-auto-1: Expired.");
+    expect(note.textContent).not.toMatch(/by /);
+  });
+
   it("UT-CONSOLE-BUBBLE-017: renders marker AND resolution together on one message (both branches, independently gated)", () => {
     const msg: ChatMessage = {
       id: "1", role: "agent", text: "Remediation requires approval.", timestamp: Date.now(),

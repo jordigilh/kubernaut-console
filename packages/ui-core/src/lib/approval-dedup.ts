@@ -52,7 +52,10 @@ export function findApprovalMessageIndex(
   // after arm 1's idempotent skip, so no marker for THIS RAR exists yet —
   // the fallback exists for the exported helper's standalone contract
   // (pre-#406 callers) and matches the module's most-recent direction.
-  return messages.findLastIndex((m) => m.approvalRef?.ref === rarName);
+  // Agent-only, matching the rrId arm above: markers are only ever stamped
+  // on agent messages, and a convergence target must never name a user
+  // message even if a tampered snapshot put a marker on one.
+  return messages.findLastIndex((m) => m.role === "agent" && m.approvalRef?.ref === rarName);
 }
 
 /**
@@ -97,8 +100,9 @@ export function hasRenderedApprovalMarker(
  * #406: the transcript-side
  * approval MARKER write — ONE skip/converge/guard/append ladder shared by
  * BOTH producers (useChat's live `approval_request` artifact and
- * ChatContainer's status-path fetch), so no producer can drift. Pure:
- * returns the next message list (same reference on no-op), never mutates.
+ * ChatContainer's status-path fetch), so no producer can drift. Never
+ * mutates its input and returns the same reference on no-op; the append
+ * arm stamps `timestamp: Date.now()`, so two calls are not byte-identical.
  *
  * Arms, in order:
  * 1. IDEMPOTENT — a marker for this RAR anywhere (either path already
@@ -140,11 +144,15 @@ export function applyApprovalMarkerWrite(
   // in ONE conversation's transcript, and a marker whose candidate ref
   // matches this RAR — live or restored, ANY source — is a duplicate
   // PRESENTATION, never new information. The match is deliberately
-  // source-blind: the marker is a candidate key only (approval-ref.ts), so
-  // a restored marker proves nothing about the approval FACT — it proves
-  // only that this ref was already projected into the transcript, and
-  // re-projecting it would render a second marker. Verification of the
-  // candidate (the authoritative read) gates the side card, not this arm.
+  // source-blind (and role-blind — suppression must fail safe): the marker
+  // is a candidate key only (approval-ref.ts), so a restored marker proves
+  // nothing about the approval FACT — it proves only that this ref was
+  // already projected into the transcript, and re-projecting it would
+  // render a second marker. Verification of the candidate (the
+  // authoritative read) gates the side card, not this arm. (Precision: a
+  // session-approval-ref marker's ref is the RR identity, never a RAR
+  // name, so only live-originated refs can ever equal `rarName` here —
+  // "any source" bounds the SOURCE dimension, not the ref dimension.)
   if (messages.some((m) => m.approvalRef?.ref === rarName)) return messages;
   // One shared stamp for arms 2–4 (clone-spread-assign): the producers'
   // convergence arms must not drift apart in a future edit.
@@ -154,8 +162,9 @@ export function applyApprovalMarkerWrite(
     return updated;
   };
   // Arm 2 — resolution-first convergence (most recent match, mirroring
-  // findApprovalMessageIndex's direction).
-  const resIdx = messages.findLastIndex((m) => m.approvalResolution?.name === rarName);
+  // findApprovalMessageIndex's direction). Agent-only, like every
+  // convergence target: resolutions only ever land on agent messages.
+  const resIdx = messages.findLastIndex((m) => m.role === "agent" && m.approvalResolution?.name === rarName);
   if (resIdx !== -1 && !messages[resIdx].approvalRef) {
     return stampMarker(resIdx);
   }
@@ -233,8 +242,8 @@ export function applyApprovalResolutionWrite(
   };
   // Prefer the marker message (most recent match — module direction
   // parity); fall back to the active agent message only when no marker
-  // exists.
-  const markerIdx = messages.findLastIndex((m) => m.approvalRef?.ref === resolution.name);
+  // exists. Agent-only convergence target, like every stamp arm.
+  const markerIdx = messages.findLastIndex((m) => m.role === "agent" && m.approvalRef?.ref === resolution.name);
   if (markerIdx !== -1) {
     if (canHost(messages[markerIdx])) return stampResolution(markerIdx);
     return appendResolution();

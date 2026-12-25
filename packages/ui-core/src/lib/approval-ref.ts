@@ -51,7 +51,6 @@ const APPROVAL_REF_SOURCES = {
   "live-rar": true,
   "session-approval-ref": true,
 } satisfies Record<ApprovalRefSource, true>;
-
 /**
  * Validates an untrusted `approval_ref` candidate. The value is compared
  * AS RECEIVED — never trimmed or normalized (the id is server-owned opaque
@@ -74,7 +73,11 @@ export function isApprovalRefMarker(value: unknown): value is ApprovalRefMarker 
   const marker = value as Record<string, unknown>;
   return isApprovalRefCandidate(marker.ref) !== null
     && typeof marker.source === "string"
-    && marker.source in APPROVAL_REF_SOURCES;
+    // OWN-property membership only: `in` walks the prototype chain, so a
+    // tampered snapshot carrying source "toString"/"constructor"/"__proto__"
+    // would pass the guard (ensemble r3 HIGH, probe-verified). Object.hasOwn
+    // consults exactly the two declared keys.
+    && Object.hasOwn(APPROVAL_REF_SOURCES, marker.source);
 }
 
 /**
@@ -94,12 +97,16 @@ export function verifyApprovalRefAgainstApprovalsList(
 ): { rarName: string } | null {
   const candidate = isApprovalRefCandidate(ref);
   if (candidate === null) return null;
-  const match = items.find((item) => item.parentRequestId === candidate);
-  if (match === undefined) return null;
-  // The list row's id is typed string but untrusted at runtime: a blank or
-  // malformed id cannot back a navigation name — verify nothing rather than
-  // mint an invalid one.
-  return typeof match.id === "string" && match.id.trim().length > 0 ? { rarName: match.id } : null;
+  // The row's id is validated the same way the candidate is — non-empty,
+  // AS RECEIVED (never trimmed: it is a server-owned opaque id; trimming
+  // could mint a name the server never issued). A row whose id is unusable
+  // is skipped, not fatal: a later row carrying the same parentRequestId
+  // with a usable id still backs the navigation name, and verification
+  // (existence) is unaffected.
+  const match = items.find(
+    (item) => item.parentRequestId === candidate && typeof item.id === "string" && item.id.length > 0,
+  );
+  return match === undefined ? null : { rarName: match.id };
 }
 
 /**

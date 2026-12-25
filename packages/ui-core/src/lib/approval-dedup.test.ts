@@ -30,6 +30,11 @@ function restoredMarkerOf(ref: string): ApprovalRefMarker {
   return { ref, source: "session-approval-ref" };
 }
 
+// One shared resolution factory (module level — the three describe-local
+// copies had drifted into identical duplication).
+const resolution = (name: string, decision: "Approved" | "Rejected" = "Approved"): ApprovalResolution =>
+  ({ name, decision, decidedBy: "reviewer@acme.com" });
+
 describe("findApprovalMessageIndex", () => {
   it("UT-CONSOLE-406-001: same rrId, no marker set yet -> converges onto that message (console#115 race: path B resolves before path A's SSE event lands)", () => {
     const messages = [agentMessage({ id: "turn-1", rrId: "rr-1" })];
@@ -170,11 +175,8 @@ describe("applyApprovalMarkerWrite (#406 REFACTOR — the skip/converge/guard/ap
 });
 
 describe("applyApprovalResolutionWrite (#406 REFACTOR — the host-guard/append ladder)", () => {
-  const resolution = (name: string, decision: "Approved" | "Rejected" = "Approved"): ApprovalResolution =>
-    ({ name, decision, decidedBy: "reviewer@acme.com" });
   const write = (messages: ChatMessage[], res: ApprovalResolution, agentMsgId = "turn-1") =>
     applyApprovalResolutionWrite(messages, agentMsgId, res);
-
   it("UT-CONSOLE-406-064: converges onto the marker message", () => {
     const messages = [agentMessage({ id: "approval-rar-1", approvalRef: markerOf("rar-1") })];
     const out = write(messages, resolution("rar-1"));
@@ -232,9 +234,6 @@ describe("applyApprovalMarkerWrite — status-path arms", () => {
 });
 
 describe("applyApprovalResolutionWrite — idempotency and host guards", () => {
-  const resolution = (name: string): ApprovalResolution =>
-    ({ name, decision: "Approved", decidedBy: "reviewer@acme.com" });
-
   it("UT-CONSOLE-406-071: a re-delivered resolution for this RAR is a same-reference no-op (idempotency parity with the marker write)", () => {
     const messages = [agentMessage({ id: "approval-rar-1", approvalRef: markerOf("rar-1"), approvalResolution: resolution("rar-1") })];
     expect(applyApprovalResolutionWrite(messages, "turn-1", resolution("rar-1"))).toBe(messages);
@@ -251,8 +250,20 @@ describe("applyApprovalResolutionWrite — idempotency and host guards", () => {
 });
 
 describe("applyApprovalResolutionWrite / applyApprovalMarkerWrite — round-8 boundary probes", () => {
-  const resolution = (name: string): ApprovalResolution =>
-    ({ name, decision: "Approved", decidedBy: "reviewer@acme.com" });
+  it("UT-CONSOLE-406-088: arm 2 wins over the active-message stamp — a resolution on a DIFFERENT message than the live turn's keeps the pair together on the resolution's message", () => {
+    // The live artifact names its own turn (agentMsgId "turn-active") while
+    // the resolution for the same RAR already sits on an earlier message:
+    // arm 2 (resolution-first convergence) must stamp the marker onto the
+    // RESOLUTION's message (pair stays on one message), never onto the
+    // active turn's message.
+    const messages = [
+      agentMessage({ id: "earlier", approvalResolution: resolution("rar-1") }),
+      agentMessage({ id: "turn-active" }),
+    ];
+    const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1", agentMsgId: "turn-active" });
+    expect(out[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    expect(out[1].approvalRef).toBeUndefined();
+  });
 
   it("UT-CONSOLE-406-073: a re-delivered resolution that previously took the APPEND arm is a no-op — no duplicate resolution messages", () => {
     const messages = [agentMessage({ id: "turn-1", approvalRef: markerOf("rar-other"), approvalResolution: resolution("rar-other") })];
@@ -293,10 +304,14 @@ describe("applyApprovalResolutionWrite / applyApprovalMarkerWrite — round-8 bo
     expect(applyApprovalMarkerWrite(messages, { rarName: "rar-1", agentMsgId: "turn-1" })).toBe(messages);
   });
 
-  it("UT-CONSOLE-406-076b: the suppression is SOURCE-BLIND — a session-approval-ref (resync-seam) marker with the same ref also suppresses the live duplicate", () => {
+  it("UT-CONSOLE-406-076b: the suppression is SOURCE-BLIND — a marker with the session-approval-ref source and the same ref also suppresses the live duplicate", () => {
     // The candidate key, never its source, drives idempotency: the source
     // records which read family must verify the candidate (approval-ref.ts)
-    // and never grants trust or escapes dedup.
+    // and never grants trust or escapes dedup. Provenance note: the REAL
+    // resync seam (approvalRefMarkerFromSessionEventPayload) projects the
+    // RR identity as the ref, never a RAR name, so this exact shape cannot
+    // be seam-produced — the fixture CONSTRUCTS a same-ref session-source
+    // marker to pin the ladder's source-blindness mechanism itself.
     const messages = [agentMessage({ id: "restored", rrId: "rr-old", approvalRef: restoredMarkerOf("rar-1") })];
     expect(applyApprovalMarkerWrite(messages, { rarName: "rar-1", agentMsgId: "turn-1" })).toBe(messages);
   });

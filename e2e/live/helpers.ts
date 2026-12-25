@@ -323,11 +323,18 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
   // denial.
   const seat = await presentPanelSeatForDecisions(page, timeout);
   if (seat === "cannot-present") return false;
+  // A popover can RE-claim the seat between the present step and this
+  // probe (rule 2: the floating chat window re-opens on session events) —
+  // absence read against a popover seat proves nothing (rule-6
+  // suppression), so decline to judge here too, not only on
+  // "cannot-present".
   if ((await page.locator(".kn-chat-popover").count()) > 0) return false;
-  // Wait for the marker first (the approval fact is on record). Each
-  // SEQUENTIAL probe below (marker, then Approve, then Resolved) gets the
-  // FULL caller timeout — worst case this helper spends 3× `timeout`
-  // before returning; assertApprovalGateReachable passes budgets
+  // Wait for the marker first (the approval fact is on record). Budget
+  // accounting: the present step can first spend up to `timeout` (the
+  // Open-panel visibility wait) plus its own 2×10s remount tail, and each
+  // SEQUENTIAL probe below (marker, then Approve, then Resolved) then
+  // gets the FULL caller timeout — worst case ~4× `timeout` + 20s before
+  // this helper returns; assertApprovalGateReachable passes budgets
   // accordingly. (An asymmetric race budget could read a slow-but-
   // authorized read as denial, so the probes never share a shrinking
   // remainder.)

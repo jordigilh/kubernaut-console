@@ -152,18 +152,21 @@ export interface ApprovalResolution {
 // guard keeps checking its full render contract (decision enum).
 export function isApprovalRequest(data: unknown): data is { name: string } {
   if (!isRecord(data)) return false;
-  // Non-BLANK, not merely non-empty: a whitespace-only name can never match
-  // the server-owned RAR identity downstream (dedup, side-card gating), so
-  // it is a wrong shape, not a candidate (ensemble round: rejected-shape
-  // gap on the narrowed guard).
-  return typeof data.name === "string" && data.name.trim().length > 0;
+  // Non-blank AND unpadded: the raw value is consumed verbatim downstream
+  // (dedup key, side-card name gate), so a padded name would stamp a
+  // marker/resolution that can never match the server-owned identity.
+  // Rejecting the shape at the guard keeps it out of the ladders. (The
+  // never-trim principle governs the approval_ref CANDIDATE — a real
+  // server-owned identity that must not be redefined — not shape garbage.)
+  return typeof data.name === "string" && data.name.length > 0 && data.name.trim() === data.name;
 }
 
 export function isApprovalResolution(data: unknown): data is ApprovalResolution {
   if (!isRecord(data)) return false;
   return (
     typeof data.name === "string" &&
-    data.name.trim().length > 0 &&
+    data.name.length > 0 &&
+    data.name.trim() === data.name &&
     (data.decision === "Approved" || data.decision === "Rejected" || data.decision === "Expired")
   );
 }
@@ -1157,7 +1160,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       (event.status.message?.parts ?? [])
         .filter((p) => p.kind === "text")
         .map((p) => p.text)
-        .join("") || "";
+        .join("");
     const turnCurrent = () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation();
 
     const handleStatusEvent = (
