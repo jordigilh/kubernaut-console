@@ -1,6 +1,6 @@
 # Implementation Plan: #402 — Catch-up read for chat sessions that progressed past the last displayed message
 
-**Status: DRAFT — pending owner review, then the pre-implementation adversarial loop. No implementation code before both.**
+**Status: IMPLEMENTED — #447 (squashed rebuild, superseding #428), spec repin #436, family fold #449, perf #452. Closeout pending owner ratification (§10).**
 
 ## 0. Contract of record
 
@@ -102,3 +102,37 @@ No backward paging (deferred to a future from-scratch history view; customer-fee
 ## 9. Cross-references
 
 kubernaut#2903 (upstream implementation, Phase 1 RED running) · kubernaut#2903 issuecomment-7918891252 (pinned contract) · kubernaut-console#402 issuecomment-7918359948 (console obligations) · #406 (approval surface split) · #394 (the boundary this feature is the first consumer of).
+
+## 10. Closeout (2026-12-25) — evidence of record, pending owner ratification
+
+**Scope:** documentation and AC reconciliation only. No implementation work remains on #402. Every citation below was re-verified against `origin/main` @ `8607615` in addition to the forwarded audit.
+
+### Spec fidelity of record
+
+Vendored spec pinned to kubernaut main `53d1d3b6cd` (#2908 merged; `oas/pin.json`). The **AMENDED floor-then-tail composition** governs: `apifrontend-v1.yaml:820-824`, `:880-892` — `after` (inclusive RFC3339 floor) applies first, `tail` selects the most recent N floor-passing events, any cut of floor-passing events reports `completeness: truncated`. `message_id` required on `SessionEvent` (`yaml:2509`, `:834`). The console adapter and its header (`session-transcript-read.ts:18-21`) match the amended semantics. The issue's 2026-12-21 comment describing tail-then-floor is superseded upstream; the closing comment corrects it.
+
+### AC evidence matrix
+
+| AC | Code receipt | Cells |
+|---|---|---|
+| AC-1 | `useChat.ts:2126-2163` (one bounded read per owner mount, keyed on restored identity; never on PageLifetime) | IT-402-011, IT-402-013; budget UT-402-004 |
+| AC-2 | keyed merge/adoption `useChat.ts:989-1029`; precedence pin `useChat.test.ts:3328-3333` | UT-402-009/010/025/028/029/031/032; IT-402-032; store round-trip UT-402-005 + IT-402-017 |
+| AC-3 | fail-closed matrix `session-transcript-read.ts:237-299`; notes `ChatContainer.tsx:2504-2527` (composer un-gated) | UT-402-001/002/003; IT-402-014/022/024 |
+| AC-4 | `RESYNC_MARKER_TEXT` `useChat.ts:644`; marker `ChatContainer.tsx:2393-2407` (`role=note`, WCAG 1.3.1/4.1.2); persisted `useChat.ts:2468` | IT-402-011 (:179-183 marker position), IT-402-019/020 |
+| AC-5 | `useChat.ts:2126-2129` (read-only refusal untouched), `:2033-2043` (fresh context on clear, BR-SESS-020); restored follow-up notice `ChatContainer.tsx:1862-1884` (D10: resync never arms follow-up mode) | `ChatContainer.followup.test.tsx:629`; `ChatOwner.history.test.tsx:539` |
+| AC-6 | precedence + fail-closed cells; control objectives pinned in test comments (AC-6/AC-12, AU-2/AU-3, ASVS V4/V5.1, WCAG 1.3.1/4.1.2); branches ≥90% (gate receipt #436) | UT-402-001..004, IT-402-011..034 (incl. eviction guard 033/034, fences 016/021/026/031, echo 023) |
+
+### Residuals (owned by #406, not #402 gaps)
+
+- **Residual 1:** `approvalRefMarkerFromSessionEventPayload` (`lib/approval-ref.ts`) is not on main — it lives in #406's gate-blocked PR. Main renders `approval_ref` payloads through the generic recorded-text fallback (inert transcript fact), which matches the owner-ruled marker semantics: existence-only, never authoritative identity, never side-card gating (the only test references are the adapter round-trip `session-transcript-read.test.ts:17,63`).
+- **Residual 4:** the #402 approvalRequest write path (`useChat.ts:227`, `:1635`) must adopt #406's marker ladders (`applyApprovalMarkerWrite`/`applyApprovalResolutionWrite`, `lib/approval-dedup.ts`) after their PR merges, or rebase on it. Sequencing ruled in docs/tests/406/IMPLEMENTATION_PLAN.md.
+
+### Branch tails (dispositioned)
+
+`feat/402-resync-rebuild` (6 ahead) and `feat/402-catchup-read` (154 ahead): pre-squash/rebase residue; verified content-complete on main (no files or distinctive cells stranded). Historical only. `fix/402-spec-repin` (13 ahead): same — content landed via #436 and successors. All three may be deleted at the owner's discretion.
+
+### Closeout actions (on owner approval)
+
+1. Tick AC-1..AC-6 on the issue with this matrix as the receipt comment.
+2. Closing comment cites #447, #436, #449, #452; records residual-1/4 as the #406 handoff; corrects the stale tail-then-floor wording in the 2026-12-21 comment.
+3. Delete the three superseded branch tails (owner action).
