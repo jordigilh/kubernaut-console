@@ -21,6 +21,15 @@ import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type Consol
 // helper recorded now fails closed or degrades honestly (RED-pinned by
 // UT-CONSOLE-429-AUD-101). Control objectives: FedRAMP AU-2/AU-3, SI-10,
 // ASVS V5.1.
+// PROVIDER-COMPATIBILITY NOTE (CodeRabbit #449 review, Minor): this gate is
+// DELIBERATELY stricter than the pinned AF schema (which permits a blank
+// action/outcome); a served record violating it fails the whole page closed
+// by design. The console-side guard is the lane's provider-to-Console
+// compatibility check (audit-lifecycle.spec.ts's expectNonblankAuditProjection
+// — asserted on the terminal page and BOTH pages of the cursor walk); the
+// UPSTREAM ask it receipts: the pinned audit schema and the AF projection
+// should adopt the same nonblank constraints so the two sides of the
+// boundary agree by contract, not by lane enforcement.
 import { nonEmptyString } from "../lib/non-empty-string";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
