@@ -828,6 +828,24 @@ describe("UT-CONSOLE-439-INV: every timestamp seam folds onto the canonical RFC3
       cases: [{ id: "rr-1", name: "rr-1", namespace: "ns", alert: { signal_name: "x" }, started_at: "2026-12-05 12:00:00Z", completed_at: "2026-12-05t23:59:59z" }],
     })))).readList();
     expect(result.status).toBe("ready");
+    // CodeRabbit #450 review (nitpick): the title claims EVERY seam — probe
+    // the remaining case-record and workspace seams too (each routes through
+    // the same asOptionalDate fold).
+    const caseResult = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, caseEnvelope({
+      case: caseRecord({
+        lifecycle: {
+          ...caseRecord().lifecycle,
+          phase_progress: { processing_start_time: "2026-12-05 12:00:00Z" },
+          conditions: [{ type: "Progressing", status: "True", reason: "Active", last_transition_time: "2026-12-05t23:59:59z" }],
+        },
+      }),
+    })))).readCase("rr-1");
+    expect(caseResult.status).toBe("ready");
+    expect(caseResult.record).toBeDefined();
+    const workspaceResult = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, workspaceEnvelope({
+      workspace: { session_name: "is-rr-1", phase: "Active", created_at: "2026-12-05 12:00:00Z" },
+    })))).readWorkspace("rr-1");
+    expect(workspaceResult.status).toBe("ready");
   });
 
   it("still rejects the comma fraction (family-wide decision, rfc3339.ts header)", async () => {

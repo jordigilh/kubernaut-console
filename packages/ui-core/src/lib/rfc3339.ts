@@ -38,6 +38,17 @@
  *   admitted it); accepting an unrepresentable form would make the
  *   predicate internally inconsistent. The upstream (kubernaut#2903)
  *   emits no leap-second timestamps.
+ *   UPSTREAM-PROFILE ASK (CodeRabbit #450 review, trivial): this rejection
+ *   narrows the console's acceptance below the public RFC 3339 format,
+ *   which still permits genuine leap seconds — a served leap second in a
+ *   policy-context engine record now suppresses both engines (fail-closed
+ *   integrity, by design; upstream emission of such values is not
+ *   established). The pinned OAS schema and the AF projection should
+ *   adopt an agreed TIMESTAMP PROFILE (the shape + finite parse + calendar
+ *   + clock-field bounds this predicate enforces) so the producer
+ *   guarantees and the reader accept the same class — the same
+ *   contract-alignment class as the #449 nonblank receipt in
+ *   audit-adapter.ts.
  *
  * OUT-OF-RANGE and IMPOSSIBLE-CALENDAR values (2026-13-45T99:99:99Z;
  * 2026-02-30 — which the native parse silently normalizes to March 2):
