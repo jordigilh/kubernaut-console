@@ -222,7 +222,7 @@ export async function waitForPhaseLabel(
   await expect(page.locator(".kn-phase-label")).toHaveText(label, { timeout });
 }
 
-/** True once the #406 permission-gated approval side card is rendered (workflow requires human sign-off). */
+/** True once the #406 permission-gated approval side card renders its Approve control (workflow requires human sign-off). PANEL mount only — the detached popover never renders decision controls (ADR-014 rule 6). */
 export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
   try {
     await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout });
@@ -329,18 +329,12 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
-  // A 2s marker budget was too tight for the SSE artifact to
-  // land after the 30s gate wait — give the denied-symptom probe a real
-  // budget (the side-card re-probe inside isApprovalDenied then protects
-  // an authorized slow read).
+  // A 2s marker budget was too tight for the SSE artifact to land after
+  // the 30s gate wait — give the denied-symptom probe a real budget.
+  // isApprovalDenied itself re-probes the side card with the same budget
+  // before reading absence as denial (an authorized slow read must not
+  // read as an RBAC regression), so no outer re-probe is needed here.
   if (await isApprovalDenied(page, 10_000)) {
-    // #406: the denied symptom is "marker visible, no Approve button". An
-    // authorized persona passes through exactly that window between the
-    // live approval_request artifact (marker) and the
-    // kubernaut_get_approval_request read resolving (side card) — so
-    // re-probe the side card with a fresh budget before declaring denial;
-    // a slow (but successful) read must not read as an RBAC regression.
-    if (await isApprovalRequested(page, 10_000)) return true;
     throw new Error(
       "RemediationOrchestrator required approval and created a real RAR, but the console's " +
         "kubernaut_get_approval_request call was denied for the sre persona. The known RBAC gap " +

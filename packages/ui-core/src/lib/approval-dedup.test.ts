@@ -102,10 +102,12 @@ describe("hasRenderedApprovalMarker (#295 watchdog-disarm predicate, #406 rekey)
   });
 
   it("UT-CONSOLE-406-033: a restored RR-ID-LESS marker at the transcript tail never disarms before the first live send (no live RR exists yet)", () => {
-    // The dangerous shape: rrId-less marker as the LAST message with no
-    // user message after it. Disarm still requires a live effectiveRrId —
-    // which only a live stream (a send) establishes, and a send appends a
-    // user message AFTER the marker, flipping the corner back to safe.
+    // The dangerous shape: an rrId-less marker as the LAST message with
+    // no user message after it. The rrId-less arm cannot fire because a
+    // live effectiveRrId only exists after a send, and a send appends a
+    // user message AFTER the marker — flipping this corner back to safe
+    // in every reachable ordering. The no-live-RR guard (first arm) makes
+    // the pre-send state determinately safe too.
     const messages = [agentMessage({ id: "restored-tail", approvalRef: restoredMarkerOf("rar-old") })];
     expect(hasRenderedApprovalMarker(messages, undefined)).toBe(false);
     const afterSend = [
@@ -203,7 +205,7 @@ describe("applyApprovalResolutionWrite (#406 REFACTOR — the host-guard/append 
   });
 });
 
-describe("applyApprovalMarkerWrite — status-path arms (status-path arms)", () => {
+describe("applyApprovalMarkerWrite — status-path arms", () => {
   it("UT-CONSOLE-406-068: RR-CONVERGE — the status path stamps the rr-bound turn message (the convergence target carries the RR id by construction)", () => {
     const messages = [agentMessage({ id: "turn-1", rrId: "rr-live" })];
     const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1", convergeRrId: "rr-live", appendRrId: "rr-live" });
@@ -229,7 +231,7 @@ describe("applyApprovalMarkerWrite — status-path arms (status-path arms)", () 
   });
 });
 
-describe("applyApprovalResolutionWrite — idempotency and host guards (idempotency and host guards)", () => {
+describe("applyApprovalResolutionWrite — idempotency and host guards", () => {
   const resolution = (name: string): ApprovalResolution =>
     ({ name, decision: "Approved", decidedBy: "reviewer@acme.com" });
 

@@ -48,6 +48,10 @@ export function findApprovalMessageIndex(
     const byRrId = messages.findLastIndex((m) => m.role === "agent" && m.rrId === rrId);
     if (byRrId !== -1) return byRrId;
   }
+  // Name-fallback scope: within applyApprovalMarkerWrite this arm runs only
+  // after arm 1's idempotent skip, so no marker for THIS RAR exists yet —
+  // the fallback exists for the exported helper's standalone contract
+  // (pre-#406 callers) and matches the module's most-recent direction.
   return messages.findLastIndex((m) => m.approvalRef?.ref === rarName);
 }
 
@@ -164,9 +168,10 @@ export function applyApprovalMarkerWrite(
       return stampMarker(idx);
     }
   }
-  // Arm 4 — active-message stamp (live-artifact producers).
+  // Arm 4 — active-message stamp (live-artifact producers; direction
+  // parity with the module's most-recent-match convention).
   if (agentMsgId !== undefined) {
-    const activeIdx = messages.findIndex((m) => m.id === agentMsgId);
+    const activeIdx = messages.findLastIndex((m) => m.id === agentMsgId);
     if (activeIdx !== -1 && !messages[activeIdx].approvalRef) {
       return stampMarker(activeIdx);
     }
@@ -220,23 +225,25 @@ export function applyApprovalResolutionWrite(
     timestamp: Date.now(),
     approvalResolution: resolution,
   }];
+  // One stamp helper for both host arms (no branch-local duplication).
+  const stampResolution = (idx: number): ChatMessage[] => {
+    const updated = [...messages];
+    updated[idx] = { ...updated[idx], approvalResolution: resolution };
+    return updated;
+  };
   // Prefer the marker message (most recent match — module direction
   // parity); fall back to the active agent message only when no marker
   // exists.
   const markerIdx = messages.findLastIndex((m) => m.approvalRef?.ref === resolution.name);
   if (markerIdx !== -1) {
-    if (canHost(messages[markerIdx])) {
-      const updated = [...messages];
-      updated[markerIdx] = { ...updated[markerIdx], approvalResolution: resolution };
-      return updated;
-    }
+    if (canHost(messages[markerIdx])) return stampResolution(markerIdx);
     return appendResolution();
   }
+  // Arm 4 direction parity: the active message is unique by id, but the
+  // lookup direction matches the module's most-recent-match convention.
   const activeIdx = messages.findLastIndex((m) => m.id === agentMsgId);
   if (activeIdx !== -1 && canHost(messages[activeIdx])) {
-    const updated = [...messages];
-    updated[activeIdx] = { ...updated[activeIdx], approvalResolution: resolution };
-    return updated;
+    return stampResolution(activeIdx);
   }
   return appendResolution();
 }

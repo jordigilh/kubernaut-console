@@ -1813,7 +1813,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // decision handlers both write `approvalResolution` onto the marker
   // message). The name must ALSO match so a marker can never surface
   // another RAR's resolution. The side card stops offering decisions once
-  // resolved.
+  // resolved. This derivation is DELIBERATELY COUPLED to
+  // applyApprovalResolutionWrite's convergence contract (both key on
+  // marker-ref + resolution-name on ONE message): a resolution that took
+  // the orphan-append arm is intentionally NOT surfaced on the card (the
+  // card's RAR is not that resolution's RAR); the transcript renders it
+  // through AgentBubble's independent resolution note.
   const sideCardResolution = useMemo(() => {
     if (sideCardApproval === null) return undefined;
     return messages.findLast((m) =>
