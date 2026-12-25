@@ -150,9 +150,13 @@ untouched (their lane was not available). oauth2-proxy version identical (v7.9.0
   with the same cookie can clobber rotated refresh tokens (upstream-known,
   cookie-store limitation). A single-browser e2e/demo workload makes this
   low-risk; named residual, not a Redis-store migration (dev lane).
-- **`--cookie-expire=4h` is a *reduction* from the 168h default:** any real user
-  with a >4h demo session now re-authenticates at the cookie boundary even with
-  refresh working. This is the issue's own explicit-sizing instruction; receipted
-  here so it is not later flagged as a regression.
+- **`--cookie-expire=4h` is a *reduction* from the 168h default:** an ACTIVE
+  session that keeps refreshing does NOT re-authenticate at 4h — a successful
+  refresh resets the session age and re-issues the cookie with a fresh 4h
+  Max-Age (oauth2-proxy v7.9.0 refresh saves a new session cookie), so it can
+  outlive the initial window indefinitely while active. The 4h boundary binds
+  IDLE sessions (no request for 4h after the last refresh). 4h is the issue's
+  own explicit-sizing instruction; receipted here so the renewal semantics are
+  not later flagged as a discrepancy.
 - **Nightly outcome explicitly NOT delivered here:** cross-repo; #448 carries
   the re-triage findings. Do not claim the nightly risk closed by this PR.
