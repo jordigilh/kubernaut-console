@@ -302,10 +302,15 @@ function expectNonblankAuditProjection(body: Record<string, unknown>, context: s
   // pass it silently (OCR round on the #449 review batch).
   expect(Array.isArray(events), `${context}: events is not an array — the adapter rejects this body as a malformed page`).toBe(true);
   (events as unknown[]).forEach((event, index) => {
-    if (typeof event !== "object" || event === null) {
-      expect(event, `${context}: events[${index}] is not an object`).toBeTruthy();
-      return;
-    }
+    // Exact parity with mapEvent (OCR rounds on the #449 review batch): a
+    // truthy NON-OBJECT element (string/number) must FAIL here exactly as
+    // the adapter's dereference fails the page — toBeTruthy would pass it.
+    const eventIsObject = typeof event === "object" && event !== null;
+    expect(
+      eventIsObject,
+      `${context}: events[${index}] is not an object — the adapter rejects this body as a malformed event`,
+    ).toBe(true);
+    if (!eventIsObject) return;
     const at = `events[${index}]`;
     const record = event as Record<string, unknown>;
     nonblank(record.id, "id", at);
@@ -323,19 +328,23 @@ function expectNonblankAuditProjection(body: Record<string, unknown>, context: s
     nonblank(record.action, "action", at);
     nonblank(record.outcome, "outcome", at);
     const actor = record.actor;
-    if (typeof actor === "object" && actor !== null) {
-      nonblank((actor as Record<string, unknown>).name, "actor.name", at);
-      // Exact parity with mapEvent's malformed-actor rejection: the kind
-      // must be one of the two typed values (an object with only a name
-      // passes the name check but fails the whole page at the adapter).
-      const kind = (actor as Record<string, unknown>).kind;
-      expect(
-        kind === "human" || kind === "service",
-        `${context}: ${at}.actor.kind is "${String(kind)}" — the adapter rejects this record as a malformed actor`,
-      ).toBe(true);
-    } else {
-      expect(actor, `${context}: ${at}.actor is not an object`).toBeTruthy();
-    }
+    // The SAME non-object parity rule for the actor: a truthy non-object
+    // actor (string/number) fails here as the adapter's dereference does.
+    const actorIsObject = typeof actor === "object" && actor !== null;
+    expect(
+      actorIsObject,
+      `${context}: ${at}.actor is not an object — the adapter rejects this record as a malformed actor`,
+    ).toBe(true);
+    if (!actorIsObject) return;
+    nonblank((actor as Record<string, unknown>).name, "actor.name", at);
+    // Exact parity with mapEvent's malformed-actor rejection: the kind
+    // must be one of the two typed values (an object with only a name
+    // passes the name check but fails the whole page at the adapter).
+    const kind = (actor as Record<string, unknown>).kind;
+    expect(
+      kind === "human" || kind === "service",
+      `${context}: ${at}.actor.kind is "${String(kind)}" — the adapter rejects this record as a malformed actor`,
+    ).toBe(true);
   });
 }
 
