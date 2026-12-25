@@ -6,14 +6,14 @@
 
 | Artifact | Value |
 |---|---|
-| Upstream spec commit | kubernaut `c84b591c7` on `feat/2903-console-contract` (pin comment: kubernaut#2903 issuecomment-7918891252) |
-| Console repin | `33e021b` on `feat/402-catchup-read` — vendored `packages/ui-core/oas/apifrontend-v1.yaml` + `pin.json` + regenerated `apifrontend-v1.gen.d.ts`, `verify:oas` green |
-| Contract authority | The **vendored spec through the generated types only**. No hand-rolled wire types anywhere in this feature. `pin.json` records the pre-merge-pin caveat: repin to main when #2903 merges. |
+| Upstream spec commit | **SUPERSEDED by the merged pin (§10):** the pre-merge pins `c84b591c7`/`33e021b` below are the historical contract of record; the spec of record is kubernaut main `53d1d3b6cd` (#2908 merged), repinned by #436 (`oas/pin.json`) |
+| Console repin | `33e021b` on `feat/402-catchup-read` (pre-merge) — superseded by the #436 repin to `53d1d3b6cd` on main |
+| Contract authority | The **vendored spec through the generated types only**. No hand-rolled wire types anywhere in this feature. `pin.json` records the pre-merge-pin caveat: repin to main when #2903 merges. **Done: repinned by #436.** |
 | Console obligations of record | kubernaut-console#402 issuecomment-7918359948; owner UX decisions encoded as ACs in §5 |
 
 Wire facts the implementation consumes (from the generated types, not from prose):
 
-- `GET /api/v1/console/sessions/{sessionID}/events` — `getConsoleSessionEvents` (apifrontend-v1.gen.d.ts:3105): query `after` (inclusive RFC3339 floor, **applies after** the tail window) + `tail` (default 200, max 500); path is the exact session ID (the A2A `ContextID`).
+- `GET /api/v1/console/sessions/{sessionID}/events` — `getConsoleSessionEvents` (apifrontend-v1.gen.d.ts:3105): query `after` (inclusive RFC3339 floor) + `tail` (default 200, max 500); **composition is FLOOR-THEN-TAIL (amended, kubernaut#2908 — see §10): the floor applies first over the full store, `tail` then selects the most recent N floor-passing events; this plan's original "applies after the tail window" wording described the pre-merge pin and is superseded**; path is the exact session ID (the A2A `ContextID`).
 - `SessionTranscriptPage` (:1175): `state: ConsoleReadState`, `session_id`, `completeness: "complete" | "truncated"`, `events: SessionEvent[]`.
 - `ConsoleReadState` (:1026): `success | empty | partial | stale | unavailable | forbidden | not_found`. Never-emitted subset for this read per the spec: `partial`, `stale` (no paging/freshness semantics) — and `loading` is client-only.
 - `SessionEvent` (:1157): `message_id` (REQUIRED, opaque deterministic composite; never parsed), `invocation_id`, `author`, `time` (RFC3339 UTC), `kind` (open string; documented: `message`, `reasoning`, `tool_call`, `tool_result`, `decision`; unknown kinds render opaque, never dropped), `text` (always-present degraded rendering), optional typed `payload` (incl. `approval_ref` on decision events — #406 consumes that shape later, this plan only renders the reference).
@@ -66,7 +66,7 @@ Control objectives pinned in test comments: AC-6/AC-12, AU-2/AU-3, ASVS V4, WCAG
 - [x] AC-3: `truncated` renders the incomplete-history note
 - [x] AC-4: A seam marker renders at the resync boundary; resynced content is labeled recorded, and unknown kinds render opaque
 - [x] AC-5: The composer renders and explains in every resync state; the resync never creates or reattaches a session, and never flips restored read-only state (the existing refusal stands)
-- [x] AC-6: Exact-key stitching is the only mode for stamped snapshots, decided by snapshot provenance: unknown-valid `message_id` ⇒ append; known key ⇒ keyed merge; structurally invalid/unorderable ⇒ whole-resync visible failure, nothing appended. "Cannot stitch" never means "id not found in snapshot." The pre-change rr_id+phase fallback is unreachable for stamped snapshots (a bridge-era save of pre-bridge content is unstamped and correctly pre-change)
+- [x] AC-6: Exact-key stitching is the only mode for stamped snapshots, decided by snapshot provenance: unknown-valid `message_id` ⇒ append; known key ⇒ keyed merge; structurally invalid/unorderable ⇒ whole-resync visible failure, nothing appended. "Cannot stitch" never means "id not found in snapshot." The pre-change rr_id+phase fallback is unreachable for stamped snapshots (a bridge-era save of pre-bridge content is unstamped and correctly pre-change). **Complete pages only (D5 amendment, kubernaut#2908 finding C): a `truncated` page invalidates exact-key conclusions in either mode — everything appends as unkeyed, serverTime-less recorded content (IT-402-018).**
 - [x] AC-7: The ambiguous 503 degrades to at most one smaller-tail heuristic retry, then to the honest note — never a dead end, never a silent partial render
 - [x] AC-8: All wire types come from `apifrontend-v1.gen.d.ts`; `verify:oas` stays green
 
@@ -113,19 +113,23 @@ Vendored spec pinned to kubernaut main `53d1d3b6cd` (#2908 merged; `oas/pin.json
 
 ### AC evidence matrix
 
-| AC | Code receipt | Cells |
+Rows are keyed by the **issue's AC-1..6** (the issue body's six criteria); the plan §5 AC cross-reference is given where the numbering differs (plan AC-2/3/4 are the issue's AC-3/4 sub-cases; plan AC-7/8 are plan-only).
+
+| Issue AC (plan §5 AC) | Code receipt | Cells |
 |---|---|---|
-| AC-1 | `useChat.ts:2126-2163` (one bounded read per owner mount, keyed on restored identity; never on PageLifetime) | IT-402-011, IT-402-013; budget UT-402-004 |
-| AC-2 | keyed merge/adoption `useChat.ts:989-1029`; precedence pin `useChat.test.ts:3328-3333` | UT-402-009/010/025/028/029/031/032; IT-402-032; store round-trip UT-402-005 + IT-402-017 |
-| AC-3 | fail-closed matrix `session-transcript-read.ts:237-299`; notes `ChatContainer.tsx:2504-2527` (composer un-gated) | UT-402-001/002/003; IT-402-014/022/024 |
-| AC-4 | `RESYNC_MARKER_TEXT` `useChat.ts:644`; marker `ChatContainer.tsx:2393-2407` (`role=note`, WCAG 1.3.1/4.1.2); persisted `useChat.ts:2468` | IT-402-011 (:179-183 marker position), IT-402-019/020 |
-| AC-5 | `useChat.ts:2126-2129` (read-only refusal untouched), `:2033-2043` (fresh context on clear, BR-SESS-020); restored follow-up notice `ChatContainer.tsx:1862-1884` (D10: resync never arms follow-up mode) | `ChatContainer.followup.test.tsx:629`; `ChatOwner.history.test.tsx:539` |
-| AC-6 | precedence + fail-closed cells; control objectives pinned in test comments (AC-6/AC-12, AU-2/AU-3, ASVS V4/V5.1, WCAG 1.3.1/4.1.2); branches ≥90% (gate receipt #436) | UT-402-001..004, IT-402-011..034 (incl. eviction guard 033/034, fences 016/021/026/031, echo 023) |
+| AC-1 (plan AC-1) | `useChat.ts:2126-2163` (one bounded read per owner mount, keyed on restored identity; never on PageLifetime) | IT-402-011, IT-402-013; budget UT-402-004 |
+| AC-2 (plan AC-6) | keyed merge/adoption `useChat.ts:989-1029`; precedence pin `useChat.test.ts:3328-3333` | UT-402-009/010/025/028/029/031/032; IT-402-032; store round-trip UT-402-005 + IT-402-017 |
+| AC-3 (plan AC-2) | fail-closed matrix `session-transcript-read.ts:237-299`; notes `ChatContainer.tsx:2504-2527` (composer un-gated) | UT-402-001/002/003; IT-402-014/022/024 |
+| AC-4 (plan AC-3+AC-4) | `RESYNC_MARKER_TEXT` `useChat.ts:644`; marker `ChatContainer.tsx:2393-2407` (`role=note`, WCAG 1.3.1/4.1.2); persisted `useChat.ts:2468` | IT-402-012 (:179-183 marker position), IT-402-018 (truncated note), IT-402-019/020 |
+| AC-5 (plan AC-5) | `useChat.ts:2126-2129` (read-only refusal untouched), `:2033-2043` (fresh context on clear, BR-SESS-020); restored follow-up notice `ChatContainer.tsx:1862-1884` (D10: resync never arms follow-up mode) | `ChatContainer.followup.test.tsx:629`; `ChatOwner.history.test.tsx:539` |
+| AC-6 (plan AC-6 cells) | precedence + fail-closed cells; control objectives pinned in test comments (AC-6/AC-12, AU-2/AU-3, ASVS V4/V5.1, WCAG 1.3.1/4.1.2); branches ≥90% (gate receipt #436) | UT-402-001..004, IT-402-011..034 (incl. eviction guard 033/034, fences 016/021/026/031, echo 023) |
+| — (plan AC-7) | 503 → `unavailable` + heuristic `mayRetryWithSmallerTail`; one bounded retry at `tail/2` then the honest note | IT-402-014 |
+| — (plan AC-8) | all wire types from `apifrontend-v1.gen.d.ts`; `verify:oas` green | `oas/pin.json` → `53d1d3b6cd`; #436 gate receipt |
 
 ### Residuals (owned by #406, not #402 gaps)
 
 - **Residual 1:** `approvalRefMarkerFromSessionEventPayload` (`lib/approval-ref.ts`) is not on main — it lives in #406's gate-blocked PR. Main renders `approval_ref` payloads through the generic recorded-text fallback (inert transcript fact), which matches the owner-ruled marker semantics: existence-only, never authoritative identity, never side-card gating (the only test references are the adapter round-trip `session-transcript-read.test.ts:17,63`).
-- **Residual 4:** the #402 approvalRequest write path (`useChat.ts:227`, `:1635`) must adopt #406's marker ladders (`applyApprovalMarkerWrite`/`applyApprovalResolutionWrite`, `lib/approval-dedup.ts`) after their PR merges, or rebase on it. Sequencing ruled in docs/tests/406/IMPLEMENTATION_PLAN.md.
+- **Residual 4:** the #402 approvalRequest write path (`useChat.ts:227`, `:1635`) must adopt #406's marker ladders (`applyApprovalMarkerWrite`/`applyApprovalResolutionWrite`, `lib/approval-dedup.ts`) after their PR merges, or rebase on it. Sequencing ruling of record: #406's PR merges first (currently gate-blocked), the #402 follow-up lands after it or rebases on it — tracked on issue #406.
 
 ### Branch tails (dispositioned)
 
