@@ -267,9 +267,17 @@ async function presentPanelSeatForDecisions(page: Page, timeout: number): Promis
   } catch {
     return;
   }
-  await openPanel.first().click();
-  await expect(popover).toHaveCount(0, { timeout: 10_000 });
-  await page.locator(".kn-chat-panel-seat textarea").waitFor({ state: "visible", timeout: 10_000 });
+  // The click→close→remount tail is guarded too: a transient flake in the
+  // presentation sequence must degrade to "cannot present" (the callers'
+  // probes then read false exactly as if the popover stayed) — never
+  // throw past the helpers' swallow-and-return-false contract.
+  try {
+    await openPanel.first().click();
+    await expect(popover).toHaveCount(0, { timeout: 10_000 });
+    await page.locator(".kn-chat-panel-seat textarea").waitFor({ state: "visible", timeout: 10_000 });
+  } catch {
+    return;
+  }
 }
 
 export async function approveIfRequested(page: Page): Promise<void> {

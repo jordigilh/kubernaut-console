@@ -2404,7 +2404,7 @@ export function ChatPresenter() {
               return <UserBubble key={msg.id} text={msg.text} timestamp={msg.timestamp} />;
             }
             // (#406: the in-transcript approval card is gone — the side card
-            // above the transcript owns the decision surface.)
+            // rendered below the transcript owns the decision surface.)
             return (
               <AgentBubble
                 key={msg.id}

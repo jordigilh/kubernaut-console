@@ -1165,9 +1165,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // Mutations through `update` were always fenced by updateAgent's own
       // guard, but this handler's DIRECT writes (rr bookkeeping, phase
       // resets, malformed-payload errors, the approval marker/resolution
-      // writes) each had to carry their own; the fence now runs ONCE here,
-      // before any branch, so the whole handler is uniform and no per-
-      // branch guard can drift.
+      // writes) each had to carry their own; the fence here, before any
+      // branch, makes the whole handler uniform so no per-branch guard
+      // can drift. It composes WITH updateAgent's guard (both evaluate
+      // per event — the two guards agree on every reachable state).
+      // The `?? true` default is the LEGACY contract, kept deliberately:
+      // hosts without an auth lifecycle (tests, embedded previews) have
+      // no lifecycle to retire, so the fence reduces to the conversation
+      // check alone — exactly the pre-fence behavior for those hosts.
+      // A wired lifecycle is authoritative and fail-closed on its own.
       if (!turnCurrent()) return;
 
       const metaType = event.metadata?.type;
@@ -1326,10 +1332,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "alignment_check_failed") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = statusTextOf(event);
           const verdict = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): treat a JSON-valid-but-wrong-shape
           // verdict identically to a JSON-syntax error -- degrade to
@@ -1349,10 +1352,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "decision") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = statusTextOf(event);
           if (msgText.length >= 512 && msgText.endsWith("...")) {
             console.warn("[a2a] Decision payload truncated by backend (>512 chars). See kubernaut#1395.");
             return;
@@ -1443,10 +1443,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "output") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = statusTextOf(event);
           if (msgText.length >= 512 && msgText.endsWith("...")) {
             console.warn("[a2a] Output payload truncated by backend (>512 chars). See kubernaut#1395.");
             return;
@@ -1494,10 +1491,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return;
         }
 
-        const text = (event.status.message?.parts ?? [])
-          .filter((p) => p.kind === "text")
-          .map((p) => p.text)
-          .join("") || "";
+        const text = statusTextOf(event);
 
         const phaseMatch = text.match(/(?:Progress|Remediation phase):\s*(Analyzing|Executing|Verifying|Completed|Failed)/i);
         if (phaseMatch) {

@@ -239,7 +239,7 @@ export function applyApprovalResolutionWrite(
     if (canHost(messages[markerIdx])) return stampResolution(markerIdx);
     return appendResolution();
   }
-  // Arm 4 direction parity: the active message is unique by id, but the
+  // Direction parity: the active message is unique by id, but the
   // lookup direction matches the module's most-recent-match convention.
   const activeIdx = messages.findLastIndex((m) => m.id === agentMsgId);
   if (activeIdx !== -1 && canHost(messages[activeIdx])) {

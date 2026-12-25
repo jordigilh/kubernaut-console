@@ -476,10 +476,11 @@ describe("createChatHistoryStore", () => {
     const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: unknown[]; interruptedAtSave: boolean };
     const saved = persisted.messages[0] as Record<string, unknown>;
     // #406 note: `approvalRequest` is no longer a runtime ChatMessage field
-    // (the split removed it), so its entry here is pinned against the
-    // SAVE PROJECTION only — the tamper-side rejection (a snapshot that
-    // smuggles it) is pinned by the restore-rejection cells below.
-    for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalRequest", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
+    // (the split removed it), so it cannot appear in this SAVE-projection
+    // strip loop (the typed fixture can never set it — a vacuous entry
+    // here would pin nothing). Its tamper-side rejection (a snapshot that
+    // smuggles it) is pinned end-to-end below.
+    for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
       expect(saved[stripped]).toBeUndefined();
     }
     // A tampered approvalRequest must still be rejected end-to-end: the
