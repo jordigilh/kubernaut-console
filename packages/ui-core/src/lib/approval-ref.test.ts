@@ -76,10 +76,10 @@ describe("verifyApprovalRefAgainstApprovalsList", () => {
   // Row ids are validated exactly like the candidate: non-empty string,
   // AS RECEIVED (never trimmed — server-owned opaque identity, UT-406-010
   // parity). A whitespace-padded id IS usable and returned verbatim. An
-  // unusable row is SKIPPED, not fatal — a later row with the same
-  // parentRequestId and a valid id can still back the name, and existence
-  // verification is unaffected either way.
-  it("UT-CONSOLE-406-089: a list row whose id is unusable is SKIPPED, not fatal — a later row with the same parentRequestId and a valid id backs the name (existence verification unaffected)", () => {
+  // unusable row is skipped ENTIRELY — a later valid-id row with the same
+  // parentRequestId still verifies, but a sole unusable-id match returns
+  // null (no name, no verification).
+  it("UT-CONSOLE-406-089: a list row whose id is unusable is skipped ENTIRELY — a later valid-id row still verifies; a sole unusable-id match returns null", () => {
     expect(verifyApprovalRefAgainstApprovalsList("rr-1", [
       listItem("rr-1", ""),
       listItem("rr-1", "rar-valid"),

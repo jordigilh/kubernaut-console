@@ -667,6 +667,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (approvalData.reviewToken) {
         approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
       }
+      // Same-investigation out-of-order lands are accepted (last write wins):
+      // the fences above bound every write to THIS conversation+RR, so a
+      // slower read can only swap in another RAR of the same investigation.
       setSideCardApproval(approvalData);
       setCurrentPhase("decision");
       userScrolledUpRef.current = false;

@@ -143,7 +143,7 @@ Every construct the review passes flagged on this branch, with its disposition a
 | SSE-only marker with no status metadata → no side card | Named residual — the status path is the pickup contract | §1 row 2; IT-CONSOLE-406-001 |
 | First read-order match among multiple list rows | Deliberate — existence is the claim, never attribution; navigation-only determinism | §1 row 5 |
 | `findApprovalMessageIndex` truthy rrId guard | Fail-safe — blank rrId is never a valid identity (candidate validation rejects it) | approval-ref.ts |
-| Marker + foreign resolution on ONE message unpinned | Unreachable through every write path (ladder canHost + RESTORE_REJECTED); a synthetic probe violates the pyramid invariant; regions independently pinned | UT-CONSOLE-BUBBLE-016/017 |
+| Marker + foreign resolution on ONE message | Reachable (marker write arm 3 RR-converges onto a turn message already hosting another RAR's resolution; restore validates the two shapes independently, no pairing check) — renderer renders BOTH, note self-identifying, never borrows the marker's ref | UT-CONSOLE-BUBBLE-017/017b |
 | e2e helper internals carry no vitest cells | Live-suite surface; a unit harness for them is synthetic-cell debt | repo test conventions |
 | `.kn-agent-content` pairing selectors | The class is the co-location mechanism; assertions pin the business pairing | the two pairing cells |
 | `subscribeCalls` as discriminating evidence | The cell asserts the observable and uses the count to discriminate the delivery path | the delivery-path cell |

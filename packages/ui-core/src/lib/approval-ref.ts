@@ -98,14 +98,13 @@ export function verifyApprovalRefAgainstApprovalsList(
 ): { rarName: string } | null {
   const candidate = isApprovalRefCandidate(ref);
   if (candidate === null) return null;
-  // The row's id is validated the same way the candidate is — non-empty,
-  // AS RECEIVED (never trimmed: it is a server-owned opaque id; trimming
-  // could mint a name the server never issued). A row whose id is unusable
-  // is skipped, not fatal: a later row carrying the same parentRequestId
-  // with a usable id still backs the navigation name, and verification
-  // (existence) is unaffected.
+  // The row's id is validated by the same candidate rule (nonempty string,
+  // AS RECEIVED — server-owned opaque id; trimming could mint a name the
+  // server never issued). An unusable-id row is skipped ENTIRELY, name and
+  // existence together: only a row that can mint the navigation name
+  // verifies, so a sole match with an unusable id returns null.
   const match = items.find(
-    (item) => item.parentRequestId === candidate && typeof item.id === "string" && item.id.length > 0,
+    (item) => item.parentRequestId === candidate && isApprovalRefCandidate(item.id) !== null,
   );
   return match === undefined ? null : { rarName: match.id };
 }

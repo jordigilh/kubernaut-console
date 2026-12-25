@@ -114,6 +114,20 @@ describe("AgentBubble", () => {
     expect(note).toHaveTextContent("Decision kubernaut-system/rar-pair-1: Rejected by ops@acme.com.");
   });
 
+  it("UT-CONSOLE-BUBBLE-017b: name-mismatch boundary — a marker (ref A) with a foreign resolution (name B) on ONE message renders BOTH; the note stays self-identifying and never borrows the marker's ref", () => {
+    const msg: ChatMessage = {
+      id: "1", role: "agent", text: "Remediation requires approval.", timestamp: Date.now(),
+      approvalRef: { ref: "kubernaut-system/rar-marker-1", source: "live-rar" },
+      approvalResolution: { name: "kubernaut-system/rar-resolution-1", decision: "Approved", decidedBy: "q@acme.com" },
+    };
+    render(<AgentBubble message={msg} />);
+    const marker = screen.getByTestId("approval-ref-marker");
+    expect(marker).toHaveTextContent("kubernaut-system/rar-marker-1");
+    const note = screen.getByTestId("approval-ref-resolution");
+    expect(note).toHaveTextContent("Decision kubernaut-system/rar-resolution-1: Approved by q@acme.com.");
+    expect(note).not.toHaveTextContent("rar-marker-1");
+  });
+
   it("UT-CONSOLE-BUBBLE-007: renders security findings when alignmentVerdict present (rendering gate)", () => {
     const msg: ChatMessage = {
       id: "1", role: "agent", text: "", timestamp: Date.now(),

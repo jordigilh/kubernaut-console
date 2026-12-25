@@ -2360,8 +2360,7 @@ describe("useChat", () => {
       const agentMsg = result.current.messages.find(m => m.role === "agent")!;
       expect(agentMsg.approvalRef!.ref).toBe("rar-rr-gitops-drift-abc123");
       expect(agentMsg.approvalRef!.source).toBe("live-rar");
-      // "ONLY the marker": no resolution and no leftover
-      // approval content rides along.
+      // "ONLY the marker": no resolution rides along on the marker message.
       expect(agentMsg.approvalResolution).toBeUndefined();
     });
 
