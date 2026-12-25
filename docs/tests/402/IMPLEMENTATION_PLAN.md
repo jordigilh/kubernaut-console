@@ -61,14 +61,14 @@ Control objectives pinned in test comments: AC-6/AC-12, AU-2/AU-3, ASVS V4, WCAG
 
 ## 5. Acceptance criteria (owner-settled UX, not open questions)
 
-- [ ] AC-1: Reselecting a chat that progressed while replaced shows the missed progress after one bounded read; reselecting an unchanged chat changes nothing (idempotent, no duplicates)
-- [ ] AC-2: `not_found`/`unavailable`/`forbidden` render the transcript-unavailable note (`forbidden` with capability-denied wording); `partial`/`stale` map to the incomplete note — the chat is never shown as empty-but-successful
-- [ ] AC-3: `truncated` renders the incomplete-history note
-- [ ] AC-4: A seam marker renders at the resync boundary; resynced content is labeled recorded, and unknown kinds render opaque
-- [ ] AC-5: The composer renders and explains in every resync state; the resync never creates or reattaches a session, and never flips restored read-only state (the existing refusal stands)
-- [ ] AC-6: Exact-key stitching is the only mode for stamped snapshots, decided by snapshot provenance: unknown-valid `message_id` ⇒ append; known key ⇒ keyed merge; structurally invalid/unorderable ⇒ whole-resync visible failure, nothing appended. "Cannot stitch" never means "id not found in snapshot." The pre-change rr_id+phase fallback is unreachable for stamped snapshots (a bridge-era save of pre-bridge content is unstamped and correctly pre-change)
-- [ ] AC-7: The ambiguous 503 degrades to at most one smaller-tail heuristic retry, then to the honest note — never a dead end, never a silent partial render
-- [ ] AC-8: All wire types come from `apifrontend-v1.gen.d.ts`; `verify:oas` stays green
+- [x] AC-1: Reselecting a chat that progressed while replaced shows the missed progress after one bounded read; reselecting an unchanged chat changes nothing (idempotent, no duplicates)
+- [x] AC-2: `not_found`/`unavailable`/`forbidden` render the transcript-unavailable note (`forbidden` with capability-denied wording); `partial`/`stale` map to the incomplete note — the chat is never shown as empty-but-successful
+- [x] AC-3: `truncated` renders the incomplete-history note
+- [x] AC-4: A seam marker renders at the resync boundary; resynced content is labeled recorded, and unknown kinds render opaque
+- [x] AC-5: The composer renders and explains in every resync state; the resync never creates or reattaches a session, and never flips restored read-only state (the existing refusal stands)
+- [x] AC-6: Exact-key stitching is the only mode for stamped snapshots, decided by snapshot provenance: unknown-valid `message_id` ⇒ append; known key ⇒ keyed merge; structurally invalid/unorderable ⇒ whole-resync visible failure, nothing appended. "Cannot stitch" never means "id not found in snapshot." The pre-change rr_id+phase fallback is unreachable for stamped snapshots (a bridge-era save of pre-bridge content is unstamped and correctly pre-change)
+- [x] AC-7: The ambiguous 503 degrades to at most one smaller-tail heuristic retry, then to the honest note — never a dead end, never a silent partial render
+- [x] AC-8: All wire types come from `apifrontend-v1.gen.d.ts`; `verify:oas` stays green
 
 ## 6. Pre-implementation adversarial loop (round 1 complete; findings 1–9 resolved in this revision)
 
