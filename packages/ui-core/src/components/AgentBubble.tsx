@@ -199,7 +199,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
         )}
 
         {message.approvalResolution && (
-          // Rendered independently of the marker: the
+          // Rendered independently of the marker (plan §1 row 7): the
           // resolution's convergence fallback can land it on a message
           // that carries no marker — an orphaned resolution must still
           // surface, never vanish. The resolution's OWN name is rendered

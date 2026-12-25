@@ -486,14 +486,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const [sideCardApproval, setSideCardApproval] = useState<ApprovalRequest | null>(null);
   // #406 owner ruling: the side card is NOT cleared on RR rotation — a
   // pending approval stays actionable after a new investigation takes
-  // over (CodeRabbit 4962342051 contract, carried over from the retired
-  // in-transcript cards; note the contract's shape changed — the single
-  // side card is ONE action surface, so with two pending RARs only the
-  // newest read stays actionable in the console; the replaced RAR is
-  // decidable on the approvals page, RAR-08, and only the LOCAL feedback
-  // is investigation-fenced under drift). A SECOND pending RAR's fetch
-  // replaces the card; cleared on New conversation (below) and sign-out
-  // fences.
+  // over (CodeRabbit 4962342051). The single side card is ONE action
+  // surface: with two pending RARs only the newest read stays actionable
+  // in the console (the replaced RAR is decidable on the approvals page,
+  // RAR-08); only the LOCAL decision feedback is investigation-fenced
+  // under drift. A SECOND pending RAR's fetch replaces the card; cleared
+  // on New conversation (below) and sign-out fences.
   // R18-4 (CodeRabbit 4956070405): owner-held in-flight approval decisions,
   // keyed by RAR. ApprovalCard's local `submitted` latch resets on a
   // minimize→restore presenter remount; without an owner-side guard a second

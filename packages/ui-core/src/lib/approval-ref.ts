@@ -52,8 +52,8 @@ const APPROVAL_REF_SOURCES = {
   "session-approval-ref": true,
 } satisfies Record<ApprovalRefSource, true>;
 /**
- * Validates an untrusted `approval_ref` candidate. The value is compared
- * AS RECEIVED — never trimmed or normalized (the id is server-owned opaque
+ * Validates an untrusted `approval_ref` candidate (plan §3). The value is
+ * compared AS RECEIVED — never trimmed or normalized (the id is server-owned opaque
  * metadata; the console must not redefine a server-owned identity:
  * trimming could join distinct decisions or suppress valid candidates as
  * duplicates). Only a nonempty string is a candidate; null/undefined/""/

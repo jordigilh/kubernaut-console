@@ -305,13 +305,11 @@ describe("applyApprovalResolutionWrite / applyApprovalMarkerWrite — boundary p
   });
 
   it("UT-CONSOLE-406-076b: the suppression is SOURCE-BLIND — a marker with the session-approval-ref source and the same ref also suppresses the live duplicate", () => {
-    // The candidate key, never its source, drives idempotency: the source
-    // records which read family must verify the candidate (approval-ref.ts)
-    // and never grants trust or escapes dedup. Provenance note: the REAL
-    // resync seam (approvalRefMarkerFromSessionEventPayload) projects the
-    // RR identity as the ref, never a RAR name, so this exact shape cannot
-    // be seam-produced — the fixture CONSTRUCTS a same-ref session-source
-    // marker to pin the ladder's source-blindness mechanism itself.
+    // Source-blindness is the mechanism under test: the candidate key,
+    // never its source, drives idempotency (the source only selects the
+    // verifying read family — approval-ref.ts). The same-ref session-source
+    // marker is constructed, not seam-produced: the real seam projects RR
+    // ids, never RAR names (plan §1 row 1).
     const messages = [agentMessage({ id: "restored", rrId: "rr-old", approvalRef: restoredMarkerOf("rar-1") })];
     expect(applyApprovalMarkerWrite(messages, { rarName: "rar-1", agentMsgId: "turn-1" })).toBe(messages);
   });
