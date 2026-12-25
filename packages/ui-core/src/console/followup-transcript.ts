@@ -437,7 +437,9 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (!notAfter(candidate, event)) continue;
       if (requireQuestionText !== undefined && candidate.question !== requireQuestionText) continue;
       consumedQueries.add(candidate.id);
-      if (firstUnconsumed >= 0) scopeCursors.set(candidateScope, firstUnconsumed);
+      // A match implies an unconsumed entry was seen (the match itself):
+      // firstUnconsumed >= 0 by construction (OCR round-1 finding).
+      scopeCursors.set(candidateScope, firstUnconsumed);
       return candidate;
     }
     // No match: advance the cursor past the consumed prefix only — to the

@@ -16,6 +16,30 @@ const followupEvent = (id: string, type: string, overrides: Partial<AuditEventRe
   ...overrides,
 });
 
+/**
+ * #442 bench-lane scaffolding (OCR round-1 findings 2-3, de-duplicated):
+ * measures the projection once, retries ONCE on an over-bound measurement
+ * (the owner-dispositioned saturation policy — a saturated CI node must
+ * not flake a pure-CPU headroom bound), and logs a receipt that never
+ * swallows the first (over-bound) attempt. Wall time is recorded, not
+ * gated beyond the caller's pathological-regression bound.
+ */
+const projectWithReceipt = (
+  events: readonly AuditEventRecord[],
+  boundMs: number,
+  label: string,
+): { read: ReturnType<typeof projectFollowupTranscript>; elapsed: number } => {
+  const measure = (): { read: ReturnType<typeof projectFollowupTranscript>; elapsed: number } => {
+    const start = performance.now();
+    const read = projectFollowupTranscript(events);
+    return { read, elapsed: performance.now() - start };
+  };
+  const first = measure();
+  const result = first.elapsed < boundMs ? first : measure();
+  console.log(`${label}: ${result.elapsed.toFixed(1)} ms (bound: ${boundMs} ms${result !== first ? `; first attempt ${first.elapsed.toFixed(1)} ms was over the bound, retried once per the owner-dispositioned saturation policy` : ""})`);
+  return result;
+};
+
 describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-first, honest unpaired degradation (AU-2/AU-3)", () => {
   it("pairs within one follow-up session and orders oldest-first", () => {
     // Grounded round-9: SAME-SECOND mixed precision — the query at
@@ -1060,19 +1084,8 @@ describe("UT-CONSOLE-442-001: projects the #397 scan-bound trail (20,000 events)
       });
     }
 
-    const measure = (): { read: ReturnType<typeof projectFollowupTranscript>; elapsed: number } => {
-      const start = performance.now();
-      const read = projectFollowupTranscript(events);
-      return { read, elapsed: performance.now() - start };
-    };
-    let { read, elapsed } = measure();
-    if (elapsed >= 1_500) {
-      // Owner-dispositioned single retry: a saturated CI node must not
-      // flake a pure-CPU 17×-headroom bound (pre-impl review finding 4).
-      ({ read, elapsed } = measure());
-    }
-    // Wall-time receipt — recorded, not gated beyond the bound above.
-    console.log(`UT-CONSOLE-442-001: 20,000-event trail projected in ${elapsed.toFixed(1)} ms (pathological-regression bound: 1,500 ms)`);
+    const { read, elapsed } = projectWithReceipt(events, 1_500,
+      "UT-CONSOLE-442-001: 20,000-event trail projected");
     expect(elapsed).toBeLessThan(1_500);
     expect(read).toEqual({ status: "ready", exchanges: expected });
   });
@@ -1145,18 +1158,16 @@ describe("UT-CONSOLE-442-003: all-FIFO trail at the scan bound pairs linearly �
       });
     }
 
-    const measure = (): { read: ReturnType<typeof projectFollowupTranscript>; elapsed: number } => {
-      const start = performance.now();
-      const read = projectFollowupTranscript(events);
-      return { read, elapsed: performance.now() - start };
-    };
-    let { read, elapsed } = measure();
-    if (elapsed >= 1_500) {
-      ({ read, elapsed } = measure());
-    }
-    // Wall-time receipt — recorded, not gated beyond the bound above.
-    console.log(`UT-CONSOLE-442-003: 20,000-event all-FIFO trail projected in ${elapsed.toFixed(1)} ms (pathological-regression bound: 1,500 ms; ≈ 720 ms before the per-bucket cursor)`);
-    expect(elapsed).toBeLessThan(1_500);
+    // OCR round-1 finding 4 (medium): the bound is CALIBRATED to
+    // discriminate the named regression — the pre-cursor code measured
+    // ≈ 720 ms on this trail and must FAIL the cell, while 500 ms keeps
+    // ~7× headroom over the post-cursor 67 ms so a saturated CI node
+    // (with the single owner-dispositioned retry) does not flake it. This
+    // is still a pathological-regression bound, not the owner's 25 ms
+    // budget: wall time is recorded as the receipt (plan §2).
+    const { read, elapsed } = projectWithReceipt(events, 500,
+      "UT-CONSOLE-442-003: 20,000-event all-FIFO trail projected");
+    expect(elapsed).toBeLessThan(500);
     expect(read).toEqual({ status: "ready", exchanges: expected });
   });
 });
