@@ -75,8 +75,9 @@ export function isApprovalRefMarker(value: unknown): value is ApprovalRefMarker 
     && typeof marker.source === "string"
     // OWN-property membership only: `in` walks the prototype chain, so a
     // tampered snapshot carrying source "toString"/"constructor"/"__proto__"
-    // would pass the guard. Object.hasOwn consults exactly the two declared
-    // keys.
+    // would pass that form. Object.hasOwn instead asks whether THIS string
+    // is an own property key of the constant — only the two declared source
+    // literals can answer true.
     && Object.hasOwn(APPROVAL_REF_SOURCES, marker.source);
 }
 

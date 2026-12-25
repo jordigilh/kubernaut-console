@@ -68,8 +68,12 @@ export function findApprovalMessageIndex(
  * from a previous browser session (restored rrIds are presentation-only,
  * never `effectiveRrId`; a restored marker also always precedes the first
  * send that establishes a live RR) — cannot false-disarm a live RR's
- * watchdog. Extracted from ChatContainer's `hasRenderedApproval` memo so
- * the restore corner is unit-pinnable.
+ * watchdog. Corollary: a restored marker cannot keep a LIVE card's
+ * watchdog armed either — a rarName match implies the same RR live again
+ * (a genuinely new decision arrives under a NEW RAR name, server-side), so
+ * its rrId IS the effective one and arm 1 matches; the plan §6 600s per-RR
+ * bound covers any residual. Extracted from ChatContainer's
+ * `hasRenderedApproval` memo so the restore corner is unit-pinnable.
  */
 export function hasRenderedApprovalMarker(
   messages: readonly ChatMessage[],
@@ -89,6 +93,9 @@ export function hasRenderedApprovalMarker(
   // here never blocks the legitimate disarm (pinned by UT-030b).
   // `rarName`, when given, scopes the predicate to ONE RAR's marker (the
   // watchdog's side-card disarm: the card's own RAR, never a sibling's).
+  // Cross-family refs never match here by construction: a
+  // session-approval-ref marker's ref is an RR id, never a RAR name, and
+  // the side card is always live-rar sourced.
   return messages.some((m, i) =>
     m.role === "agent" && m.approvalRef !== undefined &&
     (rarName === undefined || m.approvalRef.ref === rarName) &&
@@ -246,6 +253,9 @@ export function applyApprovalResolutionWrite(
   // Prefer the marker message (most recent match — module direction
   // parity); fall back to the active agent message only when no marker
   // exists. Agent-only convergence target, like every stamp arm.
+  // Cross-family refs never match by construction: a resolution name is a
+  // RAR name, and a session-approval-ref marker's ref is an RR id — only a
+  // live-rar marker can pair here (the #402 seam keys on RR ids).
   const markerIdx = messages.findLastIndex((m) => m.role === "agent" && m.approvalRef?.ref === resolution.name);
   if (markerIdx !== -1) {
     if (canHost(messages[markerIdx])) return stampResolution(markerIdx);

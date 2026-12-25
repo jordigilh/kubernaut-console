@@ -102,7 +102,7 @@ describe("AgentBubble", () => {
     expect(note.textContent).not.toMatch(/by /);
   });
 
-  it("UT-CONSOLE-BUBBLE-017: renders marker AND resolution together on one message (both branches, independently gated)", () => {
+  it("UT-CONSOLE-BUBBLE-017: renders marker AND resolution together on one message (marker branch gates on approvalRef, note branch on approvalResolution)", () => {
     const msg: ChatMessage = {
       id: "1", role: "agent", text: "Remediation requires approval.", timestamp: Date.now(),
       approvalRef: { ref: "kubernaut-system/rar-pair-1", source: "live-rar" },

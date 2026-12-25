@@ -1205,7 +1205,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Exactly ONE resolution rendered — PAIRED with rar-two-1's marker
     // (assert the pairing, not just the count): the resolution
     // paragraph renders inside rar-two-1's agent row, and rar-two-2's row
-    // carries none.
+    // carries none. Plan §7: `.kn-agent-content` IS the co-location
+    // mechanism — this pairing assertion deliberately keys on the class.
     const resolutionRow = screen.getByText(/Approved by reviewer@acme.com/i).closest(".kn-agent-content")!;
     expect(resolutionRow.textContent).toContain("kubernaut-system/rar-two-1");
     expect(resolutionRow.textContent).not.toContain("kubernaut-system/rar-two-2");
@@ -2048,7 +2049,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     expect(approveCall[1]).not.toMatchObject({ review_token: tokenB });
     // A's resolution landed on A's MARKER only; B's marker stays
-    // resolution-free and B's card stays decidable.
+    // resolution-free and B's card stays decidable. Plan §7: the
+    // `.kn-agent-content` class is the co-location mechanism — the pairing
+    // assertion deliberately keys on it.
     await waitFor(() => {
       expect(screen.getAllByTestId("approval-ref-resolution")).toHaveLength(1);
     });

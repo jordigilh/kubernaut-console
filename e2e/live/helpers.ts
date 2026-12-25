@@ -293,6 +293,9 @@ async function presentPanelSeatForDecisions(
 }
 
 export async function approveIfRequested(page: Page): Promise<void> {
+  // Best-effort, not a gate: a seat re-claim between check and click surfaces
+  // as the click's own timeout — deliberately not hardened like
+  // isApprovalDenied's post-probe re-check.
   if (await isApprovalRequested(page)) {
     await page.getByRole("button", { name: "Approve" }).click();
   }
@@ -366,6 +369,9 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
       await page.getByRole("complementary", { name: "Resolved approval request" }).waitFor({ state: "visible", timeout });
       return false;
     } catch {
+      // TOCTOU close: a popover that re-claimed the seat mid-probe voids
+      // these absence reads (rule-6) — decline to judge, never read denial.
+      if ((await page.locator(".kn-chat-popover").count()) > 0) return false;
       return true;
     }
   }
