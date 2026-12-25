@@ -2464,9 +2464,10 @@ describe("useChat", () => {
 
       const { result } = renderHook(() => useTestChat());
       // Turn 1 establishes the marker; turn 2 delivers the SAME RAR's
-      // artifact onto a DIFFERENT active message — the guard (not a
-      // same-message overwrite) must keep the count at one. Without the
-      // guard, turn 2's active message would carry a second marker.
+      // artifact onto a DIFFERENT active message — applyApprovalMarkerWrite
+      // arm 1 (idempotency: a marker for this ref ANYWHERE in the
+      // transcript is a no-op) keeps the count at one; without that arm,
+      // arm 4 would stamp turn 2's active message with a second marker.
       await act(async () => { await result.current.sendMessage("first"); });
       await waitFor(() => {
         expect(result.current.messages.filter(m => m.approvalRef?.ref === "rar-dup")).toHaveLength(1);
@@ -2626,7 +2627,7 @@ describe("useChat", () => {
   // type assertion after JSON.parse (JSON-syntax valid does not imply
   // shape-valid).
   describe("SI-10: isApprovalRequest/isApprovalResolution/isAlignmentVerdict guards", () => {
-    it("UT-CONSOLE-CHAT-055: isApprovalRequest returns true for a valid ApprovalRequest shape", async () => {
+    it("UT-CONSOLE-CHAT-055: isApprovalRequest accepts a payload carrying extra card-shaped fields — only the non-blank name is consumed (the rest are ignored, never validated)", async () => {
       const { isApprovalRequest } = await import("./useChat");
       expect(isApprovalRequest({
         name: "rar-1",
@@ -2646,12 +2647,24 @@ describe("useChat", () => {
       expect(isApprovalRequest({ name: "rar-1" })).toBe(true);
     });
 
-    it("UT-CONSOLE-CHAT-056: isApprovalRequest returns false when the name is missing or empty", async () => {
+    it("UT-CONSOLE-CHAT-056: isApprovalRequest returns false when the name is missing, empty, or whitespace-only", async () => {
       const { isApprovalRequest } = await import("./useChat");
       expect(isApprovalRequest({ reason: "test" })).toBe(false);
       expect(isApprovalRequest({ name: "" })).toBe(false);
+      // Whitespace-only (ensemble round): such a name can never match the
+      // server-owned RAR identity downstream (dedup, side-card gating) —
+      // it is a wrong shape, not a candidate, and must not stamp a marker
+      // whose candidate key can never verify.
+      expect(isApprovalRequest({ name: "   " })).toBe(false);
       expect(isApprovalRequest(null)).toBe(false);
       expect(isApprovalRequest("not an object")).toBe(false);
+    });
+
+    it("UT-CONSOLE-406-087: isApprovalResolution rejects a blank/whitespace name (sibling parity with the request guard — a blank name can never pair with a marker and would render a garbled self-identifying note)", async () => {
+      const { isApprovalResolution } = await import("./useChat");
+      expect(isApprovalResolution({ name: "   ", decision: "Approved" })).toBe(false);
+      expect(isApprovalResolution({ name: "", decision: "Approved" })).toBe(false);
+      expect(isApprovalResolution({ name: "rar-1", decision: "Approved" })).toBe(true);
     });
 
     it("UT-CONSOLE-CHAT-057: isApprovalResolution returns true for a valid ApprovalResolution shape", async () => {

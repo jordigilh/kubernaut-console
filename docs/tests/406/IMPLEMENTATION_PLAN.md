@@ -194,6 +194,48 @@ pinned by an existing cell).
 
 Gate closure round 2 (base 052011a @ 0cc4c9d): 4 findings, 4 open.
 
+Confirming-pass ensemble round (2026-12-26, base 052011a @ a08ab21): the
+4-run OCR ensemble (2× variant-B-354, 1× B-354-prime, 1× variant-A) returned
+37 raw findings → 30 deduped clusters. Blame-RCA classification: every flagged
+line is #406-branch code; none is a regression of pre-branch behavior. Three
+HIGH clusters (all one run) FAILED probe verification; the feature-surface
+medium clusters ground to standing decision records or owner-ruled residuals.
+Disposition: 16 clusters fixed in the closing batch (commit below), 14
+rejected/settled with receipts.
+
+| Cluster (severity, corroboration) | Disposition | Receipt |
+| --- | --- | --- |
+| [HIGH] AgentBubble marker renders pending copy when resolved (1/4 runs) | REJECTED — settled | plan §1 scope decision 6 specifies exactly this render (inert "Approval required — <ref>" + resolution note); the side card is the action surface and suppresses itself on resolution (ChatPresenter aria-label flip) |
+| [HIGH×2] e2e helpers bare strict Approve locators multi-RAR (1/4 runs) | REJECTED — unreachable shape | producer audit: exactly ONE keyed ApprovalCard renders (ChatContainer.tsx single `sideCardApproval` aside); the "two RARs produce two markers" comment covers MARKERS (one per message), not decision controls |
+| [MED] watchdog never disarms on restored stale-rrId marker (2/4 runs) | REJECTED — bounded + owner-ruled | UT-CONSOLE-406-032 pins the restored-marker adjacency residual as owner-ruled; `APPROVAL_PICKUP_WATCHDOG_MS` (600s per-RR bound) refutes "rest of the session" — worst case is bounded extra resyncs with the card decidable |
+| [MED] watchdog no exit for SSE-only marker without rarName (2/4 runs) | REJECTED — bounded + producer contract | same 600s bound refutes "forever"; the backend replays phase + approval_request_name on EVERY subscribe at AwaitingApproval (useRRStatus contract, ChatContainer.tsx #295 comment) |
+| [MED] side-card last-write-wins ordering (1/4 runs) | REJECTED — deliberate | documented DELIBERATE replacement semantics (ChatContainer.tsx 4982606523 comment); the decision binding stays self-consistent (token travels with the card content) |
+| [MED] marker/resolution name pairing (1/4 runs) | REJECTED + hardened | orphan/mismatch arms documented at the sideCardResolution memo; the resolution note now renders its own name (fix below), making the orphan self-identifying |
+| [MED] statusOpts optional chaining masks missing handler | FIXED | handler asserted present (and bound) before invocation, ChatOwner.history.test.tsx |
+| [MED] helpers mount guard cannot distinguish presentation failure | FIXED (fix-induced on a08ab21's guard) | `presentPanelSeatForDecisions` returns "panel"/"already-panel"/"cannot-present"; `isApprovalDenied` declines to judge on "cannot-present" instead of reading absence against an unmounted seat |
+| [MED] isApprovalDenied 3× budget + "SAME budget" prose | FIXED (prose) | comment now states each sequential probe gets the FULL timeout (worst case 3×), per the no-shrinking-remainder rationale |
+| [MED] AgentBubble branches uncovered in AgentBubble.test.tsx | FIXED | UT-CONSOLE-BUBBLE-015/016/017 (marker inertness; self-identifying orphan; marker+resolution pair) |
+| [MED] turnCurrent fence duplication (~9 inline siblings) | REJECTED — merge discipline | the sibling expressions predate the branch; consolidating stable code expands the PR against the minimal-diff merge discipline (owner follow-up material, not gate scope) |
+| [LOW] orphan resolution renders no name (3/4 runs) | FIXED | resolution note renders "Decision <name>: …" — self-identifying in the orphan case; regex-based sibling assertions unaffected |
+| [LOW] whitespace-only name passes isApprovalRequest | FIXED | non-BLANK guard (`trim()`), pinned in UT-CONSOLE-CHAT-056; sibling parity in isApprovalResolution pinned by UT-CONSOLE-406-087 |
+| [LOW] stories miss orphan-resolution boundary (2/4 runs) | FIXED | WithOrphanedApprovalResolution story |
+| [LOW] APPROVAL_REF_SOURCES hand-duplicated union | FIXED | `satisfies Record<ApprovalRefSource, true>` — drift is now a compile error |
+| [LOW] verifyApprovalRefAgainstApprovalsList returns unvalidated row id | FIXED | blank/non-string row id verifies nothing |
+| [LOW] hasApproval stale naming | FIXED | renamed hasApprovalRef |
+| [LOW] statusTextOf "two approval branches" comment | FIXED | enumerates the actual branches |
+| [LOW] line-number citations in ChatOwner history comment | FIXED | cites IT-CONSOLE-167-003/012 instead |
+| [LOW] UT-CHAT-055 overclaiming title | FIXED | states the predicate's actual contract (extra fields ignored) |
+| [LOW] useChat.test turn-2 causal comment | FIXED | names arm 1 (transcript-wide idempotency) as the mechanism |
+| [LOW] integration helper hardcoded jsonrpc id | FIXED | generic response echoes the request's own id |
+| [LOW] refreshApprovalBinding returns true when card kept for a different RAR | REJECTED — contract misread | the doc contract is "true = the re-read succeeded and supplied a binding" (cached); the prev-mismatch arm is unreachable from dispatch (onApprove binds the card's own name) |
+| [LOW] helpers guard-behavior unit coverage demand | REJECTED — convention | e2e/live helpers are live-suite surface (no vitest convention exists for them; adding one manufactures synthetic-cell debt, Hard rule 7) |
+| [LOW] `.kn-agent-content` pairing selector (2 cells) | REJECTED — preference | the assertions pin the business pairing (marker+resolution co-located); the class is the co-location mechanism |
+| [LOW] subscribeCalls as primary evidence | REJECTED — discriminating probe | the cell asserts the observable (card renders, reads ≥ 2) AND uses the subscribe count to discriminate the delivery path (resync vs the still-live original subscription) |
+
+Gates at the fix HEAD: ui-core vitest 3191 passed / 2 skipped; repo lint
+0 errors; `tsc -b packages/ui-core` — the 16 error-file baseline set is
+UNCHANGED (verified by before/after stash diff, zero new files).
+
 | Finding (verbatim gist) | Code location | Probe | Resolution |
 | --- | --- | --- | --- |
 | setItem→getItem→parse roundtrip re-reads a local variable — exercises no store behavior | chat-history-store.test.ts D7 cell | same cell (unchanged intent) | asserted directly on the store's own save projection (`saved.approvalRef`); roundtrip removed |

@@ -394,12 +394,16 @@ it("IT-CONSOLE-406-082: a restored marker + live SSE marker for the SAME RAR con
   });
   // The status path reports the same RAR at AwaitingApproval — the
   // verified read feeds the side card. The subscription is driven by the
-  // rr_id effect above; guard on it (the file's own convention, lines 457/
-  // 573/597) so a not-yet-flushed effect fails HERE with a clear message
-  // instead of a misleading side-card waitFor timeout.
+  // rr_id effect above; guard on it (the file's own waitFor convention,
+  // e.g. IT-CONSOLE-167-003/012) so a not-yet-flushed effect fails
+  // HERE with a clear message instead of a misleading side-card waitFor
+  // timeout — and assert the handler itself, so a subscription that
+  // arrived without onPhaseChange fails here too rather than as a
+  // silent no-op followed by the same misleading timeout.
   await waitFor(() => expect(subscribeRRStatus).toHaveBeenCalledWith("rr-live-1", expect.anything()));
+  expect(statusOpts?.onPhaseChange, "the rr-live-1 subscription must expose onPhaseChange").toBeTypeOf("function");
   await act(async () => {
-    statusOpts!.onPhaseChange?.("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-restored" });
+    statusOpts!.onPhaseChange!("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-restored" });
     await Promise.resolve();
   });
 

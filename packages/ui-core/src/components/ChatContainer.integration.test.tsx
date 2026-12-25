@@ -871,8 +871,11 @@ describe("Chat Integration", () => {
     }) => {
       statusOpts.onPhaseChange?.("AwaitingApproval", { approval_request_name: opts.rarName });
     });
-    const generic = opts.otherCall ?? (() => new Response(
-      JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "ok" }] } }),
+    // Echo the request's own id (the sibling branch above does): a
+    // hardcoded id desyncs any handshake/notification response from its
+    // request (ensemble round).
+    const generic = opts.otherCall ?? ((body: { id?: number }) => new Response(
+      JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: { content: [{ type: "text", text: "ok" }] } }),
       { status: 200, headers: { "Content-Type": "application/json" } },
     ));
     const fetchMock = vi.fn((input: unknown, init?: RequestInit) => {

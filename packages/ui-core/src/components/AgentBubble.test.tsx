@@ -63,6 +63,46 @@ describe("AgentBubble", () => {
     expect(screen.getByText("Regular response text")).toBeInTheDocument();
   });
 
+  it("UT-CONSOLE-BUBBLE-015: renders the inert approval reference marker (no actions, no link) when approvalRef is present (#406 AC1)", () => {
+    const msg: ChatMessage = {
+      id: "1", role: "agent", text: "Remediation requires approval.", timestamp: Date.now(),
+      approvalRef: { ref: "kubernaut-system/rar-marker-1", source: "live-rar" },
+    };
+    render(<AgentBubble message={msg} />);
+    const marker = screen.getByTestId("approval-ref-marker");
+    expect(marker).toBeInTheDocument();
+    expect(marker).toHaveTextContent("Approval required");
+    expect(marker).toHaveTextContent("kubernaut-system/rar-marker-1");
+    // The marker is inert: no decision controls, no link.
+    expect(marker.querySelector("button, a")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-BUBBLE-016: renders a self-identifying resolution note WITHOUT a marker (the orphan convergence fallback, OCR round-3)", () => {
+    const msg: ChatMessage = {
+      id: "1", role: "agent", text: "Remediation requires approval.", timestamp: Date.now(),
+      approvalResolution: { name: "kubernaut-system/rar-orphan-1", decision: "Approved", decidedBy: "jane.doe@acme.com" },
+    };
+    render(<AgentBubble message={msg} />);
+    expect(screen.queryByTestId("approval-ref-marker")).not.toBeInTheDocument();
+    const note = screen.getByTestId("approval-ref-resolution");
+    // The note names WHICH decision it concerns — an orphan has no marker
+    // to pair against, so the note must be self-identifying.
+    expect(note).toHaveTextContent("Decision kubernaut-system/rar-orphan-1: Approved by jane.doe@acme.com.");
+  });
+
+  it("UT-CONSOLE-BUBBLE-017: renders marker AND resolution together on one message (both branches, independently gated)", () => {
+    const msg: ChatMessage = {
+      id: "1", role: "agent", text: "Remediation requires approval.", timestamp: Date.now(),
+      approvalRef: { ref: "kubernaut-system/rar-pair-1", source: "live-rar" },
+      approvalResolution: { name: "kubernaut-system/rar-pair-1", decision: "Rejected", decidedBy: "ops@acme.com" },
+    };
+    render(<AgentBubble message={msg} />);
+    expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
+    const note = screen.getByTestId("approval-ref-resolution");
+    expect(note).toHaveTextContent("Decision kubernaut-system/rar-pair-1: Rejected by ops@acme.com.");
+  });
+
   it("UT-CONSOLE-BUBBLE-007: renders security findings when alignmentVerdict present (rendering gate)", () => {
     const msg: ChatMessage = {
       id: "1", role: "agent", text: "", timestamp: Date.now(),

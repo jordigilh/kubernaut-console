@@ -63,7 +63,9 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
   // back to plain text so the user sees why nothing else appeared.
   const rcaFallbackText = hasRCA && !hasRCAData ? (message.rca!.summary?.trim() || message.text.trim()) : "";
   const hasRCAFallbackText = rcaFallbackText.length > 0;
-  const hasApproval = !!message.approvalRef;
+  // #406: presence of the inert reference MARKER (not an approval request —
+  // the action surface is the permission-gated side card).
+  const hasApprovalRef = !!message.approvalRef;
   const hasAlignmentVerdict = !!message.alignmentVerdict;
   // CodeRabbit 4962341992 (R18-1): the card's TURN-BOUND RR identity — the
   // rrId useChat bound from the card's own turn (its stream's rr events
@@ -177,7 +179,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           />
         )}
 
-        {hasApproval && (
+        {hasApprovalRef && (
           // #406 (kubernaut#2903 GAP 2): the transcript's ONLY approval
           // surface — a durable lightweight REFERENCE MARKER, never the
           // approval card. Inert by construction: no approval data, no
@@ -200,9 +202,12 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           // Rendered independently of the marker (OCR round-3): the
           // resolution's convergence fallback can land it on a message
           // that carries no marker — an orphaned resolution must still
-          // surface, never vanish.
+          // surface, never vanish. The resolution's OWN name is rendered
+          // so the note is self-identifying exactly in that orphan (or
+          // name-mismatch) case — the reader can tell WHICH decision it
+          // concerns without a marker to pair against.
           <p className="kn-approval-ref-resolution" data-testid="approval-ref-resolution">
-            {message.approvalResolution.decision}
+            Decision {message.approvalResolution.name}: {message.approvalResolution.decision}
             {message.approvalResolution.decidedBy ? ` by ${message.approvalResolution.decidedBy}` : ""}.
           </p>
         )}

@@ -257,15 +257,26 @@ export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<
  * seat) or the Open panel control has not rendered yet within `timeout`
  * (rrId unresolved — the caller's Approve probe then reads false exactly
  * as it did before this helper existed).
+ *
+ * Returns the presentation status so absence-based probes can decline to
+ * judge (ensemble round): "already-panel" (no popover — the healthy panel
+ * seat), "panel" (the flip completed), "cannot-present" (a popover exists
+ * but the presentation did not complete — rrId unresolved, the control
+ * never rendered, or the click→close→remount tail flaked). In the
+ * "cannot-present" limbo the popover count alone cannot distinguish
+ * failure from health — absence probes must not read evidence from it.
  */
-async function presentPanelSeatForDecisions(page: Page, timeout: number): Promise<void> {
+async function presentPanelSeatForDecisions(
+  page: Page,
+  timeout: number,
+): Promise<"panel" | "already-panel" | "cannot-present"> {
   const popover = page.locator(".kn-chat-popover");
-  if ((await popover.count()) === 0) return;
+  if ((await popover.count()) === 0) return "already-panel";
   const openPanel = popover.getByRole("button", { name: "Open panel →" });
   try {
     await expect(openPanel.first()).toBeVisible({ timeout });
   } catch {
-    return;
+    return "cannot-present";
   }
   // The click→close→remount tail is guarded too: a transient flake in the
   // presentation sequence must degrade to "cannot present" (the callers'
@@ -276,8 +287,9 @@ async function presentPanelSeatForDecisions(page: Page, timeout: number): Promis
     await expect(popover).toHaveCount(0, { timeout: 10_000 });
     await page.locator(".kn-chat-panel-seat textarea").waitFor({ state: "visible", timeout: 10_000 });
   } catch {
-    return;
+    return "cannot-present";
   }
+  return "panel";
 }
 
 export async function approveIfRequested(page: Page): Promise<void> {
@@ -304,13 +316,21 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
   // seat. If the session cannot leave the popover (rrId unresolved → no
   // "Open panel →" control), the missing Approve button proves nothing
   // (ADR-014 rule-6 suppression) — decline to read it as denial rather
-  // than throwing a false RBAC-gap alarm.
-  await presentPanelSeatForDecisions(page, timeout);
+  // than throwing a false RBAC-gap alarm. The same decline applies to the
+  // presentation-failure limbo (popover existed but the panel-seat flip
+  // did not complete): the probes below would time out against a seat
+  // that may not be mounted and read a healthy authorized session as
+  // denial.
+  const seat = await presentPanelSeatForDecisions(page, timeout);
+  if (seat === "cannot-present") return false;
   if ((await page.locator(".kn-chat-popover").count()) > 0) return false;
-  // Wait for the marker first (the approval fact is on record). The
-  // marker budget is the caller's timeout; the side-card probe below uses
-  // the SAME budget (an asymmetric race budget could read a
-  // slow-but-authorized read as denial).
+  // Wait for the marker first (the approval fact is on record). Each
+  // SEQUENTIAL probe below (marker, then Approve, then Resolved) gets the
+  // FULL caller timeout — worst case this helper spends 3× `timeout`
+  // before returning; assertApprovalGateReachable passes budgets
+  // accordingly. (An asymmetric race budget could read a slow-but-
+  // authorized read as denial, so the probes never share a shrinking
+  // remainder.)
   try {
     // `.first()`: AgentBubble renders one marker per message carrying an
     // approvalRef, and a session with two RARs produces two markers — a

@@ -212,3 +212,16 @@ export const WithApprovalRefMarkerResolved: Story = {
     },
   },
 };
+
+// The orphaned-resolution boundary (OCR round-3): the resolution's
+// convergence fallback can land it on a message that carries no marker —
+// the note must still surface, self-identifying.
+export const WithOrphanedApprovalResolution: Story = {
+  args: {
+    message: {
+      ...baseMessage,
+      text: "The recommended remediation requires human approval before execution.",
+      approvalResolution: { name: "kubernaut-system/rar-checkout-0f1a", decision: "Approved", decidedBy: "jane.doe@acme.com" },
+    },
+  },
+};

@@ -152,13 +152,18 @@ export interface ApprovalResolution {
 // guard keeps checking its full render contract (decision enum).
 export function isApprovalRequest(data: unknown): data is { name: string } {
   if (!isRecord(data)) return false;
-  return typeof data.name === "string" && data.name.length > 0;
+  // Non-BLANK, not merely non-empty: a whitespace-only name can never match
+  // the server-owned RAR identity downstream (dedup, side-card gating), so
+  // it is a wrong shape, not a candidate (ensemble round: rejected-shape
+  // gap on the narrowed guard).
+  return typeof data.name === "string" && data.name.trim().length > 0;
 }
 
 export function isApprovalResolution(data: unknown): data is ApprovalResolution {
   if (!isRecord(data)) return false;
   return (
     typeof data.name === "string" &&
+    data.name.trim().length > 0 &&
     (data.decision === "Approved" || data.decision === "Rejected" || data.decision === "Expired")
   );
 }
@@ -1145,8 +1150,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       }
     };
 
-    // Shared by the two approval branches so the guard and
-    // the payload extraction cannot drift between them.
+    // Shared by EVERY status-event branch below (approval_request,
+    // approval_request_resolved, alignment_check_failed, decision, output)
+    // so the guard and the payload extraction cannot drift between them.
     const statusTextOf = (event: StatusUpdateEvent): string =>
       (event.status.message?.parts ?? [])
         .filter((p) => p.kind === "text")

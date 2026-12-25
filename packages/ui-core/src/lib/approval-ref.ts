@@ -47,7 +47,10 @@ export interface ApprovalRefMarker {
   source: ApprovalRefSource;
 }
 
-const APPROVAL_REF_SOURCES: ReadonlySet<string> = new Set(["live-rar", "session-approval-ref"]);
+const APPROVAL_REF_SOURCES = {
+  "live-rar": true,
+  "session-approval-ref": true,
+} satisfies Record<ApprovalRefSource, true>;
 
 /**
  * Validates an untrusted `approval_ref` candidate. The value is compared
@@ -71,7 +74,7 @@ export function isApprovalRefMarker(value: unknown): value is ApprovalRefMarker 
   const marker = value as Record<string, unknown>;
   return isApprovalRefCandidate(marker.ref) !== null
     && typeof marker.source === "string"
-    && APPROVAL_REF_SOURCES.has(marker.source);
+    && marker.source in APPROVAL_REF_SOURCES;
 }
 
 /**
@@ -92,7 +95,11 @@ export function verifyApprovalRefAgainstApprovalsList(
   const candidate = isApprovalRefCandidate(ref);
   if (candidate === null) return null;
   const match = items.find((item) => item.parentRequestId === candidate);
-  return match === undefined ? null : { rarName: match.id };
+  if (match === undefined) return null;
+  // The list row's id is typed string but untrusted at runtime: a blank or
+  // malformed id cannot back a navigation name — verify nothing rather than
+  // mint an invalid one.
+  return typeof match.id === "string" && match.id.trim().length > 0 ? { rarName: match.id } : null;
 }
 
 /**
