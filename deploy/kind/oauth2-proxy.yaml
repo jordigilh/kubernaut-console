@@ -18,8 +18,9 @@ type: Opaque
 stringData:
   client-id: kubernaut-apifrontend
   client-secret: e2e-client-secret
-  # 32-byte AES dummy (base64); oauth2-proxy rejects any other decoded size (#448).
-  # The prior 36-byte value crashlooped the proxy at startup on every apply.
+  # 32-byte AES dummy (base64); oauth2-proxy requires the decoded size to be
+  # 16, 24 or 32 bytes (#448). The prior value (36 raw chars, 27 bytes decoded)
+  # crashlooped the proxy at startup on every apply.
   cookie-secret: "a3ViZXJuYXV0LWRlbW8tY29uc29sZS1zZWNyZXQtMDE=" # pre-commit:allow-sensitive (dummy dev value)
 ---
 apiVersion: v1
