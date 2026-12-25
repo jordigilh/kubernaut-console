@@ -16,6 +16,13 @@ function useTestChat() {
   return useChatWithSession(session);
 }
 
+// Crosses useChat's 500ms rapid-fire send cooldown (the lastSendRef check in
+// sendMessage — a raw timestamp with no observable state, so waitFor cannot
+// key on it) with real-timer margin. The file's established settle pattern
+// (UT-CONSOLE-CHAT-002/-047); kept as one helper so the window is not
+// re-derived per test. Tests that use it run under vi.useRealTimers().
+const settleSendCooldown = () => new Promise((resolve) => setTimeout(resolve, 600));
+
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn(() => ({ jsonrpc: "2.0", method: "message/stream", params: { message: { parts: [{ kind: "text", text: "test" }] } } })),
   streamA2A: vi.fn(async (_req: unknown, opts: { onComplete?: () => void }) => {
@@ -149,7 +156,7 @@ describe("useChat", () => {
 
       const countAfterFirst = result.current.messages.length;
 
-      await new Promise((r) => setTimeout(r, 600));
+      await settleSendCooldown();
 
       await act(async () => {
         await result.current.sendMessage("second");
@@ -855,7 +862,7 @@ describe("useChat", () => {
         expect(firstAgentMsg?.thinking).toHaveLength(1);
       });
 
-      await new Promise((r) => setTimeout(r, 600));
+      await settleSendCooldown();
 
       mockedStream.mockImplementationOnce(async (_req, opts) => {
         opts.onEvent({
@@ -2464,7 +2471,7 @@ describe("useChat", () => {
       await waitFor(() => {
         expect(result.current.messages.filter(m => m.approvalRef?.ref === "rar-dup")).toHaveLength(1);
       });
-      await new Promise((r) => setTimeout(r, 600));
+      await settleSendCooldown();
       await act(async () => { await result.current.sendMessage("second"); });
       expect(result.current.messages.filter(m => m.approvalRef?.ref === "rar-dup")).toHaveLength(1);
       // The marker stays on turn 1's message; turn 2's active message is
@@ -2530,8 +2537,8 @@ describe("useChat", () => {
         expect(result.current.messages.some(m => m.approvalRef?.ref === "rar-converge")).toBe(true);
       });
       // The send-lock settle window (same as UT-CONSOLE-CHAT-047's
-      // follow-up-turn pattern).
-      await new Promise((r) => setTimeout(r, 600));
+      // follow-up-turn pattern; see settleSendCooldown).
+      await settleSendCooldown();
       await act(async () => { await result.current.sendMessage("second"); });
       await waitFor(() => {
         const markerMsg = result.current.messages.find(m => m.approvalRef?.ref === "rar-converge")!;
@@ -2603,7 +2610,7 @@ describe("useChat", () => {
       await waitFor(() => {
         expect(result.current.messages.some(m => m.approvalResolution?.name === "rar-res-first")).toBe(true);
       });
-      await new Promise((r) => setTimeout(r, 600));
+      await settleSendCooldown();
       await act(async () => { await result.current.sendMessage("second"); });
       await waitFor(() => {
         const paired = result.current.messages.find(m => m.approvalRef?.ref === "rar-res-first")!;
@@ -3086,7 +3093,7 @@ describe("useChat", () => {
       const { result } = renderHook(() => useTestChat());
       act(() => { result.current.sendMessage("first"); });
 
-      await new Promise(r => setTimeout(r, 600));
+      await settleSendCooldown();
 
       act(() => { result.current.sendMessage("second"); });
 

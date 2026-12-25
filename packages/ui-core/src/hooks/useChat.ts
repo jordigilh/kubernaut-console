@@ -1161,11 +1161,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     ) => {
       // Turn fence (review-loop sibling sweep): a stale status event
       // (rotated conversation, retired auth) must mutate NOTHING and raise
-      // NOTHING into the live turn — not just the approval branches. Every
-      // branch below mutates live state (activeRrIdRef, phases, messages,
-      // errors), so the fence runs ONCE here, before any branch, instead of
-      // being re-derived per branch and drifting (the pre-sweep state: only
-      // the approval branches were fenced).
+      // NOTHING into the live turn — not just the approval branches.
+      // Mutations through `update` were always fenced by updateAgent's own
+      // guard, but this handler's DIRECT writes (rr bookkeeping, phase
+      // resets, malformed-payload errors, the approval marker/resolution
+      // writes) each had to carry their own; the fence now runs ONCE here,
+      // before any branch, so the whole handler is uniform and no per-
+      // branch guard can drift.
       if (!turnCurrent()) return;
 
       const metaType = event.metadata?.type;

@@ -489,10 +489,11 @@ describe("createChatHistoryStore", () => {
     expect(store.load()).toBeNull();
     expect(storage.getItem(keys.snapshot)).toBeNull();
     // #406: the marker persists (durable lightweight reference) while the
-    // actionable approval content above never does.
-    storage.setItem(keys.snapshot, JSON.stringify(persisted));
-    const reloaded = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: Record<string, unknown>[] };
-    expect(reloaded.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    // actionable approval content above never does. Asserted directly on
+    // the store's own save projection (`saved`) — a setItem→getItem
+    // roundtrip would only re-read a local variable (the load-side
+    // restore through the store is already pinned by UT-CONSOLE-406-020).
+    expect(saved.approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
     expect(persisted.interruptedAtSave).toBe(true);
   });
 

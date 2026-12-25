@@ -2367,6 +2367,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     // One watchdog interval: still armed → resync → replayed
     // AwaitingApproval → the retry fetch succeeds → the side card renders.
+    const subscribesBeforeTick = subscribeCalls;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30_000);
     });
@@ -2374,6 +2375,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
     });
     expect(reads).toBeGreaterThanOrEqual(2);
+    // The watchdog actually resynced (a fresh subscribe) — the card did
+    // not arrive through the still-live original subscription.
+    expect(subscribeCalls).toBeGreaterThan(subscribesBeforeTick);
   });
 
   it("IT-CONSOLE-APPROVAL-PICKUP-001 [console#295]: the rr-watchdog resyncs a silently-dead status subscription and the replayed AwaitingApproval fetches the RAR and renders the card", async () => {

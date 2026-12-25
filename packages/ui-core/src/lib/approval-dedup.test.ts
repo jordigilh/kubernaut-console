@@ -320,3 +320,15 @@ describe("applyApprovalResolutionWrite / applyApprovalMarkerWrite — round-8 bo
     expect(out[1]).toMatchObject({ id: "approval-rar-1", approvalRef: { ref: "rar-1" } });
   });
 });
+
+describe("hasRenderedApprovalMarker — RAR-scoped disarm (the watchdog's side-card gate)", () => {
+  it("UT-CONSOLE-406-086: the rarName scope disarms ONLY for the card's own RAR — a sibling RAR's marker does not disarm", () => {
+    const messages = [agentMessage({ id: "turn-1", rrId: "rr-live", approvalRef: markerOf("rar-other") })];
+    expect(hasRenderedApprovalMarker(messages, "rr-live", "rar-card")).toBe(false);
+    expect(hasRenderedApprovalMarker(messages, "rr-live", "rar-other")).toBe(true);
+    // Unscoped: the pre-#406 contract (any marker for the RR) — kept for
+    // callers that gate on marker presence, not the card.
+    expect(hasRenderedApprovalMarker(messages, "rr-live")).toBe(true);
+  });
+});
+

@@ -222,14 +222,54 @@ export async function waitForPhaseLabel(
   await expect(page.locator(".kn-phase-label")).toHaveText(label, { timeout });
 }
 
-/** True once the #406 permission-gated approval side card renders its Approve control (workflow requires human sign-off). PANEL mount only — the detached popover never renders decision controls (ADR-014 rule 6). */
+/**
+ * True once the #406 permission-gated approval side card renders its Approve
+ * control (workflow requires human sign-off). The card lives ONLY on the
+ * PANEL seat — ADR-014 Rev 1 rule 6: the detached popover (and its narrow-
+ * viewport sheet form) suppresses every decision surface and shows the
+ * "Needs decision" banner instead. The live specs open their case-less
+ * session in the POPOVER (openInvestigationPane, rule 2), so this probe
+ * first presents the panel seat via the popover's own "Open panel →"
+ * affordance (rule 5: the window closes, the session re-attaches at its
+ * investigations route). Without that step the probe would read false for
+ * an authorized pending RAR on the live lane. No-op when the popover is
+ * not mounted (the two-context specs arrive here already at the panel
+ * seat via presentCaseAtSeatViaList).
+ */
 export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
+  await presentPanelSeatForDecisions(page, timeout);
   try {
     await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout });
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * #406/ADR-014 Rev 1 rule 6 support for the approval probes: present the
+ * session at its PANEL seat before any decision-control probe or click.
+ * Clicks the popover's "Open panel →" (rendered only once the session's
+ * rrId resolves — ChatPopover #373 cutover T7: a case-less session has no
+ * route before that) and waits for the mount flip (rule 5: the window
+ * closes, the presenter re-attaches at `.kn-chat-panel-seat` with its
+ * composer). Silently no-ops when the popover is absent (already the panel
+ * seat) or the Open panel control has not rendered yet within `timeout`
+ * (rrId unresolved — the caller's Approve probe then reads false exactly
+ * as it did before this helper existed).
+ */
+async function presentPanelSeatForDecisions(page: Page, timeout: number): Promise<void> {
+  const popover = page.locator(".kn-chat-popover");
+  if ((await popover.count()) === 0) return;
+  const openPanel = popover.getByRole("button", { name: "Open panel →" });
+  try {
+    await expect(openPanel.first()).toBeVisible({ timeout });
+  } catch {
+    return;
+  }
+  await openPanel.first().click();
+  await expect(popover).toHaveCount(0, { timeout: 10_000 });
+  await page.locator(".kn-chat-panel-seat textarea").waitFor({ state: "visible", timeout: 10_000 });
 }
 
 export async function approveIfRequested(page: Page): Promise<void> {
@@ -252,6 +292,13 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * server-side, not a console bug.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
+  // MOUNT GUARD: this absence-based probe is only valid at the PANEL
+  // seat. If the session cannot leave the popover (rrId unresolved → no
+  // "Open panel →" control), the missing Approve button proves nothing
+  // (ADR-014 rule-6 suppression) — decline to read it as denial rather
+  // than throwing a false RBAC-gap alarm.
+  await presentPanelSeatForDecisions(page, timeout);
+  if ((await page.locator(".kn-chat-popover").count()) > 0) return false;
   // Wait for the marker first (the approval fact is on record). The
   // marker budget is the caller's timeout; the side-card probe below uses
   // the SAME budget (an asymmetric race budget could read a
@@ -269,11 +316,9 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
   // #406: absence of the Approve button is only evidence of
   // denial once an in-flight read had its chance — give the side card a
   // fresh positive probe budget; a slow-but-successful read must not read
-  // as an RBAC regression. MOUNT CONSTRAINT (ADR-014 Rev 1 rule 6): this
-  // helper is only valid on the PANEL mount — the detached popover never
-  // renders decision controls, so a popover view of an authorized session
-  // would read as denied. The live specs drive the investigations screen
-  // (panel), where the side card renders.
+  // as an RBAC regression. The mount guard above already presented the
+  // panel seat (and declined to judge from the popover), so this probe
+  // runs where the side card renders.
   try {
     await page.getByRole("button", { name: "Approve" }).waitFor({ state: "visible", timeout });
     return false;

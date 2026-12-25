@@ -178,3 +178,39 @@ panel×card (UT-406-004); restored read-only × action surfaces
 (IT-406-003/167-008); save/restore round-trip stripping resolution while
 keeping the marker (chat-history-store D7 redaction cell + UT-406-020/023);
 tampered marker variants (UT-406-021/022).
+
+Gate closure round (post-ack fresh-history round 1, base 052011a @ cf9efef):
+5 findings, 5 open. All five are prose/test-hygiene class — no production
+behavior change; no new cells needed (each finding's behavior is already
+pinned by an existing cell).
+
+| Finding (verbatim gist) | Code location | Probe | Resolution |
+| --- | --- | --- | --- |
+| statusOpts dereferenced via `!` before asserting the rr_id-effect subscription fired | ChatOwner.history.test.tsx IT-CONSOLE-406-082 | existing IT-406-082 (unchanged assertions) | added the file's own `waitFor(subscribeRRStatus called with rr-live-1)` guard before the captured-handler call |
+| Three new tests use a fixed 600ms real-timer sleep to cross the send-lock settle window | useChat.test.ts UT-406-040/041 + one | existing cells (unchanged assertions) | one shared `settleSendCooldown()` helper (file's pre-existing CHAT-002/-047 pattern; the 500ms lastSendRef cooldown has no observable to waitFor); all six sites in the file now use it |
+| New 406-004 describe lacks afterEach(cleanup) — DOM leaks on assertion failure | ChatContainer.followup.test.tsx UT-406-004 | existing UT-406-004 | afterEach(cleanup) per the sibling convention (lines 167/611); inline cleanup() removed |
+| Watchdog disarm prose says "a rendered marker" but hasRenderedApproval requires marker + verified side card | ChatContainer.tsx rr-watchdog comment | IT-CONSOLE-406-080 (pins marker + failed read stays armed) | prose corrected at all three anchors (arming, stay-armed, disarm) |
+| dispatchApprovalDecision comment claims resolution records "via applyApprovalResolutionWrite"; the decision handlers write an inline RAR-scoped map | ChatContainer.tsx dispatch docblock / handleApprove / sideCardResolution memo | UT-406-041 + useChat approval_request_resolved ladder cells pin both shapes | prose corrected to state the two write shapes side by side (ladder for live events; inline authoritative map for confirmed decisions — no host guard / orphan arm by design) |
+
+Gate closure round 2 (base 052011a @ 0cc4c9d): 4 findings, 4 open.
+
+| Finding (verbatim gist) | Code location | Probe | Resolution |
+| --- | --- | --- | --- |
+| setItem→getItem→parse roundtrip re-reads a local variable — exercises no store behavior | chat-history-store.test.ts D7 cell | same cell (unchanged intent) | asserted directly on the store's own save projection (`saved.approvalRef`); roundtrip removed |
+| Round-1 edit left the dispatch docblock garbled (sentence cut mid-clause) | ChatContainer.tsx dispatch docblock | compile + read | fix-induced by round 1's batch; rewritten as two complete paragraphs (contract prose + separate write-shape note) |
+| [high] MOUNT CONSTRAINT inverted: live specs open the case-less session in the POPOVER; #406 suppresses the side card there, so every approval probe reads false / assertApprovalGateReachable throws | e2e/live/helpers.ts isApprovalDenied comment + assertApprovalGateReachable path | mount facts verified against ChatPopover/AgentBubble/InvestigationChatHost + spec flows | `isApprovalRequested` now presents the panel seat first (new `presentPanelSeatForDecisions`: popover's own "Open panel →", rule 5; no-op when already at the panel); every Approve/Decline click site verified to reach the probe through assertApprovalGateReachable or presentCaseAtSeatViaList |
+| [high] Same mount-constraint error on `approveIfRequested` + spec direct clicks | e2e/live/helpers.ts isApprovalRequested / approveIfRequested | same | same shared fix (one probe, all callers); isApprovalRequested/isApprovalDenied prose corrected to describe the present step |
+
+## 8. Loop-process amendment (owner-directed, 2026-12-26)
+
+The review loop's failure modes on this branch (five escalations, patch-on-patch
+churn, synthetic-probe debt) are receipted in the ocr-gate-loop skill
+(~/.agents/skills/ocr-gate-loop/SKILL.md, "Lessons from the kubernaut-console
+#406 loop"). The operative rules: load both loop skills before the first pass;
+test code and comments get production-grade discipline; the repo's pyramid
+invariant is a lawful rejection of a review demand; classify findings
+(fix-induced / re-derived receipt / new) before fixing; exit on severity trend
+(zero new actionable AND zero feature-surface findings across two consecutive
+passes), not on the raw count. Applied retroactively: the closer-loop's two
+synthetic append-arm probes were rejected under the pyramid invariant and
+removed in the clean re-apply.

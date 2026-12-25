@@ -729,8 +729,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
   // #295 rr-watchdog (see APPROVAL_RESYNC_INTERVAL_MS's comment): while an
   // autonomous-path rr_id is live, the chat stream has closed, and nothing
-  // (no approval MARKER, no permission-denied read, no workflow-selection
-  // decision for this RR) has yet come of it, periodically resync the
+  // (no approval marker with its verified side card, no permission-denied
+  // read, no workflow-selection decision for this RR) has yet come of it, periodically resync the
   // status subscription. Each resync replays the backend's current RR
   // phase + (at AwaitingApproval) approval_request_name, so the existing
   // fetch effect above converges the marker and renders the side card —
@@ -740,9 +740,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // Arms through a pre-connect not_found latch too ((!isTerminal ||
   // neverConnectedNotFound) — an RR-visibility race must not permanently
   // kill the autonomous path) and stays armed while exactly AwaitingApproval
-  // is observed with no marker yet (covers a transiently-failed RAR fetch
-  // after its #295 latch-clear). Everything else disarms it: a rendered
-  // marker, a permission-denied read (approvalDenied, owner-internal), an
+  // is observed with no verified marker-side-card pair yet (covers a
+  // transiently-failed RAR fetch after its #295 latch-clear). Everything else disarms it: a rendered
+  // marker whose VERIFIED side card rendered (hasRenderedApproval =
+  // sideCardApproval + hasRenderedApprovalMarker — a marker with a
+  // transiently-failed status read keeps the watchdog armed,
+  // IT-CONSOLE-406-080), a permission-denied read (approvalDenied,
+  // owner-internal), an
   // interactive or escape-hatch decision message for this RR, an
   // execution/verifying phase, or a genuine terminal RR. The
   // terminal-reset effect above is gated OFF the never-connected latch
@@ -1397,15 +1401,19 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // records server-side regardless of rotation. A CONFIRMED SUCCESS
   // returns to the caller (with the investigation-drift flag) so the
   // resolution records on the matching transcript approval MARKER
-  // (`msg.approvalRef?.ref === rarName`, via applyApprovalResolutionWrite)
-  // as long as the auth session and transcript generation still match —
-  // the merge base recorded the result without requiring the RAR to stay
-  // the current investigation. Only the LOCAL FEEDBACK stays
-  // investigation-fenced: error banners, the binding-denial re-read
-  // notices, and handleDecline's phase flip. Both callers still skip their
-  // mutations on every non-success exit; refusal paths additionally
-  // return false (see the tri-state note inside) to release the card's
-  // `submitted` latch.
+  // (`msg.approvalRef?.ref === rarName`) as long as the auth session and
+  // transcript generation still match — the merge base recorded the result
+  // without requiring the RAR to stay the current investigation. Only the
+  // LOCAL FEEDBACK stays investigation-fenced: error banners, the
+  // binding-denial re-read notices, and handleDecline's phase flip. Both
+  // callers still skip their mutations on every non-success exit; refusal
+  // paths additionally return false (see the tri-state note inside) to
+  // release the card's `submitted` latch.
+  //
+  // WRITE SHAPE: the decision handlers record that resolution with an
+  // INLINE RAR-scoped setMessages map (see handleApprove/handleDecline),
+  // deliberately NOT applyApprovalResolutionWrite. The two write shapes
+  // are documented side by side at the sideCardResolution memo.
   const dispatchApprovalDecision = useCallback(
     async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<false | { res: Awaited<ReturnType<typeof callMcpTool>>; sameInvestigation: boolean } | undefined> => {
       // Approval refusal-latch follow-up to CodeRabbit 4973276697: the
@@ -1624,6 +1632,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // CodeRabbit 4962342051: RAR-scoped — a confirmed success records on
       // the matching RETAINED marker even after a newer investigation took
       // over (the map matches by the marker's ref; nothing lands on B).
+      // This is write shape (2) of the sideCardResolution memo — the
+      // inline RAR-scoped map, deliberately NOT applyApprovalResolutionWrite
+      // (no host guard / orphan arm; a confirmed decision is authoritative
+      // for its RAR even onto a retained marker).
       setMessages((prev) => prev.map((msg) =>
         msg.approvalRef?.ref === rarName
           ? { ...msg, approvalResolution: { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email } }
@@ -1813,8 +1825,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // decision handlers both write `approvalResolution` onto the marker
   // message). The name must ALSO match so a marker can never surface
   // another RAR's resolution. The side card stops offering decisions once
-  // resolved. This derivation is DELIBERATELY COUPLED to
-  // applyApprovalResolutionWrite's convergence contract (both key on
+  // resolved. TWO WRITE SHAPES produce that fact, deliberately different:
+  // (1) the live `approval_request_resolved` event goes through
+  // applyApprovalResolutionWrite's full ladder (idempotency-by-name,
+  // canHost guard, orphan-append arm — useChat.ts); (2) the decision
+  // handlers (handleApprove/handleDecline) write an INLINE RAR-scoped map
+  // keyed on `msg.approvalRef?.ref === rarName` — a confirmed server-side
+  // decision is authoritative for its RAR and must record even onto a
+  // retained marker after rotation, so it takes no host guard and no
+  // orphan-append arm. This derivation is DELIBERATELY COUPLED to their
+  // shared convergence contract (both key on
   // marker-ref + resolution-name on ONE message): a resolution that took
   // the orphan-append arm is intentionally NOT surfaced on the card (the
   // card's RAR is not that resolution's RAR); the transcript renders it
