@@ -873,7 +873,7 @@ describe("Chat Integration", () => {
     });
     // Echo the request's own id (the sibling branch above does): a
     // hardcoded id desyncs any handshake/notification response from its
-    // request (ensemble round).
+    // request.
     const generic = opts.otherCall ?? ((body: { id?: number }) => new Response(
       JSON.stringify({ jsonrpc: "2.0", id: body.id ?? 1, result: { content: [{ type: "text", text: "ok" }] } }),
       { status: 200, headers: { "Content-Type": "application/json" } },
@@ -938,7 +938,7 @@ describe("Chat Integration", () => {
 
     // The decision forwarded the FETCHED reviewed-content binding — the
     // read the reviewer saw (kubernaut#2760), never a stream-supplied token.
-    // OCR round-8: the probe waits — the MCP round-trip resolves
+    // The probe waits — the MCP round-trip resolves
     // asynchronously past the two timer advances.
     let approveCall: { params?: { name?: string; arguments?: Record<string, unknown> } } | undefined;
     await waitFor(() => {
@@ -1010,7 +1010,7 @@ describe("Chat Integration", () => {
     });
     // Settle before the negative assertions: a deferred read (a debounced
     // effect after the marker renders) must not slip past a transient
-    // check (OCR round-2).
+    // check.
     await act(async () => {
       vi.advanceTimersByTime(2_000);
       await Promise.resolve();
@@ -1082,7 +1082,13 @@ describe("Chat Integration", () => {
       expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
       expect(screen.getByText("rar-after-malformed")).toBeInTheDocument();
     });
-    // SSE-only flow (no status metadata): no side card, no approval read.
+    // Settle before the negatives: an SSE-only turn never schedules an
+    // approval read, and the settle proves no timer-scheduled side card
+    // lands after the check.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await Promise.resolve();
+    });
     expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
   });

@@ -178,9 +178,12 @@ export function applyApprovalMarkerWrite(
     }
   }
   // Arm 4 — active-message stamp (live-artifact producers; direction
-  // parity with the module's most-recent-match convention).
+  // parity with the module's most-recent-match convention). Agent-only,
+  // like every stamp arm: the producer names its own turn's agent message,
+  // and the guard keeps a convergence target off a user message even if a
+  // tampered snapshot reused the id.
   if (agentMsgId !== undefined) {
-    const activeIdx = messages.findLastIndex((m) => m.id === agentMsgId);
+    const activeIdx = messages.findLastIndex((m) => m.role === "agent" && m.id === agentMsgId);
     if (activeIdx !== -1 && !messages[activeIdx].approvalRef) {
       return stampMarker(activeIdx);
     }
@@ -250,7 +253,8 @@ export function applyApprovalResolutionWrite(
   }
   // Direction parity: the active message is unique by id, but the
   // lookup direction matches the module's most-recent-match convention.
-  const activeIdx = messages.findLastIndex((m) => m.id === agentMsgId);
+  // Agent-only, like every stamp arm above.
+  const activeIdx = messages.findLastIndex((m) => m.role === "agent" && m.id === agentMsgId);
   if (activeIdx !== -1 && canHost(messages[activeIdx])) {
     return stampResolution(activeIdx);
   }

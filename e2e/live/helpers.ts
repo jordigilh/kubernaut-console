@@ -259,7 +259,7 @@ export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<
  * as it did before this helper existed).
  *
  * Returns the presentation status so absence-based probes can decline to
- * judge (ensemble round): "already-panel" (no popover — the healthy panel
+ * judge: "already-panel" (no popover — the healthy panel
  * seat), "panel" (the flip completed), "cannot-present" (a popover exists
  * but the presentation did not complete — rrId unresolved, the control
  * never rendered, or the click→close→remount tail flaked). In the

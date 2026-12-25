@@ -1,6 +1,6 @@
 /**
- * ChatContainer owner-fences integration tests — the four #360 round-18
- * presenter findings carried by the #358-D split (sub-issue #371).
+ * ChatContainer owner-fences integration tests — the #360 presenter
+ * findings carried by the #358-D split (sub-issue #371).
  *
  * Control objectives: FedRAMP AU-2/AU-3 (each decision/selection leaves a
  * distinct, attributable server-side record — a duplicate or

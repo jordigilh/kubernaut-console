@@ -1109,7 +1109,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #406 (OCR round-2): a SECOND RAR on the same RR gets its OWN marker
+  // #406: a SECOND RAR on the same RR gets its OWN marker
   // message — the convergence bail is idempotent only for THIS RAR's
   // marker, so both markers render, both pair with their resolutions, and
   // the side card's resolution derivation stays correct for each.
@@ -1166,7 +1166,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // The side card shows the SECOND (latest) RAR's content.
     expect(screen.getByTestId("approval-side-card")).toHaveTextContent("Second RAR 2");
 
-    // OCR round-3: each RAR's resolution pairs with its OWN marker — the
+    // Each RAR's resolution pairs with its OWN marker — the
     // FIRST RAR's resolution event lands on ITS marker (the second's stays
     // resolution-free), so each side-card resolution derivation stays
     // per-RAR correct.
@@ -1203,7 +1203,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       expect(screen.getByText(/Approved by reviewer@acme.com/i)).toBeInTheDocument();
     });
     // Exactly ONE resolution rendered — PAIRED with rar-two-1's marker
-    // (OCR round-6: assert the pairing, not just the count): the resolution
+    // (assert the pairing, not just the count): the resolution
     // paragraph renders inside rar-two-1's agent row, and rar-two-2's row
     // carries none.
     const resolutionRow = screen.getByText(/Approved by reviewer@acme.com/i).closest(".kn-agent-content")!;
@@ -1361,7 +1361,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       expect(mockCallMcpTool).toHaveBeenCalledWith("kubernaut_get_approval_request", { rar_id: "kubernaut-system/rar-test-denied" }, expect.anything());
     });
     // Settle before the negatives so an asynchronously-denied read cannot
-    // render transient UI after the check (OCR round-3: microtask flushes
+    // render transient UI after the check (microtask flushes
     // alone don't cover timer-scheduled work under fake timers — advance
     // the clock short of the 30s watchdog cadence).
     await act(async () => {
@@ -1434,7 +1434,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => {
       expect(mockCallMcpTool).toHaveBeenCalledWith("kubernaut_get_approval_request", { rar_id: "kubernaut-system/rar-denied-later" }, expect.anything());
     });
-    // Settle before the negatives (OCR round-3 discipline).
+    // Settle before the negatives.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await Promise.resolve();
@@ -1801,6 +1801,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
     });
 
+    // Settle before the negatives: a resolved read must not render
+    // timer-scheduled UI after the check.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await Promise.resolve();
+    });
     expect(screen.queryByText("Approval Required")).not.toBeInTheDocument();
     expect(screen.queryByText(/Production approval required/)).not.toBeInTheDocument();
   });
@@ -2204,6 +2210,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // A's fetch resolves with a card — B must never see it.
     await act(async () => {
       resolveFetch?.(approvalDetailPayload("v1:" + "cc".repeat(32)));
+      await Promise.resolve();
+    });
+    // Settle before the negative: the resolved read must not render
+    // timer-scheduled UI after the check.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
       await Promise.resolve();
     });
     expect(screen.queryByText("Approval Required")).not.toBeInTheDocument();

@@ -2360,7 +2360,7 @@ describe("useChat", () => {
       const agentMsg = result.current.messages.find(m => m.role === "agent")!;
       expect(agentMsg.approvalRef!.ref).toBe("rar-rr-gitops-drift-abc123");
       expect(agentMsg.approvalRef!.source).toBe("live-rar");
-      // "ONLY the marker" (OCR round-3): no resolution and no leftover
+      // "ONLY the marker": no resolution and no leftover
       // approval content rides along.
       expect(agentMsg.approvalResolution).toBeUndefined();
     });
@@ -2431,7 +2431,7 @@ describe("useChat", () => {
       expect(agentMsg.approvalResolution!.decidedBy).toBe("jane.doe@acme.com");
     });
 
-    it("UT-CONSOLE-406-040: a repeated approval_request for the SAME RAR converges — exactly one marker (review finding 2, console#115 either-order race)", async () => {
+    it("UT-CONSOLE-406-040: a repeated approval_request for the SAME RAR converges — exactly one marker (console#115 either-order race)", async () => {
       vi.useRealTimers();
       const { streamA2A: streamFn } = await import("../lib/a2a-client");
       const mockedStream = vi.mocked(streamFn);
@@ -2488,7 +2488,7 @@ describe("useChat", () => {
       expect(lastAgent.approvalRef).toBeUndefined();
     });
 
-    it("UT-CONSOLE-406-041: approval_request_resolved converges onto the MARKER message, not the active turn (review finding 3 — the fetch-appended marker corner)", async () => {
+    it("UT-CONSOLE-406-041: approval_request_resolved converges onto the MARKER message, not the active turn (the fetch-appended marker corner)", async () => {
       vi.useRealTimers();
       const { streamA2A: streamFn } = await import("../lib/a2a-client");
       const mockedStream = vi.mocked(streamFn);
@@ -2559,7 +2559,7 @@ describe("useChat", () => {
       expect(lastAgent.approvalResolution).toBeUndefined();
     });
 
-    it("UT-CONSOLE-406-042: resolution-FIRST ordering converges — the later approval_request marker lands on the resolution's message (OCR round-1, the other #115 direction)", async () => {
+    it("UT-CONSOLE-406-042: resolution-FIRST ordering converges — the later approval_request marker lands on the resolution's message (the other console#115 direction)", async () => {
       vi.useRealTimers();
       const { streamA2A: streamFn } = await import("../lib/a2a-client");
       const mockedStream = vi.mocked(streamFn);
@@ -2658,7 +2658,7 @@ describe("useChat", () => {
       const { isApprovalRequest } = await import("./useChat");
       expect(isApprovalRequest({ reason: "test" })).toBe(false);
       expect(isApprovalRequest({ name: "" })).toBe(false);
-      // Whitespace-only AND whitespace-PADDED (ensemble r2/r3): the raw
+      // Whitespace-only AND whitespace-PADDED: the raw
       // value is consumed verbatim as the candidate key, so a padded name
       // would stamp a marker that can never match the server-owned RAR
       // identity — wrong shape, not a candidate.
@@ -2669,10 +2669,13 @@ describe("useChat", () => {
       expect(isApprovalRequest("not an object")).toBe(false);
     });
 
-    it("UT-CONSOLE-406-087: isApprovalResolution rejects a blank/whitespace/padded name (sibling parity with the request guard — a bad name can never pair with a marker and would render a garbled self-identifying note)", async () => {
+    it("UT-CONSOLE-406-087: isApprovalResolution rejects a blank/whitespace/padded/missing name (sibling parity with the request guard — a bad name can never pair with a marker and would render a garbled self-identifying note)", async () => {
       const { isApprovalResolution } = await import("./useChat");
       expect(isApprovalResolution({ name: "   ", decision: "Approved" })).toBe(false);
       expect(isApprovalResolution({ name: "", decision: "Approved" })).toBe(false);
+      // A MISSING name is the same rejection: the note renders
+      // `Decision <name>` — there is no decision identity without it.
+      expect(isApprovalResolution({ decision: "Approved" } as unknown as { name: string; decision: "Approved" })).toBe(false);
       expect(isApprovalResolution({ name: " rar-1", decision: "Approved" })).toBe(false);
       expect(isApprovalResolution({ name: "rar-1", decision: "Approved" })).toBe(true);
     });

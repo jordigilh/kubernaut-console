@@ -120,7 +120,7 @@ describe("deriveChatHistoryKeys (ADR-014 §2 conversation-keyed drawers)", () =>
     expect(legacy.startsWith(keys.drawerPrefix)).toBe(false);
   });
 
-  it("rollback boundary: a merge-base sweep predicate cannot delete v2 drawers (round 15 A1)", async () => {
+  it("rollback boundary: a merge-base sweep predicate cannot delete v2 drawers", async () => {
     // UT-CONSOLE-CHS-101 — control objective: OWASP ASVS V4.1.2 (client-side
     // data at rest survives reader-version rollback).
     const drawer = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
@@ -222,7 +222,7 @@ describe("discoverMostRecentDrawer (ADR-014 §2 dock-restore rule)", () => {
     expect(discoveredPastFence).not.toBeNull();
     expect(discoveredPastFence!.key).toBe(older!.snapshot);
     // A denied read aborts discovery (fail closed), never guesses — with a
-    // VALID third sibling present (round 16 R16-14: the byte-cap winner is
+    // VALID third sibling present (the byte-cap winner is
     // fenced and the previous winner denied, so a scan that wrongly
     // CONTINUED would find it; with reads enabled it must).
     const CONVERSATION_C = "33333333-3333-4333-8333-333333333333";
@@ -236,7 +236,7 @@ describe("discoverMostRecentDrawer (ADR-014 §2 dock-restore rule)", () => {
     expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
     storage.failRead = undefined;
     // A WRONG-VERSION newer drawer must not mask a valid older sibling.
-    // Round 15 M6: the sibling stays UNFENCED and discovery must RETURN it —
+    // The sibling stays UNFENCED and discovery must RETURN it —
     // removing the version check makes the strictly-newer drawer win.
     // (CONVERSATION_C: a distinct key — CONVERSATION_A's key was fenced above.)
     storage.setItem(`${keys.drawerPrefix}vvvv`, JSON.stringify({ version: 2, conversationId: CONVERSATION_C, savedAt: now, messages: [], draft: "", phase: null, interruptedAtSave: false }));
@@ -276,7 +276,7 @@ describe("discoverMostRecentDrawer (ADR-014 §2 dock-restore rule)", () => {
     const discoveredPastNullMessages = discoverMostRecentDrawer(storage, keys, now);
     expect(discoveredPastNullMessages).not.toBeNull();
     expect(discoveredPastNullMessages!.key).toBe(eligibleOldest!.snapshot);
-    // A legacy v1 key is never a restore candidate (round 15 A1): the
+    // A legacy v1 key is never a restore candidate: the
     // reason is the PREFIX MISMATCH — the drawer prefix excludes it.
     storage.setItem(`${CHAT_HISTORY_PREFIX}${keys.tombstone}:${"b".repeat(64)}`, JSON.stringify({
       version: 1, conversationId: CONVERSATION_D, savedAt: now - 100,
@@ -285,7 +285,7 @@ describe("discoverMostRecentDrawer (ADR-014 §2 dock-restore rule)", () => {
     const discoveredPastLegacy = discoverMostRecentDrawer(storage, keys, now);
     expect(discoveredPastLegacy).not.toBeNull();
     expect(discoveredPastLegacy!.key).toBe(eligibleOldest!.snapshot);
-    // TTL boundary (round 15 A1 probe): exactly-at-TTL is EXPIRED (>=).
+    // TTL boundary: exactly-at-TTL is EXPIRED (>=).
     storage.setItem(eligibleOldest!.snapshot, JSON.stringify({
       version: 1, conversationId: CONVERSATION_D, savedAt: now - CHAT_HISTORY_TTL_MS,
       messages: [], draft: "", phase: null, interruptedAtSave: false,
@@ -390,7 +390,7 @@ describe("retargetKeys (ADR-014 §2: New conversation re-keys the drawer)", () =
     expect(storage.getItem(nextKeys!.snapshot)).not.toBeNull();
   });
 
-  it("ADR-014 §2 (review finding 1b): recordAbandonmentCancelled refuses a FOREIGN conversation's snapshot in this drawer", async () => {
+  it("ADR-014 §2: recordAbandonmentCancelled refuses a FOREIGN conversation's snapshot in this drawer", async () => {
     // The clear-path race: the successor conversation briefly shares the
     // predecessor's drawer. With expectedConversationId set, the marker
     // must not be misfiled into the foreign snapshot.
@@ -753,8 +753,8 @@ describe("validation edge branches", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
     storage.setItem(keys.snapshot, "{}");
     storage.failRead = (key) => key === keys.snapshot;
-    // The denied read alone must trigger the one-time notice (CodeRabbit
-    // round 4: assert immediately, so a later failure cannot mask it).
+    // The denied read alone must trigger the one-time notice —
+    // assert immediately, so a later failure cannot mask it.
     expect(store.load()).toBeNull();
     expect(onDegrade).toHaveBeenCalledTimes(1);
     storage.failRead = undefined;
@@ -1343,7 +1343,7 @@ describe("chat-history fence fail-closed and rotation close (CodeRabbit round 3)
     expect(storage.getItem(successor.snapshot)).toBeNull();
   });
 
-  it("clearAndFenceCurrent proceeds when the fence list holds malformed JSON (round 15 M4)", () => {
+  it("clearAndFenceCurrent proceeds when the fence list holds malformed JSON", () => {
     // UT-CONSOLE-CHS-102 — review 6374708954: a corrupt fence blob must not
     // block pane close. Consistent with the store's lenient fence reader,
     // malformed content is treated as ABSENT and overwritten; only a DENIED
@@ -1367,7 +1367,7 @@ describe("chat-history fence fail-closed and rotation close (CodeRabbit round 3)
 // work against. Control objective: OWASP ASVS V5.1 (data integrity on
 // shared client storage).
 // ---------------------------------------------------------------------------
-describe("drawer ownership lease (round 15 A2)", () => {
+describe("drawer ownership lease", () => {
   const seed = (k: ChatHistoryKeys, savedAt = now) =>
     storage.setItem(k.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt, messages: [{ id: "m1", role: "user", text: "live work", timestamp: 1 }], draft: "", phase: null, interruptedAtSave: false }));
 
@@ -1384,15 +1384,15 @@ describe("drawer ownership lease (round 15 A2)", () => {
     // The peer's own save discipline is unaffected (the harm A2 prevents).
     expect(peer.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "still live", phase: undefined })).toBe(true);
     // The closing tab's OWN claim (if any) is gone, so the peer's own close
-    // is never self-blocked within the lease window. Round 17 R17-1: the
+    // is never self-blocked within the lease window. The
     // peer's claim lives in its EXCLUSIVE key and survives the closing
     // tab's writes untouched (per-claim-key ownership).
     expect(storage.getItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-B`)).not.toBeNull();
     expect(storage.getItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-A`)).toBeNull();
   });
 
-  it("per-tab claims: interleaved refreshes cannot lose a claim (round 17 R17-1)", async () => {
-    // UT-CONSOLE-CHS-135: the round-16 shared map let two tabs that both
+  it("per-tab claims: interleaved refreshes cannot lose a claim", async () => {
+    // UT-CONSOLE-CHS-135: a shared map let two tabs that both
     // read before either writes erase each other's claims (lost update).
     // Per-claim-KEY ownership removes the shared read entirely — a refresh
     // is a single-key setItem, so "both read, then both write" degenerates
@@ -1421,7 +1421,7 @@ describe("drawer ownership lease (round 15 A2)", () => {
     expect(storage.getItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-A`)).not.toBeNull();
   });
 
-  it("claim keys round-trip colon-containing drawer keys (round 17 R17-1 probe)", () => {
+  it("claim keys round-trip colon-containing drawer keys", () => {
     // UT-CONSOLE-CHS-136: the drawer key itself contains colons
     // (v2:principal:session:conversation) — the prune must parse tabId as
     // the segment after the LAST colon, never split(":").
@@ -1437,7 +1437,7 @@ describe("drawer ownership lease (round 15 A2)", () => {
   });
 
   it("an old flat-claims shape is treated as unreadable — fail-safe during a mixed-version window", () => {
-    // UT-CONSOLE-CHS-129 (round 16 R16-3): a `{tabId, at}` claim written by
+    // UT-CONSOLE-CHS-129: a `{tabId, at}` claim written by
     // the previous shape must not parse as an empty map (which would let a
     // new-code tab delete a drawer an old-code peer still owns) — it fails
     // SAFE as unreadable.
@@ -1469,7 +1469,7 @@ describe("drawer ownership lease (round 15 A2)", () => {
     // UT-CONSOLE-CHS-105: a denied claims read must not guess — the peer's
     // work outranks this pane's discard convenience. The skip reason is
     // DISTINCT from the peer case so the operator message never claims a
-    // peer that may not exist (fresh-eyes round 1). Round 17 R17-1: the
+    // peer that may not exist. The
     // read is now an ENUMERATION — denying it (or any claim value read)
     // fails the whole lease check.
     seed(keys);
@@ -1484,7 +1484,7 @@ describe("drawer ownership lease (round 15 A2)", () => {
   });
 
   it("a malformed claim VALUE is dropped — the other claims stay (lenient, tombstone-consistent)", () => {
-    // UT-CONSOLE-CHS-114a (round 17): per-claim values are plain numbers; a
+    // UT-CONSOLE-CHS-114a: per-claim values are plain numbers; a
     // corrupt value is garbage (localStorage writes are atomic in practice,
     // so a torn value implies tampering — leniency matches every other
     // reader). The malformed claim is dropped, the peer's healthy claim
@@ -1542,7 +1542,7 @@ describe("drawer ownership lease (round 15 A2)", () => {
     local.removeCapturedSnapshot(predecessor);
     expect(storage.getItem(predecessor)).not.toBeNull();
     // Without a peer claim the deferred deletion proceeds (remove the
-    // peer's exclusive claim key — round 17 per-claim shape).
+    // peer's exclusive claim key — per-claim shape).
     storage.removeItem(`${CHAT_HISTORY_OWNERS_KEY}:${predecessor}:tab-B`);
     local.removeCapturedSnapshot(predecessor);
     expect(storage.getItem(predecessor)).toBeNull();
@@ -1563,7 +1563,7 @@ describe("drawer ownership lease (round 15 A2)", () => {
   it("claims refresh on every successful write and via the heartbeat accessor", () => {
     // UT-CONSOLE-CHS-111: probe 4 — save, recordAbandonmentCancelled, and
     // refreshOwnClaim all keep the claim inside the lease window
-    // (per-claim-key shape, round 17 R17-1).
+    // (per-claim-key shape).
     seed(keys);
     const store = createChatHistoryStore({ keys, storage, now: clock, tabId: "tab-A" });
     store.save({ conversationId: CONVERSATION_A, messages: [message({ rrId: "rr-1" })], draft: "", phase: undefined });
@@ -1581,7 +1581,7 @@ describe("drawer ownership lease (round 15 A2)", () => {
 
   it("the heartbeat prunes claim keys: stale+absent go, present+stale stays until TTL, >TTL always goes", () => {
     // UT-CONSOLE-CHS-112: probe 13 — bounded growth of the per-claim keys.
-    // Round 17 R17-1: pruning rides the heartbeat (saves never pay the
+    // Pruning rides the heartbeat (saves never pay the
     // enumeration), so the probe drives refreshOwnClaim.
     const absentStale = `${CHAT_HISTORY_DRAWER_PREFIX}gone:stale`;
     const presentStale = `${keys.drawerPrefix}present`;
@@ -1599,7 +1599,7 @@ describe("drawer ownership lease (round 15 A2)", () => {
     expect(storage.getItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-A`)).not.toBeNull();
   });
 
-  it("the prune collects garbage: malformed claim keys and values, and removes the legacy map (round 17 R17-1)", () => {
+  it("the prune collects garbage: malformed claim keys and values, and removes the legacy map", () => {
     // UT-CONSOLE-CHS-137: the prune's defensive branches — a claim key with
     // NO tab segment (separator <= 0), a non-numeric claim VALUE, and the
     // legacy single-key map — are all collected during one heartbeat; the
@@ -2170,7 +2170,7 @@ describe("UT-CONSOLE-CHS-142: CodeRabbit #379 round 1 — provisional fences, sc
     storage.removeItem(`${provisionalKey}${keys.snapshot}`);
   });
 
-  it("CHS-149: a restore into the CURRENT drawer clears the confirmed-discard flag (fresh-eyes round 1)", () => {
+  it("CHS-149: a restore into the CURRENT drawer clears the confirmed-discard flag", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock, tabId: "tab-A" });
     expect(store.clearConversationSnapshot()).toBe("removed"); // discardConfirmed = true
     const captured = { key: keys.snapshot, raw: JSON.stringify({
@@ -2194,14 +2194,14 @@ describe("UT-CONSOLE-CHS-142: CodeRabbit #379 round 1 — provisional fences, sc
 // enumerate (a peer tab's unsaved draft timer). Control objective: FedRAMP
 // AU-2 (audit-record completeness across session termination).
 // ---------------------------------------------------------------------------
-describe("session-wide D9 fence (round 15 M7)", () => {
+describe("session-wide D9 fence", () => {
   const seedDrawerAt = (k: ChatHistoryKeys, savedAt = now) =>
     storage.setItem(k.snapshot, JSON.stringify({ version: 1, conversationId: CONVERSATION_A, savedAt, messages: [], draft: "", phase: null, interruptedAtSave: false }));
 
   it("a fresh session sentinel blocks saves AND loads on an open store (CodeRabbit 4970210626)", () => {
     // UT-CONSOLE-CHS-114: the unsaved-drawer scenario — a store created for
     // a session whose sentinel says "swept" must fail closed on save.
-    // Round-1 restructure: the load() refusal is proven on a FRESH, OPEN
+    // The load() refusal is proven on a FRESH, OPEN
     // store with a seeded drawer (the old cell loaded on the store the
     // rejected save() had already closed, so it passed even with the
     // session-fence check removed); an unfenced control load follows.
@@ -2253,7 +2253,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
   it("the session fence gates discovery; the sentinel is skipped by the scoped/stale sweeps (CodeRabbit 4970210655)", () => {
     // UT-CONSOLE-CHS-117: enumeration treatments — no sweep deletes a fresh
     // sentinel; discovery reads the sentinel as a FENCE before ranking
-    // (round 1): a swept session offers no restore candidate, fenced or
+    // — a swept session offers no restore candidate, fenced or
     // unreadable alike, with an unfenced control and an unreadable probe.
     writeSessionFenceStrict(storage, keys.drawerPrefix, now);
     expect(discoverMostRecentDrawer(storage, keys, now)).toBeNull();
@@ -2287,7 +2287,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     expect(storage.getItem(foreign)).not.toBeNull();
   });
 
-  it("removeSessionDrawers deletes its own session's sentinel; the deferred draft window is receipted", () => {
+  it("removeSessionDrawers deletes its own session's sentinel; the deferred draft window is bounded", () => {
     // UT-CONSOLE-CHS-119: the auth-session-replaced path tombstones every
     // existing key (D8) and takes the sentinel with it.
     writeSessionFenceStrict(storage, keys.drawerPrefix, now);
@@ -2306,7 +2306,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     storage.failOn = undefined;
   });
 
-  it("exact-TTL boundary is expired for the sweeps too (round 15 A1 probe)", () => {
+  it("exact-TTL boundary is expired for the sweeps too", () => {
     // UT-CONSOLE-CHS-121: `now - savedAt === CHAT_HISTORY_TTL_MS` is EXPIRED
     // (>= semantics) for sweepExpiredChatHistory, matching discovery.
     storage.setItem(keys.snapshot, JSON.stringify({
@@ -2317,7 +2317,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     expect(storage.getItem(keys.snapshot)).toBeNull();
   });
 
-  it("dual-prefix enumeration fails closed under a denied verify (round 15 A1 probe)", () => {
+  it("dual-prefix enumeration fails closed under a denied verify", () => {
     // UT-CONSOLE-CHS-122: a v1 legacy leftover AND a v2 drawer are BOTH
     // enumerated; a denied verify-read of either fails the sweep.
     const legacyKey = `${CHAT_HISTORY_PREFIX}${keys.tombstone}:${"a".repeat(64)}`;
@@ -2332,7 +2332,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     expect(storage.getItem(keys.snapshot)).toBeNull();
   });
 
-  it("the closed-store idempotent short-circuit is claim-independent (round 15 A2 probe 12 + round 16 R16-5)", () => {
+  it("the closed-store idempotent short-circuit is claim-independent", () => {
     // UT-CONSOLE-CHS-123: a closed store with NO confirmed discard still
     // runs the gated discard (write closure is not deletion — an absent
     // target is a no-op success); after a CONFIRMED discard the repeat
@@ -2342,13 +2342,13 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     store.close();
     expect(store.clearConversationSnapshot()).toBe("removed");
     // Confirmed now: a foreign claim cannot make the repeat report failure
-    // (per-claim-key shape, round 17).
+    // (per-claim-key shape).
     storage.setItem(`${CHAT_HISTORY_OWNERS_KEY}:${keys.snapshot}:tab-B`, String(now));
     expect(store.clearConversationSnapshot()).toBe("removed");
     expect(store.clearAndFenceCurrent()).toBe("removed");
   });
 
-  it("a fence-read closure is not a deletion — the discard still runs (round 16 R16-5)", () => {
+  it("a fence-read closure is not a deletion — the discard still runs", () => {
     // UT-CONSOLE-CHS-130: a temporary fence-read failure closes the store
     // mid-save WITHOUT deleting the drawer; after storage recovers, the
     // explicit discard must still remove it — never a false "removed" that
@@ -2403,7 +2403,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
   it("a claim write keeps entries whose existence cannot be verified", () => {
     // UT-CONSOLE-CHS-126: the prune's existence probe is denied for ANOTHER
     // tab's stale claim — the entry survives the prune (never drop what you
-    // cannot verify), while this tab's claim is written. Round 17: pruning
+    // cannot verify), while this tab's claim is written. Pruning
     // rides the heartbeat, so the probe drives refreshOwnClaim.
     const otherKey = `${keys.drawerPrefix}unverifiable`;
     const otherClaim = `${CHAT_HISTORY_OWNERS_KEY}:${otherKey}:tab-X`;
@@ -2426,7 +2426,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     expect(store.save({ conversationId: CONVERSATION_A, messages: [message()], draft: "", phase: undefined })).toBe(true);
   });
 
-  it("a failed predecessor cleanup retains the key — the next discard covers BOTH (round 16 R16-13)", () => {
+  it("a failed predecessor cleanup retains the key — the next discard covers BOTH", () => {
     // UT-CONSOLE-CHS-131: terminal rotation saved drawer B but removing the
     // predecessor A FAILED; the key must stay tracked so the next explicit
     // discard (lease-gated) retries it alongside the current key instead of
@@ -2446,7 +2446,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     // A is still at rest AND retained; B is the current write key.
     expect(storage.getItem(predecessor)).not.toBeNull();
     expect(store.peekDiscardTargetKey()).toBe(predecessor);
-    // Round 17 coverage margin (probes the retained-set idempotence and the
+    // Coverage margin (probes the retained-set idempotence and the
     // capture/restore guards): re-marking the SAME key does not duplicate
     // it; a closed store refuses capture; restoring a null raw is a no-op.
     store.markRetainedSnapshot(predecessor);
@@ -2462,7 +2462,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     expect(storage.getItem(successor.snapshot)).toBeNull();
   });
 
-  it("the heartbeat refreshes the RETAINED drawer's claim too (round 16 R16-16)", () => {
+  it("the heartbeat refreshes the RETAINED drawer's claim too", () => {
     // UT-CONSOLE-CHS-132: after a failed rotation the predecessor is the
     // retained drawer at rest; the heartbeat must keep ITS claim fresh so
     // another tab cannot discard the only saved copy.
@@ -2472,7 +2472,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     store.retainCurrentSnapshot();
     store.close();
     // Age the claim; the heartbeat refreshes the retained key (per-claim
-    // shape, round 17).
+    // shape).
     const claimKey = `${CHAT_HISTORY_OWNERS_KEY}:${predecessor}:tab-A`;
     storage.setItem(claimKey, String(now - CHAT_HISTORY_OWNER_LEASE_MS - 1));
     store.refreshOwnClaim();
@@ -2481,7 +2481,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
 
   it("an unverified (claim-read-refused) discard retains the old key — the next Close retries it (A-6)", async () => {
     // UT-CONSOLE-CHS-140 (architecture review 6383678582 A-6, pinning the
-    // round-16 retained-set semantics): New conversation after a
+    // retained-set semantics): New conversation after a
     // skipped-unreadable discard must RETAIN the predecessor key so the
     // next explicit discard retries it — otherwise the old drawer could
     // restore on reload despite a later successful Close. The hook's
@@ -2510,7 +2510,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     expect(storage.getItem(successor.snapshot)).toBeNull();
   });
 
-  it("quota-blocked cleanup reclaims via the sweep, then writes the fence (round 16 R16-4)", () => {
+  it("quota-blocked cleanup reclaims via the sweep, then writes the fence", () => {
     // UT-CONSOLE-CHS-133: a full origin rejects the sentinel write — the
     // sweep runs FIRST (reclaiming the condemned drawers' space), the fence
     // write retries, and cleanup succeeds. Non-quota denials never sweep.
@@ -2524,7 +2524,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
       storage.quotaOn = undefined;
       sweepScopedChatHistory(storage, { mode: "all", now });
     });
-    // Quota path: reclaim sweep + window sweep (round 17 R17-2) = exactly 2.
+    // Quota path: reclaim sweep + window sweep = exactly 2.
     expect(sweepCount).toBe(2);
     expect(storage.getItem(condemned)).toBeNull();
     expect(storage.getItem(sessionFenceKeyOf(keys.drawerPrefix))).not.toBeNull();
@@ -2550,7 +2550,7 @@ describe("session-wide D9 fence (round 15 M7)", () => {
     storage.failOn = undefined;
   });
 
-  it("a drawer saved into the quota-recovery window is removed by the second sweep (round 17 R17-2)", () => {
+  it("a drawer saved into the quota-recovery window is removed by the second sweep", () => {
     // UT-CONSOLE-CHS-134: the reclaim sweep runs BEFORE the fence exists; a
     // peer save landing in that window persists a drawer the sweep never
     // enumerated. After the fence is established, cleanup sweeps AGAIN —
@@ -2600,8 +2600,7 @@ describe("unreadable-fence degradation (CodeRabbit round 5)", () => {
     const onDegrade = vi.fn();
     const store = createChatHistoryStore({ keys, storage, now: clock, onDegrade });
     storage.failRead = (key) => key === CHAT_HISTORY_TOMBSTONE_KEY;
-    // Every operation is refused fail-closed. Order matters (round-5
-    // implementation review): record runs BEFORE save — save's refusal
+    // Every operation is refused fail-closed. Order matters: record runs BEFORE save — save's refusal
     // closes the store, and a closed store's record short-circuits at the
     // closed guard, never reaching its own fence branches.
     expect(store.load()).toBeNull();
@@ -2645,7 +2644,7 @@ describe("unreadable-fence degradation (CodeRabbit round 5)", () => {
   });
 
   it("the PRE-write save fence branch is exercised on its own: refused, closed, degraded once", () => {
-    // Round-2 confirmation finding: in the combined cell above, record runs
+    // In the combined cell above, record runs
     // before save and its refusal closes the store — save's own pre-write
     // fence branch never runs there. This cell exercises it on a FRESH
     // store whose first and only operation is a save against an unreadable
@@ -2712,7 +2711,7 @@ describe("listDiscardTargetKeys (R18-5 multi-target view)", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const predecessor = "kubernaut-console-history-v2:p:s:deadbeef";
     store.markRetainedSnapshot(predecessor);
-    // Round 16 R16-13: retainCurrentSnapshot ADDS the current key to the set
+    // retainCurrentSnapshot ADDS the current key to the set
     // without reading its raw (a denied read must not drop it).
     store.retainCurrentSnapshot();
     expect(store.peekDiscardTargetKey()).toBe(predecessor); // single-target: would MISS the current key
@@ -2871,7 +2870,7 @@ describe("readChatHistoryDrawer (#389 strand 1 — non-destructive read; load()'
     writeChatHistoryTombstone(storage, keys.snapshot, now);
     expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "no-match" });
     clearChatHistoryTombstone(storage, keys.snapshot);
-    // Session sentinel (post-impl review finding 4): a swept session never
+    // Session sentinel: a swept session never
     // presents — unavailable, never a guess.
     writeSessionFenceStrict(storage, keys.drawerPrefix, now);
     expect(readChatHistoryDrawer(storage, keys, now)).toEqual({ outcome: "unavailable" });

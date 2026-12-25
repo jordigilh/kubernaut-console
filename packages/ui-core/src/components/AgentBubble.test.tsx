@@ -78,7 +78,7 @@ describe("AgentBubble", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-BUBBLE-016: renders a self-identifying resolution note WITHOUT a marker (the orphan convergence fallback, OCR round-3)", () => {
+  it("UT-CONSOLE-BUBBLE-016: renders a self-identifying resolution note WITHOUT a marker (the orphan convergence fallback)", () => {
     const msg: ChatMessage = {
       id: "1", role: "agent", text: "Remediation requires approval.", timestamp: Date.now(),
       approvalResolution: { name: "kubernaut-system/rar-orphan-1", decision: "Approved", decidedBy: "jane.doe@acme.com" },
@@ -91,7 +91,7 @@ describe("AgentBubble", () => {
     expect(note).toHaveTextContent("Decision kubernaut-system/rar-orphan-1: Approved by jane.doe@acme.com.");
   });
 
-  it("UT-CONSOLE-BUBBLE-018: the resolution note renders WITHOUT a decidedBy (boundary: the optional-attribution branch, ensemble r3)", () => {
+  it("UT-CONSOLE-BUBBLE-018: the resolution note renders WITHOUT a decidedBy (boundary: the optional-attribution branch)", () => {
     const msg: ChatMessage = {
       id: "1", role: "agent", text: "Remediation requires approval.", timestamp: Date.now(),
       approvalResolution: { name: "kubernaut-system/rar-auto-1", decision: "Expired" },

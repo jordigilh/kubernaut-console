@@ -173,7 +173,7 @@
   --kn-chat-btn-primary-hover: #006064;
   --kn-chat-btn-danger-bg: #B91C1C;
   --kn-chat-btn-danger-fg: #FFFFFF;
-  /* Grounded round-11 (CR7, CodeRabbit): the informational note's muted
+  /* the informational note's muted
      ink — DECLARED here (it was only ever a dead fallback before, giving
      ~2.4:1 on dark). Light #6A6E73 measures ~5.1:1 on the white surface. */
   --kn-chat-muted: #6A6E73;
@@ -217,7 +217,7 @@
        mid-cycle text contrast would drop to ~3.05:1 on the dark header. */
     --kn-chat-status-warning-glow: rgba(252, 211, 77, 0.25);
     --kn-chat-tooltip-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
-    /* Grounded round-11 (CR7): dark muted ink for the informational
+    /* dark muted ink for the informational
        note — #A5B5CA (the welcome-body value) measures >=4.5:1 on the
        #182334 surface; the 8% muted overlay keeps the panel distinct
        from the danger surface. */
@@ -294,7 +294,7 @@
   --kn-chat-btn-primary-hover: #006064;
   --kn-chat-btn-danger-bg: #B91C1C;
   --kn-chat-btn-danger-fg: #FFFFFF;
-  /* Grounded round-11 (CR7): shell-toggle light — same values as the
+  /* shell-toggle light — same values as the
      .kn-chat light block (the data-theme blocks override the OS
      preference per the structure note above). */
   --kn-chat-muted: #6A6E73;
@@ -351,7 +351,7 @@
   --kn-chat-btn-primary-hover: #79E1DB;
   --kn-chat-btn-danger-bg: #FF9A9A;
   --kn-chat-btn-danger-fg: #2A1518;
-  /* Grounded round-11 (CR7): shell-toggle dark — same values as the
+  /* shell-toggle dark — same values as the
      media dark block (#A5B5CA measures >=4.5:1 on #182334). */
   --kn-chat-muted: #A5B5CA;
   --kn-chat-muted-bg: rgba(165, 181, 202, 0.08);
@@ -875,7 +875,7 @@
   font-size: 0.75rem;
   color: var(--kn-chat-danger);
 }
-/* Grounded round-9: the informational note treatment — the same banner
+/* The informational note treatment — the same banner
    shape as the error, but muted: the restored-terminal notice names an
    honest limitation, not a failure (WCAG 4.1.3 politeness mirrors the
    visual distinction). */

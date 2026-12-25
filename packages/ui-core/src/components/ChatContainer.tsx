@@ -100,7 +100,7 @@ export const APPROVAL_RESYNC_INTERVAL_MS = 30_000;
 /** Per-RR bound for the resync watchdog: stops even if nothing ever lands. */
 export const APPROVAL_PICKUP_WATCHDOG_MS = 600_000;
 
-// Grounded round-10: ONE literal for the blocked-session message — the
+// ONE literal for the blocked-session message — the
 // presenter's persistent banner and the keyboard-path setError share it so
 // the two adjacent alerts can never drift apart.
 const followupBlockedMessage = (reason: string): string => `The follow-up session is unavailable (${reason}).`;
@@ -688,7 +688,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
   const sessionResetRef = useRef<Set<string>>(new Set(restoredRrIds));
   // When a restored rrId is re-referenced on the live stream, re-enable its
-  // one-shot terminal reset (D10 round-5 amendment) — exactly once per id,
+  // one-shot terminal reset — exactly once per id,
   // so returning to a completed live RR does not re-arm its consumed reset.
   const resetReArmedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -836,7 +836,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }
   }, []);
 
-  // Grounded round-11 (O3): the shared dispatch tail. Clears the composer,
+  // The shared dispatch tail. Clears the composer,
   // anchors the scroll, restores the draft when the send did NOT dispatch
   // (pre-dispatch bail: rate limit, stale lifecycle, the SI-10 byte
   // refusal) AND when the dispatch REJECTS (wired-callback failures —
@@ -891,7 +891,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setRestoredReadOnly(false);
         setCurrentPhase(undefined);
       }
-      // Grounded round-11 (O3): ONE dispatch tail — the follow-up and A2A
+      // ONE dispatch tail — the follow-up and A2A
       // branches share dispatchWithDraftRestore (clear, scroll, draft
       // restore on pre-dispatch bail AND on rejection, diagnosable error
       // logging) so the contract cannot drift between siblings.
@@ -911,7 +911,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setRestoredReadOnly(false);
       setCurrentPhase(undefined);
     }
-    // Grounded round-11 (O3): the A2A sibling routes through the SAME
+    // The A2A sibling routes through the SAME
     // dispatchWithDraftRestore — one contract, two branch-specific
     // messages.
     dispatchWithDraftRestore(
@@ -2134,7 +2134,7 @@ export interface PaneOwnerHandle {
   /** Reload-restored panes project cached provenance (D10). */
   restored: boolean;
   /**
-   * #373 cutover (round-7 MAJOR): the operator has SENT at least one
+   * #373 cutover: the operator has SENT at least one
    * message in THIS pane's transcript (a seeded-but-unsent draft is input,
    * not a message). The chat-surface host's D4b supersede-close consumes
    * this: a session with user content is never an "empty duplicate" and is
@@ -2221,7 +2221,7 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
   }, [store]);
   const lastAgentText = owner.messages.findLast((m) => m.role === "agent")?.text;
   const restored = owner.restoredReadOnly;
-  // #373 cutover (round-7 MAJOR): user-content projection — a sent message
+  // #373 cutover: user-content projection — a sent message
   // makes a session NON-discardable for the host's D4b supersede-close.
   const hasUserContent = owner.messages.some((m) => m.role === "user");
   useEffect(() => {
@@ -2549,7 +2549,7 @@ export function ChatPresenter() {
           {followupBlockedMessage(followupBlocked)}
         </div>
       )}
-      {/* Grounded round-9: the restored-terminal notice is INFORMATIONAL
+      {/* The restored-terminal notice is INFORMATIONAL
           ("reload-safe restoration is not yet available") — a polite note,
           never the assertive error alert reserved for the blocked-session
           error above (WCAG 4.1.3; AU-2 presentation adjunct). */}

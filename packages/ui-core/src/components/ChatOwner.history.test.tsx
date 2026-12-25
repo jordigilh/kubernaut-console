@@ -413,7 +413,7 @@ it("IT-CONSOLE-406-082: a restored marker + live SSE marker for the SAME RAR con
   expect(screen.getByText(/Restored-marker approval still pending/i)).toBeInTheDocument();
 });
 
-// Round-2 review finding: owners without history (page-memory, degraded
+// Owners without history (page-memory, degraded
 // storage, hosts without authSession) must never show restored notices or
 // block actions — read-only applies only to actually-restored conversations.
 it("IT-CONSOLE-167-010: an owner with no restored history is not read-only and shows no draft notice", async () => {
@@ -450,7 +450,7 @@ it("IT-CONSOLE-167-012: live re-reference of a restored rrId re-enables the term
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
   // #397: the terminal composer drives the follow-up session — stub the
   // global fetch so its MCP wire is observable and off the network.
-  // Grounded round-7 (F4): the shared followupFetchStub.
+  // The shared followupFetchStub.
   const followupStub = followupFetchStub({ sessionId: "sess-fu", answer: { rr_id: "fixture/rr-1", answer: "as of terminal" } });
   vi.stubGlobal("fetch", followupStub.fetchMock);
   const followupRequests = followupStub.requests;
@@ -566,7 +566,7 @@ it("IT-CONSOLE-167-014 (re-pinned): same-pane RR succession via New conversation
   vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
   let status: Parameters<typeof subscribeRRStatus>[1] | undefined;
   vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => { status = options; return new Promise(() => {}); });
-  // Grounded round-7 (F4): the shared followupFetchStub (scope B session).
+  // The shared followupFetchStub (scope B session).
   const followupStub = followupFetchStub({ sessionId: "sess-fu-b", answer: { rr_id: "fixture/rr-2", answer: "as of B terminal" } });
   vi.stubGlobal("fetch", followupStub.fetchMock);
   const followupRequests = followupStub.requests;

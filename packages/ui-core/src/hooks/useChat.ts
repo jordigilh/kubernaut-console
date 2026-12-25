@@ -351,7 +351,7 @@ export interface ChatHistoryIntegration {
    */
   onPeerKept?: () => void;
   /**
-   * Round 15 A2 fresh-eyes: a later SUCCESSFUL discard clears the peer-kept
+   * A later SUCCESSFUL discard clears the peer-kept
    * notice — the banner must not outlive the drawer it described.
    */
   onPeerKeptReset?: () => void;
@@ -697,21 +697,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
      * True once the send is DISPATCHED (the placeholder agent message is
      * published and the wire call/stream begun); false on the pre-dispatch
      * bails (stale lifecycle, no context, the 500ms rate limit) AND on the
-     * follow-up oversize refusal — which per the round-9 corpus ruling
-     * (#394 §8: unsent text is not captured) fires BEFORE publication: no
-     * user bubble, the typed refusal in the error note, the draft restored
-     * by the dispatch contract. #397 (post-implementation review, async-lifecycle
-     * finding 4): the follow-up submit path restores the draft on false so
-     * the typed question is never silently lost.
+     * follow-up oversize refusal — which per #394 §8 (unsent text is not
+     * captured) fires BEFORE publication: no user bubble, the typed refusal
+     * in the error note, the draft restored by the dispatch contract. The
+     * follow-up submit path restores the draft on false so the typed
+     * question is never silently lost.
      */
     if (!(authCtx?.lifecycle?.isCurrent() ?? true)) return false;
     if (!canSendMessage()) {
       setError(FRESH_CONTEXT_ERROR);
       return false;
     }
-    // Grounded round-9 (corpus ruling — #394 §8 owner disposition, ratified
-    // in PR #396's closure record: "unsent composer text is not captured by
-    // design"): the SI-10 byte budget gates BEFORE any publication and
+    // Per #394 §8 (owner disposition, ratified in PR #396's closure
+    // record: "unsent composer text is not captured by design"): the SI-10
+    // byte budget gates BEFORE any publication and
     // BEFORE the rate-limit budget. An oversize follow-up question never
     // reaches the wire, so it is UNSENT text — no user bubble, no transcript
     // exchange; the AC-6 typed refusal renders as the error note with the
@@ -784,8 +783,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       const controller = new AbortController();
       abortRef.current = controller;
       try {
-        // Grounded round-8 (connectionStatus parity): the follow-up wire
-        // exchange manages connectionStatus like every sibling send path —
+        // The follow-up wire exchange manages connectionStatus like every
+        // sibling send path —
         // "connected" while the round-trip is in flight, "idle" when the
         // OWNING send settles (the finally's ownership check keeps a
         // superseded send from clobbering its successor's status).
@@ -793,8 +792,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // The per-send signal is wired INTO the wire
         // request — a superseding send or cancelStream aborts the in-flight
         // request itself, not merely the result.
-        // Grounded round-8 (dedup): ONE helper owns the callTool round-trip —
-        // the try/catch, the fence-first catch (round-7 F11: only a CURRENT,
+        // ONE helper owns the callTool round-trip —
+        // the try/catch, the fence-first catch (only a CURRENT,
         // non-aborted failure settles the placeholder; aborted/retired
         // returns "fenced" and the finally's ownership logic settles its own
         // placeholder), and the error-message normalization. The first call
@@ -803,13 +802,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const callFollowupQuery = (): Promise<McpResult | "settled"> =>
           client.callTool("kubernaut_followup_query", { rr_id: rrId, question: text }, { signal: controller.signal })
             .catch((err: unknown): McpResult | "settled" => {
-              // Fences first (round-7 F11): an aborted (superseded/
+              // Fences first: an aborted (superseded/
               // cancelled) or retired send settles via the finally's
               // ownership logic — its placeholder gets the "not delivered"
               // note, never the failure text.
               if (controller.signal.aborted) return "settled";
               if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return "settled";
-              // Grounded round-8: a wired callback can throw a non-Error —
+              // A wired callback can throw a non-Error —
               // normalize so the outcome contract always carries a string.
               const message = err instanceof Error ? err.message : String(err);
               onOutcome?.({ kind: "error", message });
@@ -822,14 +821,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (outcome === "settled") return true;
           result = outcome;
         }
-        // Grounded round-10: ONE dead-send fence helper — the three copies
+        // ONE dead-send fence helper — the three copies
         // (post-first-call, pre-retry, post-retry) cannot drift.
         const isDeadSend = (): boolean =>
           controller.signal.aborted
           || !(authCtx?.lifecycle?.isCurrent() ?? true)
           || !isCurrentConversation();
-        // Fences BEFORE the adopt-and-continue (post-implementation review,
-        // async-lifecycle finding 3): an aborted or retired send never
+        // Fences BEFORE the adopt-and-continue: an aborted or retired send never
         // adopts a session and never re-dispatches after a cancel — the
         // reuse check below must not run on a dead send.
         if (isDeadSend()) return true;
@@ -886,7 +884,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return true;
         }
         onOutcome?.({ kind: "answered" });
-        // Grounded round-5: parseFollowupQueryResult extracts the server's
+        // parseFollowupQueryResult extracts the server's
         // asOfTerminal marker — surface it under the answer instead of
         // discarding it (the audit trail's "Context as of" is the
         // record-side home; this is the chat-side honesty).
@@ -896,8 +894,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         });
         return true;
       } finally {
-        // Ownership check (post-implementation review, async-lifecycle
-        // finding 1): settle isStreaming ONLY when this send still owns the
+        // Ownership check: settle isStreaming ONLY when this send still owns the
         // shared abortRef AND was not aborted — a superseding send (newer
         // controller in abortRef) or cancelStream (settles itself) must not
         // have a late follow-up finally clear the flag mid-stream.
@@ -914,7 +911,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             m.id === agentMsgId && m.isStreaming
               ? { ...m, isStreaming: false, text: m.text || "The follow-up question was not delivered." }
               : m));
-          // Grounded round-9/11 (CR3): a send that ends non-owner because
+          // A send that ends non-owner because
           // the LIFECYCLE RETIRED mid-flight (no supersede, no cancelStream)
           // strands the hook-level state — nothing else will reset it. The
           // reset requires CONTROLLER OWNERSHIP TOO: a late send from a
@@ -1168,7 +1165,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       update: (u: Partial<ChatMessage>) => void,
       target: { agentMsgId: string },
     ) => {
-      // Turn fence (review-loop sibling sweep): a stale status event
+      // Turn fence: a stale status event
       // (rotated conversation, retired auth) must mutate NOTHING and raise
       // NOTHING into the live turn — not just the approval branches.
       // Mutations through `update` were always fenced by updateAgent's own
@@ -1681,11 +1678,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // peer-kept notice. `skipped-unreadable` — claims could not be read;
     // the reset proceeds with the storage-degradation notice (no peer is
     // known to exist). Only `failed` aborts. A successful `removed` clears
-    // any stale peer-kept notice (fresh-eyes: the banner must not outlive
+    // any stale peer-kept notice (the banner must not outlive
     // the drawer it described).
     const discard = history?.store.clearConversationSnapshot();
     if (discard === "failed") {
-      // Review round-2 finding 3: a denied snapshot removal must surface,
+      // A denied snapshot removal must surface,
       // not vanish — the local transcript is already wiped but the drawer
       // stays at rest (it would restore on reload), so the operator is
       // told to retry. (The fresh-context allocation failure below keeps

@@ -47,7 +47,7 @@ export interface ChatHistoryScopeKeys {
   /** Tombstone scope hash: sha256(json([source, principal])). */
   tombstone: string;
   /**
-   * This session's drawer segment (ADR-014 §2, round 15 A1):
+   * This session's drawer segment (ADR-014 §2):
    * `${CHAT_HISTORY_DRAWER_PREFIX}${tombstone}:${sessionHash}:` — every
    * conversation drawer of this {source, principal, session} scope starts
    * with it. The legacy pre-drawer snapshot key lacks the trailing
@@ -135,7 +135,7 @@ export async function derivePrincipalHash(source: string, principal: string): Pr
 
 /**
  * A history-namespace key: legacy v1 (pre-upgrade leftovers) or a v2
- * drawer/sentinel key. Sweeps enumerate BOTH prefixes (round 15 A1): legacy
+ * drawer/sentinel key. Sweeps enumerate BOTH prefixes: legacy
  * entries are swept as normal namespace members (ADR-014 migration
  * boundary), drawers under their own prefix.
  */
@@ -341,7 +341,7 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
  * finite savedAt, message array, draft, phase, interruptedAtSave) — shared
  * with discovery so a drawer load() would REJECT can never WIN ranking and
  * then poison the restore with a paneless dock (an older eligible sibling
- * must win instead). Round 16: the DECISION-FIELD rejection
+ * must win instead). The DECISION-FIELD rejection
  * (RESTORE_REJECTED_KEYS via projectRestoredMessage) is part of the shared
  * predicate, so a tampered workflowOptions snapshot cannot outrank a
  * restorable sibling either. TTL/skew windows and fence checks stay at
@@ -426,7 +426,7 @@ function writeTombstones(storage: ChatHistoryStorage, entries: TombstoneEntry[])
  * sweep is rare and bounded by the partition count) and propagates storage
  * failures so a sweep never deletes snapshots it could not fence. Reads are
  * strict too: a denied read aborts the write rather than replacing the
- * existing fence list with an empty one. Round 15 M4 exception: MALFORMED
+ * existing fence list with an empty one. Exception: MALFORMED
  * fence JSON is treated as absent (matching the lenient readers), so a
  * corrupt blob is overwritten instead of bricking every fence write.
  */
@@ -466,7 +466,7 @@ export function writeChatHistoryTombstone(storage: ChatHistoryStorage, hash: str
 // PER-TAB claim stored in a key the acting tab EXCLUSIVELY owns
 // (`${CHAT_HISTORY_OWNERS_KEY}:${drawerKey}:${tabId}`) — there is no shared
 // map to read-modify-write, so two tabs interleaving their updates can
-// never erase each other's claims (the round-16 shared-map shape lost
+// never erase each other's claims (a shared map loses
 // claims to a last-write-wins race). A discard first checks for a
 // FRESH PEER claim and — when one exists — skips BOTH
 // the delete and the fence (a kept drawer needs no fence; fencing it would
@@ -654,7 +654,7 @@ function claimKeyOf(drawerKey: string, tabId: string): string {
  * changes, Suspense) so a remounted same-tab owner never mistakes its own
  * ≤lease-old claim for a peer's. sessionStorage-denied contexts fall back
  * to an in-memory per-page-load id — degraded mode, data-preserving
- * direction (receipted in review replies).
+ * direction.
  *
  * R18-6 (CodeRabbit 4956070415 / architecture review 6383678582 A-4): an
  * opener-created tab INHERITS the opener's sessionStorage, so a bare
@@ -745,7 +745,7 @@ function readClaimsFor(storage: ChatHistoryStorage, drawerKey: string): Array<{ 
 }
 
 /**
- * Round 17 R17-1: the single-key MAP format written by earlier commits on
+ * the single-key MAP format written by earlier commits on
  * this unreleased branch. It never shipped, but if present (a mixed-format
  * window) a discard must not guess: treat it as UNREADABLE — fail-safe for
  * the peer whose claims we cannot interpret.
@@ -759,7 +759,7 @@ function legacyOwnersMapPresent(storage: ChatHistoryStorage): boolean {
 }
 
 /**
- * Bounded growth (round 17 R17-1): claims are tiny per-(drawer, tab) keys
+ * Bounded growth: claims are tiny per-(drawer, tab) keys
  * but nothing else removes them, so the dock HEARTBEAT prunes (bounded
  * cadence, no throttle needed; saves never pay the enumeration). Claims
  * older than the history TTL go; claims whose drawer no longer exists go
@@ -818,7 +818,7 @@ function pruneClaims(storage: ChatHistoryStorage, now: number): void {
 }
 
 /** Best-effort claim refresh after a successful drawer write — this tab's
- * EXCLUSIVE key only (round 17 R17-1: no shared map, no lost updates). */
+ * EXCLUSIVE key only (no shared map, no lost updates). */
 function refreshClaim(storage: ChatHistoryStorage, key: string, tabId: string, now: number): void {
   try {
     storage.setItem(claimKeyOf(key, tabId), String(now));
@@ -861,7 +861,7 @@ function leaseDecision(storage: ChatHistoryStorage, key: string, tabId: string, 
 // with exactly two segments (`<drawerPrefix minus trailing colon>`), value
 // `{"kind":"session-fence","at":<ms>}`, written STRICTLY (fence-first)
 // BEFORE the sweeps so a write failure fails cleanup before any deletion —
-// with the round 16 R16-4 quota exception: a full origin reclaims via the
+// with the quota exception: a full origin reclaims via the
 // sweep first, then retries the fence (writeSessionFenceThenSweep).
 // Enumeration treatment (per consumer, review-verified):
 //  - sweepScopedChatHistory (both modes) and sweepStalePartitions SKIP
@@ -870,7 +870,7 @@ function leaseDecision(storage: ChatHistoryStorage, key: string, tabId: string, 
 //  - sweepExpiredChatHistory hosts the sentinel-TTL branch: expired or
 //    malformed sentinels are doomed with the sweep's fail-closed
 //    discipline; fresh foreign-session sentinels stay.
-//  - removeSessionDrawers DELETES its own session's sentinel (receipted:
+//  - removeSessionDrawers DELETES its own session's sentinel:
 //    the per-key D8 tombstones cover re-saves of existing keys; the
 //    residual unsaved-draft window is bounded by the successor's mount
 //    sweeps and the sentinel's TTL expiry).
@@ -895,7 +895,7 @@ export function writeSessionFenceStrict(storage: ChatHistoryStorage, drawerPrefi
 }
 
 /**
- * Round 16 R16-4 + Round 17 R17-2 (CodeRabbit): fence-first cleanup with
+ * Fence-first cleanup with
  * QUOTA recovery. On a quota error the strict fence write cannot land while
  * the condemned drawers still occupy the space — so the SWEEP runs first
  * (its own quota recovery reclaims the room, exactly as the merge base did),
@@ -903,7 +903,7 @@ export function writeSessionFenceStrict(storage: ChatHistoryStorage, drawerPrefi
  * cleanup reports success. NON-quota denials stay fail-closed: the throw
  * propagates without sweeping anything. The sweep closure runs EXACTLY once
  * on the normal path (fence written, then sweep).
- * Round 17 R17-2: after the fence is established on the QUOTA path, the
+ * after the fence is established on the QUOTA path, the
  * sweep runs a SECOND time — the reclaim sweep executed before the fence
  * existed, so a peer's save landing in that window persisted a drawer the
  * sweep never enumerated; the fence blocks FUTURE saves (and any save
@@ -1111,7 +1111,7 @@ export function sweepScopedChatHistory(storage: ChatHistoryStorage, options: Swe
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
     if (!key || !isHistoryNamespaceKey(key)) continue;
-    if (isSessionFenceKey(key)) continue; // round 15 M7: sentinels survive; the TTL sweep owns their expiry
+    if (isSessionFenceKey(key)) continue; // sentinels survive; the TTL sweep owns their expiry
     if (options.mode === "restricted") {
       const segment = principalSegmentOf(key);
       if (segment !== undefined && segment !== options.principalHash) {
@@ -1167,7 +1167,7 @@ export function sweepExpiredChatHistory(storage: ChatHistoryStorage, now: number
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
     if (!key || !isHistoryNamespaceKey(key)) continue;
-    // Round 15 M7: the sentinel-TTL branch — expired or malformed sentinels
+    // the sentinel-TTL branch — expired or malformed sentinels
     // are doomed with the sweep's fail-closed discipline; fresh foreign-
     // session sentinels stay (a successor session must not remove a live
     // session's save-fence).
@@ -1207,11 +1207,11 @@ export function sweepStalePartitions(storage: ChatHistoryStorage, keys: ChatHist
   for (let i = 0; i < storage.length; i += 1) {
     const key = storage.key(i);
     if (!key || !isHistoryNamespaceKey(key)) continue;
-    // Same principal's segment only — under EITHER prefix (round 15 A1:
+    // Same principal's segment only — under EITHER prefix:
     // legacy v1 leftovers of this principal are swept exactly as the
     // legacy console swept them; v2 covers other sessions' drawers).
     if (principalSegmentOf(key) !== keys.tombstone) continue;
-    if (isSessionFenceKey(key)) continue; // round 15 M7: sentinels survive; the TTL sweep owns their expiry
+    if (isSessionFenceKey(key)) continue; // sentinels survive; the TTL sweep owns their expiry
     if (key.startsWith(keys.drawerPrefix)) continue; // this session's drawers stay
     doomed.push(key);
   }
@@ -1288,7 +1288,7 @@ export function discoverMostRecentDrawer(storage: ChatHistoryStorage, keys: Chat
         continue;
       }
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
-      // Same validation load() applies (round 15 M5): a candidate the store
+      // Same validation load() applies: a candidate the store
       // would REJECT is skipped BEFORE ranking instead of winning as the
       // newest and then poisoning the restore with an empty pane — the
       // decision-critical message checks included, so `messages: null`
@@ -1548,8 +1548,7 @@ export function removeSessionDrawers(storage: ChatHistoryStorage, drawerPrefix: 
   for (const key of doomed) {
     try { storage.removeItem(key); } catch { /* best-effort */ }
   }
-  // Round 15 M7: the dying session's OWN sentinel goes with it (receipted
-  // in the review reply): the per-key D8 tombstones above cover re-saves
+  // the dying session's OWN sentinel goes with it: the per-key D8 tombstones above cover re-saves
   // of existing keys; the residual unsaved-draft window is bounded by the
   // successor's mount sweeps and the sentinel's TTL expiry.
   try {
@@ -1563,7 +1562,7 @@ export function removeSessionDrawers(storage: ChatHistoryStorage, drawerPrefix: 
 
 /**
  * Fences every drawer under a session's segment (sweep-retry path).
- * Fresh-eyes round 5: the enumeration is guarded like its twin
+ * The enumeration is guarded like its twin
  * removeSessionDrawers — a storage ACCESS exception mid-loop never throws
  * (best-effort; the TTL sweep covers), instead of escalating to the
  * auth-error retry gate.
@@ -1626,7 +1625,7 @@ export interface ChatHistoryStore {
    * draft-flush save when that ran first), so it re-reads the store's own storage,
    * refuses when closed or tombstoned, bounds the serialized size, and
    * refreshes savedAt — the same write discipline as save(). Fence refusals
-   * follow save()'s round-5 semantics: an UNREADABLE fence degrades (the
+   * follow save()'s semantics: an UNREADABLE fence degrades (the
    * once-only flag makes the unload-context call harmless and keeps the
    * next save()/load() refusal consistent), while a real tombstone refuses
    * silently. A storage-denial or unparsable SNAPSHOT read still returns
@@ -1649,7 +1648,7 @@ export interface ChatHistoryStore {
    * ONE store operation, so the fenced key always matches the key the store
    * is actually writing (a pane that rotated via "New conversation" or the
    * terminal reset must not fence its ORIGINAL key while writing the
-   * rotated one). Round 15 A2: tri-state with the ownership lease — a fresh
+   * rotated one). Tri-state with the ownership lease — a fresh
    * peer claim (or unreadable claims) skips BOTH the fence and the delete.
    */
   clearAndFenceCurrent(): DiscardResult;
@@ -1667,7 +1666,7 @@ export interface ChatHistoryStore {
   /** Round 9 (r4948673737): suspend/resume writes around a pending rekey
    * (epoch-aware; silent — see the implementation comment). */
   /**
-   * Round 18 (#377 review): `allowPredecessorWrites` (AUTOMATIC rotations
+   * #377: `allowPredecessorWrites` (AUTOMATIC rotations
    * only) keeps persistence ALIVE during the rekey window. A write arriving
    * mid-window — the hook's persist effect, the owner's debounced draft
    * flush, or the PAGEHIDE flush — is persisted under the CURRENT
@@ -1682,7 +1681,7 @@ export interface ChatHistoryStore {
    */
   suspendForRekey(epoch: number, options?: { allowPredecessorWrites?: boolean }): void;
   /**
-   * Round 18 (#377 review): the abandonment-cancellation markers currently
+   * #377: the abandonment-cancellation markers currently
    * stored for THIS drawer, best-effort (absent/unreadable/oversized → []).
    * The automatic-rotation re-save carries them to the successor drawer —
    * without this, a marker recorded during the window (or before it) would
@@ -1690,18 +1689,18 @@ export interface ChatHistoryStore {
    */
   readAbandonmentCancelledRrIds(): string[];
   resumeFromRekey(epoch: number): void;
-  /** Round 9: capture the current drawer's key+raw before a retarget
+  /** capture the current drawer's key+raw before a retarget
    * (suspension in effect — artifact-free); refuses when closed. */
   captureCurrentSnapshot(): { key: string; raw: string | null } | null;
-  /** Round 9: best-effort recovery write of a captured snapshot
+  /** best-effort recovery write of a captured snapshot
    * (closed-agnostic; see the implementation comment). */
   restoreSnapshot(captured: { key: string; raw: string | null }): void;
-  /** Round 10: best-effort removal of a CAPTURED predecessor key after
+  /** best-effort removal of a CAPTURED predecessor key after
    * its successor save succeeded (completes the deferred deletion).
-   * Round 15 A2: gated by the ownership lease — a fresh peer claim keeps
+   * gated by the ownership lease — a fresh peer claim keeps
    * the predecessor (the deferred deletion is simply not completed; the
    * TTL sweep covers).
-   * Round 16 R16-13: returns the outcome; a failure or lease-skip RETAINS
+   * returns the outcome; a failure or lease-skip RETAINS
    * the key so the next explicit discard retries it alongside the current
    * key. */
   removeCapturedSnapshot(key: string): boolean;
@@ -1709,7 +1708,7 @@ export interface ChatHistoryStore {
    * Round 15 A2 (review 6374708954): the discard target regardless of
    * closed state — the FIRST retained key when set (single-target,
    * backward-compatible view for the dock's duplicate-owner check), else
-   * the current key. Round 16 R16-13: the retained set can hold multiple
+   * the current key. The retained set can hold multiple
    * keys; full coverage flows through the discard methods themselves.
    */
   peekDiscardTargetKey(): string;
@@ -1724,7 +1723,7 @@ export interface ChatHistoryStore {
    */
   listDiscardTargetKeys(): string[];
   /**
-   * Round 15 A2 + Round 16 R16-16: refresh this tab's claims for the
+   * refresh this tab's claims for the
    * current drawer AND every retained drawer (heartbeat for idle-open
    * panes; a predecessor left at rest by a failed rotation stays
    * protected). Best-effort, silent.
@@ -1744,7 +1743,7 @@ export interface ChatHistoryStore {
 export function createChatHistoryStore(options: {
   keys: ChatHistoryKeys;
   /**
-   * #358 (ADR-014 §2, review finding 1b): the conversation this drawer was
+   * #358 (ADR-014 §2): the conversation this drawer was
    * keyed for — when supplied, recordAbandonmentCancelled refuses to amend
    * a snapshot whose conversationId is foreign (the clear-path race where a
    * successor conversation briefly shares the predecessor's drawer must not
@@ -1771,8 +1770,8 @@ export function createChatHistoryStore(options: {
   let closed = false;
   let degradedNotified = false;
   let rekeySuspendedEpoch: number | null = null;
-  // Round 18: automatic rotations keep predecessor-bound writes alive during
-  // the window (see suspendForRekey's receipt).
+  // automatic rotations keep predecessor-bound writes alive during
+  // the rekey window.
   let rekeyAllowPredecessorWrites = false;
   // Round 10 (r4949584084) + Round 16 R16-13 (CodeRabbit re-review): the
   // RETAINED drawers — a failed automatic rotation's preserved predecessor,
@@ -1782,7 +1781,7 @@ export function createChatHistoryStore(options: {
   // (pane close / New conversation) covers ALL retained keys plus the
   // current key even when the store is closed and writes are disabled.
   let retainedSnapshotKeys: string[] = [];
-  // Round 16 R16-5: write closure is NOT confirmed deletion — a store
+  // write closure is NOT confirmed deletion — a store
   // closed by a fence-read failure may still have its drawer at rest. The
   // idempotent "removed" short-circuit requires a CONFIRMED prior discard.
   let discardConfirmed = false;
@@ -1795,7 +1794,7 @@ export function createChatHistoryStore(options: {
   };
 
   /**
-   * Round 16 R16-5/13: the multi-target discard core. Aggregation per the
+   * The multi-target discard core. Aggregation per the
    * review contract: `failed` if any target's removal/fence was denied
    * (higher precedence — the caller retries; removeItem is idempotent);
    * `skipped-peer` if any target had a fresh peer claim; then
@@ -1814,7 +1813,7 @@ export function createChatHistoryStore(options: {
     for (const target of targets) {
       const lease = leaseDecision(storage, target, tabId, now());
       if (lease !== "proceed") {
-        // Round 15 A2: skip BOTH the fence and the delete; remove the own
+        // skip BOTH the fence and the delete; remove the own
         // claim so the pane's close cannot block the peer's later close.
         removeOwnClaim(storage, target, tabId);
         if (lease === "skip-peer") anySkippedPeer = true;
@@ -1970,7 +1969,7 @@ export function createChatHistoryStore(options: {
       return null;
     }
     const snapshot = parsed as StoredSnapshot;
-    // Round 15 (M5): the shape checks live in the shared predicate; load()
+    // the shape checks live in the shared predicate; load()
     // keeps its delete-on-reject behavior and its own TTL/fence windows.
     if (
       !isLoadableStoredSnapshotShape(parsed) ||
@@ -2010,7 +2009,7 @@ export function createChatHistoryStore(options: {
     // race — refuse it rather than landing B's id under A's key (the
     // bound id is only set for discovered/rotated stores; page-memory
     // owners and fresh drawers are unaffected).
-    // Round 18 (#377 review): during an AUTOMATIC rotation's window, a write
+    // #377: during an AUTOMATIC rotation's window, a write
     // carrying the TRANSITION's successor id is persisted under the current
     // (predecessor) key with the store's BOUND predecessor id — see
     // suspendForRekey. Everywhere else the id guard and the suspension are
@@ -2020,7 +2019,7 @@ export function createChatHistoryStore(options: {
     // CodeRabbit #360 round 9: a pending drawer rekey suspends writes —
     // silently (no degrade; the completion re-save persists the final
     // state). This gates every write path: the hook's persist effect, the
-    // owner's debounced draft flush, and the pagehide flush. Round 18: the
+    // owner's debounced draft flush, and the pagehide flush. The
     // automatic mode's predecessor-bound writes are the deliberate exception.
     if (rekeySuspendedEpoch !== null && !allowedPredecessorWrite) return false;
     // CodeRabbit #379 round 1 (4970210677): a LIVE provisional fence means a
@@ -2031,7 +2030,7 @@ export function createChatHistoryStore(options: {
     // CodeRabbit #360 round 3 (fence fail-closed): an unreadable fence
     // counts as present — the write is refused (and the store closed,
     // matching the fenced semantics) rather than risking a resurrection.
-    // Round 5: an unreadable fence degrades (once) — persistence turning
+    // an unreadable fence degrades (once) — persistence turning
     // off must never be silent; a REAL tombstone refuses silently (an
     // intentional discard is not degradation).
     if (fenceBlocksAndNotifies()) {
@@ -2050,7 +2049,7 @@ export function createChatHistoryStore(options: {
     // or clears the record, which is how a cleared conversation keeps its
     // fresh start. Resolved ONCE here so the size-cap re-serialization
     // loops below serialize a stable field.
-    // Round 18: a predecessor-bound window write must STORE the predecessor
+    // a predecessor-bound window write must STORE the predecessor
     // id (the drawer key's lineage) — the successor id would be the exact
     // wrong-lineage artifact the suspension exists to prevent.
     const persistedConversationId = allowedPredecessorWrite ? expectedConversationId! : input.conversationId;
@@ -2106,9 +2105,9 @@ export function createChatHistoryStore(options: {
       // Post-write fence re-check (CodeRabbit review): a cross-tab sweep may
       // have fenced this key between the pre-write check and the setItem.
       // If so, remove the write and close so this store can never resurrect
-      // a swept scope. Round 3: a fence that cannot be READ fails closed
+      // a swept scope. A fence that cannot be READ fails closed
       // the same way — an unverifiable fence must not keep this write.
-      // Round 5: unreadable degrades (once); a real tombstone stays silent.
+      // unreadable degrades (once); a real tombstone stays silent.
       if (fenceBlocksAndNotifies()) {
         try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
         closed = true;
@@ -2118,7 +2117,7 @@ export function createChatHistoryStore(options: {
       // drawer — an earlier CONFIRMED discard no longer describes it, so
       // the pane-close short-circuit must not skip a real delete+fence.
       discardConfirmed = false;
-      // Round 15 A2: a successful write refreshes the ownership claim so a
+      // a successful write refreshes the ownership claim so a
       // peer tab's destructive close sees this tab as the live owner.
       refreshClaim(storage, keys.snapshot, tabId, now());
       return true;
@@ -2130,9 +2129,9 @@ export function createChatHistoryStore(options: {
 
   const recordAbandonmentCancelled = (rrId: string): boolean => {
     if (closed || !rrId) return false;
-    // Round 9: suspended while a rekey is pending (the M-6 marker fired
+    // suspended while a rekey is pending (the M-6 marker fired
     // mid-window is refused and not re-written — the honest bound, same
-    // class as a closed store; see suspendForRekey's receipt). Round 18: an
+    // class as a closed store). An
     // AUTOMATIC rotation's window accepts the marker — it amends the
     // current (predecessor) drawer in place, and the completion migrates
     // that state to the successor.
@@ -2142,7 +2141,7 @@ export function createChatHistoryStore(options: {
     // retry, but the marker's server-side truth stands and an aborted
     // discard leaves the store usable for the next save.
     if (provisionalFenceActive(storage, keys.snapshot, now())) return false;
-    // Fence fail-closed (round 3): same semantics as save() — an unreadable
+    // Fence fail-closed: same semantics as save() — an unreadable
     // fence is present; the store closes rather than amending a drawer that
     // another tab may have discarded. Round 5 (r4938944064): unreadable
     // degrades (once) here too — the unload context cannot render a notice,
@@ -2167,7 +2166,7 @@ export function createChatHistoryStore(options: {
       const snapshot = parsed as StoredSnapshot & { abandonmentCancelledRrIds?: unknown };
       // Minimal identity guard: only the store's own shape is amended.
       if (snapshot.version !== CHAT_HISTORY_VERSION || typeof snapshot.conversationId !== "string") return false;
-      // #358 (ADR-014 §2, review finding 1b): a foreign conversation's
+      // #358 (ADR-014 §2): a foreign conversation's
       // snapshot (the clear-path race sharing one drawer) never receives
       // this conversation's M-6 marker.
       if (expectedConversationId !== undefined && snapshot.conversationId !== expectedConversationId) return false;
@@ -2185,7 +2184,7 @@ export function createChatHistoryStore(options: {
         return false;
       }
       storage.setItem(keys.snapshot, serialized);
-      // Post-write fence re-check, same as save(). Round 3: an unreadable
+      // Post-write fence re-check, same as save(). An unreadable
       // fence fails closed — undo this write rather than keep it. Round 5:
       // unreadable degrades (once); a real tombstone stays silent.
       if (fenceBlocksAndNotifies()) {
@@ -2196,7 +2195,7 @@ export function createChatHistoryStore(options: {
       // CodeRabbit #379 round 1 (4970210732): live bytes amended — an
       // earlier confirmed discard no longer describes the drawer.
       discardConfirmed = false;
-      // Round 15 A2: the unload-path write counts as a claim refresh too.
+      // the unload-path write counts as a claim refresh too.
       refreshClaim(storage, keys.snapshot, tabId, now());
       return true;
     } catch {
@@ -2204,17 +2203,17 @@ export function createChatHistoryStore(options: {
     }
   };
 
-  /** Round 15 A2: tri-state discard with the ownership lease. The round-11
+  /** Tri-state discard with the ownership lease. The
    * idempotent short-circuit PRECEDES the gate so closed-store idempotent
    * calls (UT-062 posture) stay claim-independent. A skipped discard
    * removes this tab's OWN claim (the pane is closing either way) so the
    * peer's own close within the lease window is never self-blocked. */
   const clearConversationSnapshot = (): DiscardResult => {
-    // Round 16 R16-5: the idempotent short-circuit requires a CONFIRMED
+    // The idempotent short-circuit requires a CONFIRMED
     // prior discard — a fence-read failure closes the store WITHOUT
     // deleting, and that drawer must still be discarded here (removeItem
     // of an absent key is a no-op success; the lease check still runs).
-    // Round 11: with a confirmed discard the repeat stays "removed" so
+    // with a confirmed discard the repeat stays "removed" so
     // repeated "New conversation" attempts after a failed rotation never
     // loop on the retry error.
     if (closed && retainedSnapshotKeys.length === 0 && discardConfirmed) return "removed";
@@ -2239,7 +2238,7 @@ export function createChatHistoryStore(options: {
     // pagehide abandonment marker (recordAbandonmentCancelled) fired
     // mid-window is refused and NOT re-written later — the same honest
     // bound as a closed store (the M-6 marker's server-side truth stands;
-    // only the local record is skipped). Also receipted: a derivation that
+    // only the local record is skipped). A derivation that
     // neither resolves nor rejects leaves the suspension up with no
     // degrade — the same hung-call class the workflow-selection finding
     // accepts; the TTL sweep and the next explicit clear both recover.
@@ -2266,7 +2265,7 @@ export function createChatHistoryStore(options: {
       }
     },
     /**
-     * Round 9: captures the CURRENT (predecessor) drawer's key and raw
+     * captures the CURRENT (predecessor) drawer's key and raw
      * immediately before a retarget, with the write suspension in effect —
      * the captured raw is provably free of successor-id artifacts. Used by
      * the automatic-rotation failure path to keep the last valid snapshot
@@ -2281,7 +2280,7 @@ export function createChatHistoryStore(options: {
       }
     },
     /**
-     * Round 9: best-effort recovery write of a captured predecessor
+     * best-effort recovery write of a captured predecessor
      * snapshot — CLOSED-AGNOSTIC by design (save() may have closed the
      * store on a fence in the very failure this recovers from; writing the
      * predecessor's key directly must not deadlock behind that close).
@@ -2293,7 +2292,7 @@ export function createChatHistoryStore(options: {
      * the restore, and a fence detected after the write removes the
      * written bytes so a swept/discarding session never holds resurrected
      * data at rest. A restore into the store's CURRENT drawer clears the
-     * confirmed-discard flag (fresh-eyes round 1).
+     * confirmed-discard flag.
      */
     restoreSnapshot(captured: { key: string; raw: string | null }): void {
       if (captured.raw === null) return;
@@ -2306,7 +2305,7 @@ export function createChatHistoryStore(options: {
         if (fenced(readFenceState(storage, captured.key))) return;
         if (fenced(readSessionFenceStateAtKey(storage, sentinel, now()))) return;
         // A live provisional fence means another tab is discarding this
-        // drawer right now — never resurrect into it (fresh-eyes round 1:
+        // drawer right now — never resurrect into it (the
         // the same refusal class the committed fences get).
         if (provisionalFenceActive(storage, captured.key, now())) return;
         storage.setItem(captured.key, captured.raw);
@@ -2336,10 +2335,10 @@ export function createChatHistoryStore(options: {
       // the predecessor only after that save succeeds — a storage that
       // permits removals but rejects writes can never lose the last
       // transcript. EXPLICIT clears keep the discard intent inline
-      // (clearHistory already removed the drawer). Round 15 A2: the inline
+      // (clearHistory already removed the drawer). The inline
       // removal is lease-gated — a fresh peer claim keeps the predecessor
       // (the gated clear above skipped the same key; the TTL sweep covers).
-      // Round 16 R16-12: callers pass keepPredecessor when the synchronous
+      // callers pass keepPredecessor when the synchronous
       // clear already SKIPPED the predecessor — one action performs at most
       // one lease evaluation of it.
       if (next.snapshot !== keys.snapshot) {
@@ -2384,16 +2383,16 @@ export function createChatHistoryStore(options: {
         }
       }
       keys = next;
-      // Round 16 R16-5: the new write key has not been confirmed-removed —
+      // the new write key has not been confirmed-removed —
       // the idempotent short-circuit must not carry over.
       discardConfirmed = false;
       if (conversationId !== undefined) expectedConversationId = conversationId;
     },
-    /** Round 10: best-effort removal of a CAPTURED predecessor key after
+    /** best-effort removal of a CAPTURED predecessor key after
      * its successor save succeeded (completes the deferred deletion).
-     * Round 15 A2: lease-gated — a fresh peer claim keeps the predecessor
+     * lease-gated — a fresh peer claim keeps the predecessor
      * (the deferred deletion is simply not completed; the TTL sweep
-     * covers). Round 16 R16-13: the removal OUTCOME is returned, and a
+     * covers). The removal OUTCOME is returned, and a
      * failure or lease-skip RETAINS the key so the next explicit discard
      * (pane close / New conversation) retries it alongside the current
      * key — a failed cleanup must not lose the predecessor. */
@@ -2425,14 +2424,14 @@ export function createChatHistoryStore(options: {
       // drawer (a failed automatic rotation's preserved predecessor) must
       // be fenced and removed on pane close, or it would restore on
       // reload. Fence FIRST per target.
-      // Round 16 R16-5: the idempotent short-circuit requires a CONFIRMED
+      // the idempotent short-circuit requires a CONFIRMED
       // prior discard (write closure is not deletion).
-      // Round 16 R16-13: ALL retained keys plus the current key, each
+      // ALL retained keys plus the current key, each
       // lease-gated — a peer-claimed target is neither fenced nor deleted.
       if (closed && retainedSnapshotKeys.length === 0 && discardConfirmed) return "removed";
       return discardAll(true);
     },
-    /** Round 10: marks the drawer a failed automatic rotation preserved —
+    /** marks the drawer a failed automatic rotation preserved —
      * explicit discard targets it even on a closed store. Round 16 R16-13:
      * ADDS to the retained set (never replaces — a failed predecessor
      * cleanup must not lose the rotation-retained key). */
@@ -2452,7 +2451,7 @@ export function createChatHistoryStore(options: {
     peekCurrentSnapshotKey(): string | null {
       return closed ? null : keys.snapshot;
     },
-    /** Round 15 A2 + Round 16 R16-13: the FIRST retained key when set
+    /** The FIRST retained key when set
      * (backward-compatible single-target view for the dock's duplicate
      * check), else the current key — regardless of closed state. */
     peekDiscardTargetKey(): string {
@@ -2464,7 +2463,7 @@ export function createChatHistoryStore(options: {
     listDiscardTargetKeys(): string[] {
       return discardTargets();
     },
-    /** Round 15 A2 + Round 16 R16-16 + Round 17 R17-1: heartbeat refresh of
+    /** heartbeat refresh of
      * this tab's claims for the current drawer AND every retained drawer
      * (idle-open panes count as live owners; a predecessor left at rest by
      * a failed rotation stays protected too). The heartbeat also prunes —

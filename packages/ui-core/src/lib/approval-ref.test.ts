@@ -72,6 +72,26 @@ describe("verifyApprovalRefAgainstApprovalsList", () => {
     const items = [listItem(null, "rar-null-parent")];
     expect(verifyApprovalRefAgainstApprovalsList("rr-1", items)).toBeNull();
   });
+
+  // Row ids are validated exactly like the candidate: non-empty string,
+  // AS RECEIVED (never trimmed — server-owned opaque identity, UT-406-010
+  // parity). A whitespace-padded id IS usable and returned verbatim. An
+  // unusable row is SKIPPED, not fatal — a later row with the same
+  // parentRequestId and a valid id can still back the name, and existence
+  // verification is unaffected either way.
+  it("UT-CONSOLE-406-089: a list row whose id is unusable is SKIPPED, not fatal — a later row with the same parentRequestId and a valid id backs the name (existence verification unaffected)", () => {
+    expect(verifyApprovalRefAgainstApprovalsList("rr-1", [
+      listItem("rr-1", ""),
+      listItem("rr-1", "rar-valid"),
+    ])).toEqual({ rarName: "rar-valid" });
+    expect(verifyApprovalRefAgainstApprovalsList("rr-1", [
+      listItem("rr-1", "  rar-padded  "),
+    ])).toEqual({ rarName: "  rar-padded  " });
+    // Every matching row unusable → no name to return, though the candidate matched.
+    expect(verifyApprovalRefAgainstApprovalsList("rr-1", [
+      listItem("rr-1", ""),
+    ])).toBeNull();
+  });
 });
 
 describe("approvalRefMarkerFromSessionEventPayload", () => {
@@ -112,29 +132,11 @@ describe("isApprovalRefMarker (persisted/restored shape)", () => {
     expect(isApprovalRefMarker({ ref: "rar-1", source: "live-RAR" })).toBe(false);
     expect(isApprovalRefMarker({ ref: "rar-1", source: " live-rar" })).toBe(false);
     expect(isApprovalRefMarker({ ref: "rar-1", source: "Live-rar" })).toBe(false);
-    // Prototype-chain near-misses (ensemble r3 HIGH, probe-verified):
-    // inherited property names must NOT pass the membership check — the
-    // guard consults OWN properties only.
+    // Prototype-chain near-misses: inherited property names must NOT
+    // pass the membership check — the guard consults OWN properties only.
     expect(isApprovalRefMarker({ ref: "rar-1", source: "toString" })).toBe(false);
     expect(isApprovalRefMarker({ ref: "rar-1", source: "constructor" })).toBe(false);
     expect(isApprovalRefMarker({ ref: "rar-1", source: "hasOwnProperty" })).toBe(false);
     expect(isApprovalRefMarker({ ref: "rar-1", source: "__proto__" })).toBe(false);
-  });
-
-  it("UT-CONSOLE-406-089: a list row whose id is unusable is SKIPPED, not fatal — a later row with the same parentRequestId and a valid id backs the name (existence verification unaffected)", () => {
-    // Row ids are validated exactly like the candidate: non-empty string,
-    // AS RECEIVED (never trimmed — server-owned opaque identity, UT-406-010
-    // parity). A whitespace-padded id IS usable and returned verbatim.
-    expect(verifyApprovalRefAgainstApprovalsList("rr-1", [
-      listItem("rr-1", ""),
-      listItem("rr-1", "rar-valid"),
-    ])).toEqual({ rarName: "rar-valid" });
-    expect(verifyApprovalRefAgainstApprovalsList("rr-1", [
-      listItem("rr-1", "  rar-padded  "),
-    ])).toEqual({ rarName: "  rar-padded  " });
-    // Every matching row unusable → no name to return, though the candidate matched.
-    expect(verifyApprovalRefAgainstApprovalsList("rr-1", [
-      listItem("rr-1", ""),
-    ])).toBeNull();
   });
 });

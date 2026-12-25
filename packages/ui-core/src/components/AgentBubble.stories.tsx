@@ -213,7 +213,7 @@ export const WithApprovalRefMarkerResolved: Story = {
   },
 };
 
-// The orphaned-resolution boundary (OCR round-3): the resolution's
+// The orphaned-resolution boundary: the resolution's
 // convergence fallback can land it on a message that carries no marker —
 // the note must still surface, self-identifying.
 export const WithOrphanedApprovalResolution: Story = {

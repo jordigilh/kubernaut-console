@@ -57,7 +57,7 @@ const mockCallMcpTool = vi.mocked(callMcpTool);
 
 type StatusStreamOpts = Parameters<typeof subscribeRRStatus>[1];
 
-// Grounded round-7 (F4): followupTransport delegates to the shared
+// followupTransport delegates to the shared
 // followupFetchStub (one home for the wire-shape recording rules); the
 // initializeStatus override, mutable setAnswer, and header recording stay
 // expressible through its options.
@@ -105,7 +105,7 @@ async function driveToTerminal() {
 }
 
 /**
- * OCR round-2 32f64c7: ONE stub-owner factory shared by UT-010b and
+ * ONE stub-owner factory shared by UT-010b and
  * UT-015 — the two 60-line literals differed only in the follow-up and
  * restored fields and could silently diverge.
  */
@@ -135,7 +135,7 @@ const buildStubOwner = (overrides: Record<string, unknown>) => {
     peerKept: false, restoredAbandonmentCancelled: false, workflowSelectBlocked: true,
     followupArmed: true, followupBlocked: undefined, followupPreparing: true, followupRestoredNotice: undefined,
     ...overrides,
-    // OCR round-4 (medium): the cast names the TARGET contract
+    // The cast names the TARGET contract
     // (ContextType) instead of `as never`, but it is still a deliberate
     // escape hatch — this is a PARTIAL stub (the presenter only reads the
     // fields it renders), so it cannot be fully type-checked without
@@ -224,7 +224,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     await driveToTerminal();
     const a2aCalls = mockStreamA2A.mock.calls.length;
     expect(a2aCalls).toBeGreaterThan(0);
-    // OCR round-3 medium: dispatch a SECOND send while the pane is still non-terminal — ensureInitialized is lazy, so a single send cannot discriminate arming; a second send proves the composer stays A2A and the follow-up class never initializes.
+    // Dispatch a SECOND send while the pane is still non-terminal — ensureInitialized is lazy, so a single send cannot discriminate arming; a second send proves the composer stays A2A and the follow-up class never initializes.
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
       fireEvent.change(input, { target: { value: "another question" } });
@@ -352,7 +352,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     });
     expect(mockSubscribeStatus).toHaveBeenCalled();
     // isTerminal arms on the not-found path too — the arming gate must
-    // exclude it (round-2 finding 6). A second send is ATTEMPTED and
+    // exclude it. A second send is ATTEMPTED and
     // verified dispatched (never a silent no-op): it routes A2A (the
     // honest new-investigation alternative) and NEVER initializes a
     // follow-up session class.
@@ -391,7 +391,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     // The refusal is typed and local — no tools/call frame was ever sent.
     await waitFor(() => expect(screen.getByText(/exceeds the follow-up 8192-byte limit/)).toBeVisible());
     expect(transport.requests.filter((r) => r.body.method === "tools/call")).toHaveLength(0);
-    // Grounded round-9 (corpus ruling — #394 §8: unsent text is not
+    // Per #394 §8 (unsent text is not
     // captured): no user bubble enters the transcript (the textarea
     // holding the restored draft is excluded from the bubble check — in
     // jsdom ByText matches it); the restored DRAFT is the sole record.
@@ -507,7 +507,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
   });
 
   it("IT-CONSOLE-397-041: an authentication rejection (replayed principal) renders forbidden honestly and never reaches A2A (AC-6)", async () => {
-    // Grounded round-5: the SHARED transport with the initialize-status
+    // The SHARED transport with the initialize-status
     // override — no bespoke fetchMock harness (sibling parity).
     const transport = followupTransport({ initializeStatus: 403 });
     vi.stubGlobal("fetch", transport.fetchMock);

@@ -41,7 +41,7 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
  * minimal MCP transport keeps the follow-up wire observable (and off the
  * real network) for the post-terminal sends in the cells below.
  */
-// Grounded round-7 (F4): delegates to the shared followupFetchStub — the
+// Delegates to the shared followupFetchStub — the
 // recording rules have ONE home; this wrapper keeps the file's call sites
 // (session id + answer fixed for this suite).
 function stubFollowupFetch() {
@@ -125,7 +125,7 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
 
   // #397 supersession (owner decision 2026-12-20): ADR-008's terminal
   // composer A2A prepend flow is replaced by the follow-up session. The
-  // RED receipt for the superseded assertions: pre-#397, these cells
+  // superseded assertions: pre-#397, these cells
   // expected requestCall(1) to carry "<previous_investigation>" — the
   // follow-up boundary produces NO second A2A request at all.
   it("IT-CONSOLE-SESSION-001: terminal status fires the reset body and routes the terminal composer to the follow-up session (AC-4)", async () => {
@@ -134,7 +134,7 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     let rotationCount = 0;
     const randomUUID = vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
       rotationCount += 1;
-      // Grounded round-8: fixed-width last group — the former single-digit
+      // Fixed-width last group — the former single-digit
       // interpolation broke the v4 shape at 10+ draws.
       return `00000000-0000-4000-8000-${String(rotationCount).padStart(12, "0")}`;
     });
@@ -192,7 +192,7 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     let rotationCount = 0;
     const randomUUID = vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
       rotationCount += 1;
-      // Grounded round-8: fixed-width last group (sibling of SESSION-001's
+      // Fixed-width last group (sibling of SESSION-001's
       // generator — both stay well-formed for any counter).
       return `10000000-0000-4000-8000-${String(rotationCount).padStart(12, "0")}`;
     });
@@ -208,7 +208,7 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     const [, firstContext] = requestCall(0);
     expect(firstContext).toBeTruthy();
 
-    // Grounded round-7 (F8): baseline-relative exact +1 (SESSION-001's
+    // Baseline-relative exact +1 (SESSION-001's
     // discipline) — the initial send already drew, so a bare
     // toBeGreaterThan(0) pinned nothing about the terminal rotation. The
     // terminal event is deferred to an explicit act (the sibling pattern)
@@ -268,7 +268,7 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     completingStream();
     await act(async () => { vi.advanceTimersByTime(600); });
 
-    // Grounded round-7 (F3): zero A2A growth — the sibling regression
+    // Zero A2A growth — the sibling regression
     // contract (SESSION-001/002/004 all pin it). Baseline captured after
     // the A2A investigation send: a pendingContext fall-through to the A2A
     // path would double-send and grow the count.

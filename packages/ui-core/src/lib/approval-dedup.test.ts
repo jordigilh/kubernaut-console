@@ -132,7 +132,7 @@ describe("hasRenderedApprovalMarker (#295 watchdog-disarm predicate, #406 rekey)
     expect(hasRenderedApprovalMarker(messages, "rr-live")).toBe(false);
   });
 
-  it("UT-CONSOLE-406-034: a prior LIVE turn's rrId-less marker does not disarm the current turn (stale-marker corner, review round 2)", () => {
+  it("UT-CONSOLE-406-034: a prior LIVE turn's rrId-less marker does not disarm the current turn (stale-marker corner)", () => {
     const messages = [
       agentMessage({ id: "turn-1", approvalRef: markerOf("rar-stale") }),
       { id: "user-1", role: "user" as const, text: "fix the new thing", timestamp: 1 },
@@ -215,7 +215,7 @@ describe("applyApprovalMarkerWrite — status-path arms", () => {
     expect(out[0]).toMatchObject({ rrId: "rr-live", approvalRef: { ref: "rar-1", source: "live-rar" } });
   });
 
-  it("UT-CONSOLE-406-069: RESOLUTION-FIRST convergence is shared by the status path — a resolution that arrived before any marker takes the marker (the round-6 MED gap)", () => {
+  it("UT-CONSOLE-406-069: RESOLUTION-FIRST convergence is shared by the status path — a resolution that arrived before any marker takes the marker", () => {
     const messages = [
       agentMessage({ id: "turn-1", rrId: "rr-live", approvalResolution: { name: "rar-1", decision: "Approved" } }),
     ];
@@ -229,7 +229,7 @@ describe("applyApprovalMarkerWrite — status-path arms", () => {
     const messages = [agentMessage({ id: "turn-1", rrId: "rr-live", approvalRef: markerOf("rar-other") })];
     const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1", convergeRrId: "rr-live", appendRrId: "rr-live" });
     expect(out).toHaveLength(2);
-    expect(out[1]).toMatchObject({ rrId: "rr-live", approvalRef: { ref: "rar-1" } });
+    expect(out[1]).toMatchObject({ rrId: "rr-live", approvalRef: { ref: "rar-1", source: "live-rar" } });
   });
 });
 
@@ -249,7 +249,7 @@ describe("applyApprovalResolutionWrite — idempotency and host guards", () => {
   });
 });
 
-describe("applyApprovalResolutionWrite / applyApprovalMarkerWrite — round-8 boundary probes", () => {
+describe("applyApprovalResolutionWrite / applyApprovalMarkerWrite — boundary probes", () => {
   it("UT-CONSOLE-406-088: arm 2 wins over the active-message stamp — a resolution on a DIFFERENT message than the live turn's keeps the pair together on the resolution's message", () => {
     // The live artifact names its own turn (agentMsgId "turn-active") while
     // the resolution for the same RAR already sits on an earlier message:
@@ -332,7 +332,7 @@ describe("applyApprovalResolutionWrite / applyApprovalMarkerWrite — round-8 bo
     const out = applyApprovalMarkerWrite(messages, { rarName: "rar-1", agentMsgId: "turn-1", appendRrId: "rr-live" });
     expect(out).toHaveLength(2);
     expect(out[0].approvalRef?.ref).toBe("rar-other");
-    expect(out[1]).toMatchObject({ id: "approval-rar-1", approvalRef: { ref: "rar-1" } });
+    expect(out[1]).toMatchObject({ id: "approval-rar-1", approvalRef: { ref: "rar-1", source: "live-rar" } });
   });
 });
 
