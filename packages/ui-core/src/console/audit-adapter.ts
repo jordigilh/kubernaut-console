@@ -14,6 +14,23 @@
 import type { AuditEventRecord, AuditListRead } from "./audit-screen";
 import { validRouteParameter } from "./routes";
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
+// #429 fold B: the private non-trim-gated `string` helper folds onto the
+// #402 canonical nonEmptyString (TRIM-gated: a whitespace-only string is as
+// empty as "" — the family decision non-empty-string.ts names; passing
+// values still return UNTRIMMED). Every whitespace-only input that the old
+// helper recorded now fails closed or degrades honestly (RED-pinned by
+// UT-CONSOLE-429-AUD-101). Control objectives: FedRAMP AU-2/AU-3, SI-10,
+// ASVS V5.1.
+// PROVIDER-COMPATIBILITY NOTE (CodeRabbit #449 review, Minor): this gate is
+// DELIBERATELY stricter than the pinned AF schema (which permits a blank
+// action/outcome); a served record violating it fails the whole page closed
+// by design. The console-side guard is the lane's provider-to-Console
+// compatibility check (audit-lifecycle.spec.ts's expectNonblankAuditProjection
+// — asserted on the terminal page and BOTH pages of the cursor walk); the
+// UPSTREAM ask it receipts: the pinned audit schema and the AF projection
+// should adopt the same nonblank constraints so the two sides of the
+// boundary agree by contract, not by lane enforcement.
+import { nonEmptyString } from "../lib/non-empty-string";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
 // contract (oas/apifrontend-v1.yaml).
@@ -80,7 +97,15 @@ interface ApiAuditLifecyclePage {
 // envelope-only states arrive with their HTTP status (403 forbidden, 404
 // not_found, 503 unavailable). stale is retained for vocabulary compatibility
 // only — the contract documents this read never emits it.
-const STATE_MAP: Record<string, AuditListRead["status"]> = {
+// #429 fold C: the null-prototype map (the #428-fixed __proto__
+// prototype-chain defect, session-transcript-read.ts reference) — a body
+// with state "__proto__" resolved to Object.prototype through the plain
+// literal's prototype chain, a truthy non-status that sailed past the
+// undefined check (RED-pinned by UT-CONSOLE-429-AUD-102). Vocabulary is
+// deliberately NOT folded: the audit family keeps its eight wire keys,
+// including `missing` (an actual wire label for this family, unlike the
+// transcript family's seven).
+const STATE_MAP: Readonly<Record<string, AuditListRead["status"]>> = Object.assign(Object.create(null) as Record<string, AuditListRead["status"]>, {
   success: "ready",
   empty: "empty",
   partial: "partial",
@@ -89,9 +114,8 @@ const STATE_MAP: Record<string, AuditListRead["status"]> = {
   forbidden: "forbidden",
   not_found: "missing",
   missing: "missing",
-};
+});
 
-const string = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
 const optionalString = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
 /**
@@ -165,10 +189,10 @@ function unavailable(message: string): AuditLifecyclePageRead {
 
 /** Map one contract event onto the sanitized record; throws on a malformed event. */
 function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): AuditEventRecord {
-  const id = string(api.id);
-  const time = string(api.time);
-  const action = string(api.action);
-  const outcome = string(api.outcome);
+  const id = nonEmptyString(api.id);
+  const time = nonEmptyString(api.time);
+  const action = nonEmptyString(api.action);
+  const outcome = nonEmptyString(api.outcome);
   if (!id || !validAuditEventReference(id) || !time || !action || !outcome) throw new Error("malformed event");
   // #397 (post-implementation review, store findings 2+8): the follow-up
   // payload columns validate-and-throw ONLY on followup-typed rows —
@@ -216,21 +240,21 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // acting on a human's behalf — it is rendered as its own attribution field
   // (AU-3), never merged into the actor identity.
   const actorKind = api.actor?.kind === "human" ? "human" : api.actor?.kind === "service" ? "service" : undefined;
-  const actorName = string(api.actor?.name);
+  const actorName = nonEmptyString(api.actor?.name);
   if (!actorKind || !actorName) throw new Error("malformed actor");
   return {
     id,
     caseId,
     correlationId,
-    version: string(api.version) ?? "Unknown",
+    version: nonEmptyString(api.version) ?? "Unknown",
     time,
     phase: optionalString(api.phase),
-    category: string(api.category) ?? "Unknown",
+    category: nonEmptyString(api.category) ?? "Unknown",
     type: optionalString(api.type),
     action,
     outcome,
     actor: { kind: actorKind, name: actorName },
-    actingUser: string(api.acting_user),
+    actingUser: nonEmptyString(api.acting_user),
     initiator: optionalString(api.initiator),
     reviewer: optionalString(api.reviewer),
     reason: optionalString(api.reason),
@@ -256,7 +280,7 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
 }
 
 function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
-  const state = string(body.state);
+  const state = nonEmptyString(body.state);
   const status = state !== undefined ? STATE_MAP[state] : undefined;
   if (status === undefined) return unavailable("The audit lifecycle read returned an unknown state.");
   // State-only outcomes (contract): no records or provenance accompany them,
@@ -264,14 +288,14 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
   if (status === "forbidden" || status === "unavailable" || status === "missing") {
     return {
       status,
-      message: string(body.message)
+      message: nonEmptyString(body.message)
         ?? (status === "forbidden" ? "The wired capability source does not include audit read access."
           : status === "missing" ? "No lifecycle resolves for this correlation ID in scope."
             : "The audit lifecycle read is unavailable."),
     };
   }
-  const correlationId = string(body.correlation_id);
-  const caseId = string(body.case_id);
+  const correlationId = nonEmptyString(body.correlation_id);
+  const caseId = nonEmptyString(body.case_id);
   if (!Array.isArray(body.events) || !correlationId || !caseId) return unavailable("The audit lifecycle read returned a malformed page.");
   let events: AuditEventRecord[];
   try {
@@ -279,7 +303,7 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
   } catch {
     return unavailable("The audit lifecycle read returned a malformed event.");
   }
-  const completeness = string(body.completeness) ?? "Unknown";
+  const completeness = nonEmptyString(body.completeness) ?? "Unknown";
   const truncated = body.truncated === true;
   const retention = body.retention;
   const retentionText = retention && typeof retention.min_retention_days === "number"
@@ -299,7 +323,7 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
     retention: retentionText,
     paging: pagingText,
     hasMore: paging?.has_more === true,
-    nextCursor: string(paging?.next_cursor),
+    nextCursor: nonEmptyString(paging?.next_cursor),
     total: typeof paging?.total === "number" ? paging.total : undefined,
   };
 }
@@ -308,7 +332,7 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
 function mapNotFound(body: unknown): AuditLifecyclePageRead {
   // Frozen contract: the shared ConsoleStateEnvelope carries state
   // "not_found" — any other 404 body means the endpoint is not this read.
-  if (string((body as ApiAuditLifecyclePage | undefined)?.state) === "not_found") {
+  if (nonEmptyString((body as ApiAuditLifecyclePage | undefined)?.state) === "not_found") {
     return { status: "missing", message: "No lifecycle resolves for this correlation ID in scope." };
   }
   return unavailable("The audit lifecycle read is not available in this deployment.");
@@ -400,7 +424,7 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
         if (response.status === 401) return { status: "forbidden", message: "Authentication is required for the audit lifecycle read." };
         if (response.status === 400) {
           const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
-          const detail = string(problem?.detail) ?? string(problem?.title);
+          const detail = nonEmptyString(problem?.detail) ?? nonEmptyString(problem?.title);
           return unavailable(detail ? `The audit lifecycle read rejected the request: ${detail}` : "The audit lifecycle read rejected the request.");
         }
         if (response.status === 503 || !response.ok) return unavailable(`The audit lifecycle read is unavailable (HTTP ${response.status}).`);
