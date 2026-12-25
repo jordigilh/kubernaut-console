@@ -18,7 +18,10 @@ type: Opaque
 stringData:
   client-id: kubernaut-apifrontend
   client-secret: e2e-client-secret
-  cookie-secret: "a2JybmF1dC1kZW1vLWNvbnNvbGUtc2VjcmV0" # pre-commit:allow-sensitive (dummy dev value)
+  # 32-byte dummy (base64 of "kubernaut-demo-console-secret-01"); #448 probe
+  # receipt: the previous 36-byte value crashlooped oauth2-proxy at startup
+  # ("cookie_secret must be 16, 24, or 32 bytes").
+  cookie-secret: "a3ViZXJuYXV0LWRlbW8tY29uc29sZS1zZWNyZXQtMDE=" # pre-commit:allow-sensitive (dummy dev value)
 ---
 apiVersion: v1
 kind: ConfigMap
