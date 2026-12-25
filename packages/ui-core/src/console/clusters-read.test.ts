@@ -216,6 +216,61 @@ describe("UT-CONSOLE-112-072: strict wire validation (no fabricated readiness)",
   });
 });
 
+// #439 — UT-CONSOLE-439-CLU: the clusters family folds its shape-only
+// RFC3339_PATTERN onto the canonical isValidRFC3339Timestamp
+// (packages/ui-core/src/lib/rfc3339.ts). Control objectives: timestamps are
+// validated provenance, never fabricated (FedRAMP AU-2/AU-3), information-input
+// validation at the adapter gate (SI-10, OWASP ASVS V5.1), and fail-closed
+// withholding on every rejection class (AC-6). Flip classes probed
+// 2026-12-23 (Node 26/V8): the shape-only pattern ACCEPTED hour 24 (parse
+// finite, rolls to next midnight), minute/second 60, out-of-range offsets and
+// impossible calendars; the canonical rejects them — every flip is fail-closed.
+describe("UT-CONSOLE-439-CLU: observed_at folds onto the canonical RFC3339 predicate", () => {
+  const rejectedByFold = [
+    "2026-12-14T24:00:00Z", // hour 24 — V8 parse FINITE, rolled to next midnight pre-fold
+    "2026-12-14T24:00:00.5Z", // hour 24 + fraction — parse NaN pre-fold too, shape admitted it
+    "2026-12-14T10:60:00Z", // minute 60
+    "2026-12-14T10:00:60Z", // second 60 (ordinary minute)
+    "2026-12-14T10:00:61Z", // second 61
+    "1990-12-31T23:59:60Z", // leap second
+    "2026-12-14T10:00:00+25:00", // out-of-range offset
+    "2026-12-14T10:00:00+99:99", // offset both-fields out of range
+    "2026-12-14T10:00:00+24:00", // offset boundary (probed: parse NaN)
+    "2026-12-14T10:00:00-24:00",
+    "2026-12-14T10:00:00+00:60",
+    "2026-02-30T00:00:00Z", // impossible calendar — parse FINITE, silently rolled pre-fold
+    "2026-13-01T00:00:00Z", // month 13
+    "2027-02-29T00:00:00Z", // non-leap Feb 29 — parse FINITE, rolled pre-fold
+  ];
+  it("rejects every shape-valid-but-unreal timestamp the canonical predicate rejects", async () => {
+    for (const observed_at of rejectedByFold) {
+      const result = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, observed_at })) });
+      expect(result.status).toBe("unavailable");
+      expect(result.data).toBeUndefined();
+    }
+  });
+
+  it("keeps accepting the permissive-but-real forms (family disposition, rfc3339.ts header)", async () => {
+    const accepted = [
+      "2026-12-14T10:00:00Z",
+      "2026-12-14T10:00:00-00:00", // unknown-local-offset (documented lenience)
+      "0000-01-01T00:00:00Z", // ISO 1 BCE — engine footnote in the #439 plan §2.2
+      "2028-02-29T00:00:00Z", // leap-year Feb 29
+      "2026-12-05 12:00:00Z", // space separator
+      "2026-12-05t23:59:59z", // lowercase t/z
+    ];
+    for (const observed_at of accepted) {
+      const result = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, observed_at })) });
+      expect(result.status).toBe("ready");
+    }
+  });
+
+  it("still rejects the comma fraction (family-wide decision, rfc3339.ts header)", async () => {
+    const result = await readFleetClusters({ kind: "list" }, { fetchFn: vi.fn().mockResolvedValue(ok({ ...listEnvelope, observed_at: "2026-12-14T10:00:00,123Z" })) });
+    expect(result.status).toBe("unavailable");
+  });
+});
+
 describe("UT-CONSOLE-112-074: host wiring factory (createClustersRead)", () => {
   it("injects the Bearer token through the host auth seam and maps the typed response", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(ok(listEnvelope));

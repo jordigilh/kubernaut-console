@@ -263,6 +263,91 @@ async function requestLifecyclePage(
   return { status: response.status(), body };
 }
 
+/**
+ * CodeRabbit #449 review (Minor architecture finding): the PROVIDER-TO-
+ * CONSOLE COMPATIBILITY CHECK. The Console's #429 fold makes every
+ * whitespace-only REQUIRED field fail the whole page closed (the trim-gate
+ * family decision non-empty-string.ts names, RED-pinned by
+ * UT-CONSOLE-429-AUD-101) — stricter than the pinned AF schema, which
+ * permits a blank action/outcome. A served record violating the nonblank
+ * contract would render the whole correlation "unavailable" to authorized
+ * auditors (fail-closed integrity, by design). This check surfaces the
+ * INCOMPATIBILITY IN THE LANE — before rollout — instead of as a user-
+ * visible unavailable: it asserts every served record (newly projected or
+ * retained, across the multipage walk) satisfies exactly the contract the
+ * Console's adapter enforces, so AF projection drift fails here by name.
+ *
+ * The contract asserted (audit-adapter.ts mapEvent/mapPage): page state,
+ * correlation_id, case_id; per event id, time, action, outcome, actor.name
+ * — each a non-whitespace string. Control objectives: FedRAMP AU-2/AU-3
+ * (audit evidence reaches authorized auditors or the incompatibility is
+ * named loudly), SI-10 (input validation at the adapter gate).
+ */
+function expectNonblankAuditProjection(body: Record<string, unknown>, context: string): void {
+  const nonblank = (value: unknown, field: string, at: string): void => {
+    // The SAME predicate the Console applies (nonEmptyString: trim-gated,
+    // never a blank string) — a shared contract, asserted from the
+    // provider's side of the boundary.
+    expect(
+      typeof value === "string" && value.trim().length > 0,
+      `${context}: ${at}.${field} is whitespace-only — the AF projection violates the Console's nonblank contract and the whole page would fail closed for authorized auditors (CodeRabbit #449 compat check)`,
+    ).toBe(true);
+  };
+  nonblank(body.state, "state", "page");
+  nonblank(body.correlation_id, "correlation_id", "page");
+  nonblank(body.case_id, "case_id", "page");
+  const events = body.events;
+  // Exact parity with mapPage: a non-array events value is the adapter's
+  // "malformed page" rejection — the lane must fail the same body, not
+  // pass it silently (OCR round on the #449 review batch).
+  expect(Array.isArray(events), `${context}: events is not an array — the adapter rejects this body as a malformed page`).toBe(true);
+  (events as unknown[]).forEach((event, index) => {
+    // Exact parity with mapEvent (OCR rounds on the #449 review batch): a
+    // truthy NON-OBJECT element (string/number) must FAIL here exactly as
+    // the adapter's dereference fails the page — toBeTruthy would pass it.
+    const eventIsObject = typeof event === "object" && event !== null;
+    expect(
+      eventIsObject,
+      `${context}: events[${index}] is not an object — the adapter rejects this body as a malformed event`,
+    ).toBe(true);
+    if (!eventIsObject) return;
+    const at = `events[${index}]`;
+    const record = event as Record<string, unknown>;
+    nonblank(record.id, "id", at);
+    // Exact parity with mapEvent's identity gate (OCR round on the #449
+    // review batch): validAuditEventReference generalizes
+    // validRouteParameter (routes.ts) — the event id must not be a bare
+    // dot segment, or the adapter fails the whole page closed as a
+    // malformed event. Inlined (not imported) so the lane's compile graph
+    // stays browser-side: the spec imports no ui-core modules.
+    expect(
+      record.id !== "." && record.id !== "..",
+      `${context}: ${at}.id is a bare dot segment — the adapter rejects this record as a malformed event (validAuditEventReference)`,
+    ).toBe(true);
+    nonblank(record.time, "time", at);
+    nonblank(record.action, "action", at);
+    nonblank(record.outcome, "outcome", at);
+    const actor = record.actor;
+    // The SAME non-object parity rule for the actor: a truthy non-object
+    // actor (string/number) fails here as the adapter's dereference does.
+    const actorIsObject = typeof actor === "object" && actor !== null;
+    expect(
+      actorIsObject,
+      `${context}: ${at}.actor is not an object — the adapter rejects this record as a malformed actor`,
+    ).toBe(true);
+    if (!actorIsObject) return;
+    nonblank((actor as Record<string, unknown>).name, "actor.name", at);
+    // Exact parity with mapEvent's malformed-actor rejection: the kind
+    // must be one of the two typed values (an object with only a name
+    // passes the name check but fails the whole page at the adapter).
+    const kind = (actor as Record<string, unknown>).kind;
+    expect(
+      kind === "human" || kind === "service",
+      `${context}: ${at}.actor.kind is "${String(kind)}" — the adapter rejects this record as a malformed actor`,
+    ).toBe(true);
+  });
+}
+
 /** The audit trail read panel: the state-bearing element of the /audit list
  * screen (audit-screen.tsx renders .kn-foundation-read inside the
  * data-audit-screen section). */
@@ -458,6 +543,11 @@ test.describe("Audit lifecycle live read (#214)", () => {
     expect(wire.case_id, "the page carries the resolved case id").toBeTruthy();
     expect(typeof total).toBe("number");
     expect(events.length, "every event of the correlation fits the terminal page (a real remediation is far below the 200 limit)").toBe(total);
+    // CodeRabbit #449 compat check: the served projection satisfies the
+    // Console's nonblank contract — a blank required field would fail the
+    // whole page closed at the adapter (UT-CONSOLE-429-AUD-101), so the
+    // incompatibility must fail HERE, naming the field.
+    expectNonblankAuditProjection(wire as unknown as Record<string, unknown>, "the settled terminal page");
 
     // The reconstructed record renders verbatim: correlation and case echo
     // the wire, and the provenance strings are the adapter's honest
@@ -627,6 +717,12 @@ test.describe("Audit lifecycle live read (#214)", () => {
     expect(cursor, "a has_more page carries the opaque continuation cursor").toBeTruthy();
     expect(firstBody.events?.length).toBe(1);
     const firstPageEventId = firstBody.events?.[0]?.id ?? "";
+    // CodeRabbit #449 compat check (multipage arm): every RETAINED record
+    // the walk reaches satisfies the Console's nonblank contract — a blank
+    // required field on ANY page would fail that page closed at the
+    // adapter, so the incompatibility must fail HERE, naming the field and
+    // the page, before any user sees an unavailable trail.
+    expectNonblankAuditProjection(first.body!, "the multipage walk's first page");
 
     const second = await requestLifecyclePage(page, correlationId, { limit: 1, cursor });
     expect(second.status, `the cursor continuation read must be a 200 (got ${second.status}: ${JSON.stringify(second.body)})`).toBe(200);
@@ -636,6 +732,11 @@ test.describe("Audit lifecycle live read (#214)", () => {
     expect(secondBody.paging?.total, "the drift-free invariant: the total is identical across cursor pages of the same correlation").toBe(total);
     const laterPageEventId = secondBody.events?.[0]?.id ?? "";
     expect(laterPageEventId, "the later page resolves a distinct event").not.toBe(firstPageEventId);
+    // The same compat check on the LATER page: valid sibling events must
+    // remain reachable AND contract-clean across the cursor boundary (a
+    // blank field on page 2 would strand page 1's retry cursor at the
+    // adapter's whole-page rejection).
+    expectNonblankAuditProjection(second.body!, "the multipage walk's second page");
 
     // Drill into the LATER-page event through the deployed cursor-following
     // screen: the deep link makes AuditEventLiveScreen resolve the exact
