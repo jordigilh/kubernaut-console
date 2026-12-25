@@ -1189,6 +1189,35 @@ describe("UT-CONSOLE-381-119: nanosecond equality across offsets", () => {
   });
 });
 
+
+// #429: the history family folds its private isValidRfc3339 onto the #402
+// canonical isValidRFC3339Timestamp. Its private copy already carried the
+// clock-field checks (pinned by UT-CONSOLE-381-116), so this fold is
+// parity-only; these cells pin the acceptance/rejection classes the
+// canonical adds or shares, so both siblings enforce the same family
+// contract. Control objectives: SI-10, FedRAMP AU-2/AU-3, ASVS V5.1.
+describe("UT-CONSOLE-429-HIS-101: the #402 canonical RFC3339 fold — parity pins at the envelope seam", () => {
+  it("rejects comma fractions and out-of-range offsets (canonical's explicit offset range-check arms)", async () => {
+    for (const observed of [
+      "2026-12-14T12:00:00,123Z",
+      "2026-12-14T12:00:00+24:00",
+      "2026-12-14T12:00:00+99:99",
+      "2026-12-14T12:00:00+00:60",
+    ]) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ observed_at: observed })))).readHistory();
+      expect(result.status).toBe("unavailable");
+    }
+  });
+
+  it("keeps accepting the family's permissive forms at the envelope seam", async () => {
+    for (const observed of ["2026-12-14 12:00:00Z", "2026-12-14t12:00:00Z", "2026-12-14 12:00:00z", "2028-02-29T12:00:00Z"]) {
+      const result = await makeRead(vi.fn().mockResolvedValue(jsonResponse(200, listEnvelope({ observed_at: observed })))).readHistory();
+      expect(result.status).toBe("ready");
+      expect(result.provenance?.observedAt).toBe(observed);
+    }
+  });
+});
+
 // #424: deadline-race losing-promise hygiene. Control objectives: FedRAMP
 // AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late
 // asynchronous work, ASVS V4/V5.1 fail-closed error handling. When the

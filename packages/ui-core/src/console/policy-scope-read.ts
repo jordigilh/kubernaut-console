@@ -20,6 +20,7 @@ import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 import { wireResource, type ManagedResourceRecord } from "./resources-read";
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 
 export const POLICY_SCOPE_PATH = "/api/v1/console/policies/scope";
 
@@ -95,8 +96,13 @@ export interface PolicyScopeReadOutcome {
 const DEFAULT_POLICY_SCOPE_TIMEOUT_MS = 10_000;
 const MAX_LIMIT = 100;
 
-/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
-const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+// #439 fold: this file's shape-only RFC3339_PATTERN folds onto the canonical
+// isValidRFC3339Timestamp (lib/rfc3339.ts). Acceptance flips, all fail-closed
+// and probed 2026-12-23 (Node 26/V8): hour 24, minute/second 60 incl. leap
+// seconds, out-of-range offsets and impossible calendars (the native parse
+// silently rolled them pre-fold). The permissive-but-real forms (space
+// separator, lowercase t/z, -00:00) stay accepted — the family-wide
+// disposition in rfc3339.ts's header.
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -146,7 +152,7 @@ function wireHistoricalEvaluation(value: unknown): HistoricalEvaluationRecord | 
   if (!isRecord(value)) return null;
   const { source, observedAt, policyHash, matchedRules, decision } = value;
   if (typeof source !== "string" || !EVALUATION_SOURCES.includes(source as (typeof EVALUATION_SOURCES)[number])) return null;
-  if (typeof observedAt !== "string" || !RFC3339_PATTERN.test(observedAt)) return null;
+  if (typeof observedAt !== "string" || !isValidRFC3339Timestamp(observedAt)) return null;
   if (policyHash !== undefined && typeof policyHash !== "string") return null;
   if (decision !== undefined && typeof decision !== "string") return null;
   if (matchedRules !== undefined) {
@@ -162,7 +168,7 @@ function wireFreshness(value: unknown): { state: string; asOf: string } | null {
   if (!isRecord(value)) return null;
   const { state, as_of } = value;
   if (typeof state !== "string" || (state !== "fresh" && state !== "stale")) return null;
-  if (typeof as_of !== "string" || !RFC3339_PATTERN.test(as_of)) return null;
+  if (typeof as_of !== "string" || !isValidRFC3339Timestamp(as_of)) return null;
   return { state, asOf: as_of };
 }
 
@@ -295,7 +301,7 @@ export async function readPolicyScope(
     if (typeof body.state !== "string" || !WIRE_STATES.includes(body.state as ConsoleWireState)) {
       return outcome("unavailable", "Policy-scope read returned an invalid response.");
     }
-    if (typeof body.observedAt !== "string" || !RFC3339_PATTERN.test(body.observedAt)) {
+    if (typeof body.observedAt !== "string" || !isValidRFC3339Timestamp(body.observedAt)) {
       return outcome("unavailable", "Policy-scope read returned an invalid response.");
     }
     const freshness = wireFreshness(body.freshness);

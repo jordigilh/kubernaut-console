@@ -2,15 +2,27 @@
  * #402: the shared RFC3339 timestamp pattern — ONE definition (OCR round:
  * the shape was encoded twice, a bare regex and a captured near-copy; the
  * captured form below IS the shape — anchored, group-bearing — and the
- * exported name keeps its import surface). Matches the family's existing
- * pattern (clusters-read.ts:46 and six verbatim siblings — their
- * consolidation is #424-class family debt, out of this PR's diff).
+ * exported name keeps its import surface). Originally matched the family's
+ * then-existing pattern (clusters-read.ts and its siblings); #439 folded
+ * every console sibling onto THIS predicate — no private validation
+ * predicates remain (the instantLess comparison pattern in
+ * execution-history-read.ts is #429-scoped, a comparator, not a predicate).
  *
- * SIBLING NOTE (OCR round): the executions/execution-history readers carry
- * their own private isValidRfc3339 copies (month/day/leap/hour checks —
- * pre-existing code, out of this PR's diff); consolidating them onto THIS
- * predicate is #424-class family debt. THIS one is the canonical form the
- * bridge-time consumers import.
+ * SIBLING NOTE (#429, delivered): the executions/execution-history readers
+ * carried their own private isValidRfc3339 copies (month/day/leap checks;
+ * only the history copy additionally carried hour/minute/second checks —
+ * the executions copy had none); #429 folded both onto THIS predicate —
+ * the fold's one acceptance flip is hour 24 on the executions family (its
+ * private copy had no clock-field checks).
+ *
+ * SIBLING NOTE (#439, delivered): the six RFC3339_PATTERN shape-only
+ * siblings named by #429's plan resolved in-tree to FIVE (workflows-read
+ * never carried the pattern — git log -S receipt); the four shape-only
+ * sites (clusters, investigations, resources, policy-scope — accepted hour
+ * 24, minute/second 60 and out-of-range offsets) and the #234-hardened
+ * policy-context validator (whose only delta was the second==60
+ * leap-second lenience) all folded onto THIS predicate. Every console
+ * timestamp consumer now applies ONE predicate.
  *
  * SPEC-EDGE DISPOSITIONS (OCR round, named residuals):
  * - The space-separator and lowercase-z permissive forms are ACCEPTED
@@ -26,6 +38,17 @@
  *   admitted it); accepting an unrepresentable form would make the
  *   predicate internally inconsistent. The upstream (kubernaut#2903)
  *   emits no leap-second timestamps.
+ *   UPSTREAM-PROFILE ASK (CodeRabbit #450 review, trivial): this rejection
+ *   narrows the console's acceptance below the public RFC 3339 format,
+ *   which still permits genuine leap seconds — a served leap second in a
+ *   policy-context engine record now suppresses both engines (fail-closed
+ *   integrity, by design; upstream emission of such values is not
+ *   established). The pinned OAS schema and the AF projection should
+ *   adopt an agreed TIMESTAMP PROFILE (the shape + finite parse + calendar
+ *   + clock-field bounds this predicate enforces) so the producer
+ *   guarantees and the reader accept the same class — the same
+ *   contract-alignment class as the #449 nonblank receipt in
+ *   audit-adapter.ts.
  *
  * OUT-OF-RANGE and IMPOSSIBLE-CALENDAR values (2026-13-45T99:99:99Z;
  * 2026-02-30 — which the native parse silently normalizes to March 2):

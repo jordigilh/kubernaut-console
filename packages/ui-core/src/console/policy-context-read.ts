@@ -18,6 +18,7 @@ import type { FetchFn } from "../providers/config";
 import { AuthenticationUnavailableError } from "../providers/auth";
 import type { ReadStatus } from "./foundation";
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 
 export const POLICY_CONTEXT_PATH = "/api/v1/console/policies/context";
 
@@ -97,42 +98,16 @@ export interface PolicyContextReadOutcome {
 
 const DEFAULT_POLICY_CONTEXT_TIMEOUT_MS = 10_000;
 
-/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
-const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
-
-/**
- * RFC 3339 timestamp with semantic calendar/clock validation: the syntax
- * pattern above stays lenient (space separator, lowercase t/z — the
- * repo-wide adapter convention), and this check rejects values the pattern
- * alone would accept but no real timestamp can carry: impossible calendar
- * dates (February 30, April 31, February 29 outside leap years), hours
- * above 23, minutes above 59, seconds above 60 (60 is kept for RFC 3339
- * leap seconds, at any minute — a bounded lenience), and timezone offsets
- * with hours above 23 or minutes above 59. Year 0000 (ISO 8601 1 BCE) and
- * the -00:00 unknown-local-offset are accepted. Native Date parsing is not
- * used: it normalizes impossible dates instead of rejecting them.
- */
-function isValidTimestamp(value: string): boolean {
-  if (!RFC3339_PATTERN.test(value)) return false;
-  const year = Number(value.slice(0, 4));
-  const month = Number(value.slice(5, 7));
-  const day = Number(value.slice(8, 10));
-  const hour = Number(value.slice(11, 13));
-  const minute = Number(value.slice(14, 16));
-  const second = Number(value.slice(17, 19));
-  if (month < 1 || month > 12) return false;
-  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  if (day < 1 || day > daysInMonth[month - 1]) return false;
-  if (hour > 23 || minute > 59 || second > 60) return false;
-  const tail = value.slice(-6);
-  if (tail.startsWith("+") || tail.startsWith("-")) {
-    const offsetHour = Number(tail.slice(1, 3));
-    const offsetMinute = Number(tail.slice(4, 6));
-    if (offsetHour > 23 || offsetMinute > 59) return false;
-  }
-  return true;
-}
+// #439 fold: the private isValidTimestamp (the #234 hardening — shape +
+// calendar + clock + offset range, second==60 KEPT as leap-second lenience,
+// no finite-parse half) folds onto the canonical isValidRFC3339Timestamp
+// (lib/rfc3339.ts). Probed 2026-12-23 (Node 26/V8): the fold's ONE
+// acceptance flip is the leap-second lenience — the canonical rejects
+// second > 59 as unrepresentable via Date.parse (rfc3339.ts header
+// disposition). Every other #234-hardened class (hour 24, minute 60,
+// second 61, offset boundaries, impossible calendars) is parity, and the
+// documented leniences (year 0000, -00:00, space separator, lowercase t/z)
+// are preserved.
 
 /** A uri-reference cannot contain spaces or control characters (RFC 3986). */
 function isUriReferenceShape(value: string): boolean {
@@ -176,7 +151,7 @@ function wireHealth(value: unknown): PolicyEngineHealthRecord | null {
   const { status, source, observedAt } = value;
   if (typeof status !== "string" || !HEALTH_STATUSES.includes(status as (typeof HEALTH_STATUSES)[number])) return null;
   if (typeof source !== "string" || source === "" || source.length > MAX_HEALTH_SOURCE_LENGTH) return null;
-  if (observedAt !== undefined && (typeof observedAt !== "string" || !isValidTimestamp(observedAt))) return null;
+  if (observedAt !== undefined && (typeof observedAt !== "string" || !isValidRFC3339Timestamp(observedAt))) return null;
   return { status, source, observedAt: optionalString(observedAt) };
 }
 
@@ -184,7 +159,7 @@ function wireEvaluation(value: unknown): PolicyContextEvaluationRecord | null {
   if (!isRecord(value)) return null;
   const { source, observedAt, policyHash, matchedRules, decision, caseId, caseLink } = value;
   if (typeof source !== "string" || !EVALUATION_SOURCES.includes(source as (typeof EVALUATION_SOURCES)[number])) return null;
-  if (typeof observedAt !== "string" || !isValidTimestamp(observedAt)) return null;
+  if (typeof observedAt !== "string" || !isValidRFC3339Timestamp(observedAt)) return null;
   if (policyHash !== undefined && typeof policyHash !== "string") return null;
   if (decision !== undefined && typeof decision !== "string") return null;
   if (caseId !== undefined && (typeof caseId !== "string" || caseId.length > MAX_CASE_ID_LENGTH)) return null;
@@ -221,7 +196,7 @@ function wireEngine(value: unknown): PolicyEngineContextRecord | null {
   let parsedUpdatedAt: string | undefined;
   let parsedUpdatedAtSource: string | undefined;
   if (updatedAt !== undefined || updatedAtSource !== undefined) {
-    if (typeof updatedAt !== "string" || !isValidTimestamp(updatedAt)) return null;
+    if (typeof updatedAt !== "string" || !isValidRFC3339Timestamp(updatedAt)) return null;
     if (typeof updatedAtSource !== "string" || !UPDATED_AT_SOURCES.includes(updatedAtSource as (typeof UPDATED_AT_SOURCES)[number])) return null;
     parsedUpdatedAt = updatedAt;
     parsedUpdatedAtSource = updatedAtSource;
@@ -256,7 +231,7 @@ function wireFreshness(value: unknown): { state: string; asOf: string } | null {
   if (!isRecord(value)) return null;
   const { state, as_of } = value;
   if (typeof state !== "string" || (state !== "fresh" && state !== "stale")) return null;
-  if (typeof as_of !== "string" || !isValidTimestamp(as_of)) return null;
+  if (typeof as_of !== "string" || !isValidRFC3339Timestamp(as_of)) return null;
   return { state, asOf: as_of };
 }
 
@@ -373,7 +348,7 @@ export async function readPolicyContext(
     if (stateOnlyStatus !== undefined) {
       return outcome(stateOnlyStatus, `Policy-context read returned ${(body.state as string).replace("_", " ")}.`);
     }
-    if (typeof body.observedAt !== "string" || !isValidTimestamp(body.observedAt)) {
+    if (typeof body.observedAt !== "string" || !isValidRFC3339Timestamp(body.observedAt)) {
       return outcome("unavailable", INVALID);
     }
     const freshness = wireFreshness(body.freshness);
