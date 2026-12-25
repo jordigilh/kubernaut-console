@@ -434,7 +434,15 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (consumedQueries.has(candidate.id)) continue;
       if (firstUnconsumed < 0) firstUnconsumed = index;
       if (exchangeIdOf(candidate) !== undefined) continue;
-      if (!notAfter(candidate, event)) continue;
+      // #442 / OCR round-2 (low): the bucket is time-ordered (byTime total
+      // order), so the first candidate that is NOT notAfter-eligible for
+      // this outcome proves every later candidate is also ineligible
+      // (strictly-after by key, or equal key with a greater fraction —
+      // both propagate through the sorted order; the both-unparseable
+      // subset is totally ordered by the same string ladder). Break, never
+      // continue: skipping evaluation of provably-ineligible candidates
+      // cannot change the first-match selection.
+      if (!notAfter(candidate, event)) break;
       if (requireQuestionText !== undefined && candidate.question !== requireQuestionText) continue;
       consumedQueries.add(candidate.id);
       // A match implies an unconsumed entry was seen (the match itself):

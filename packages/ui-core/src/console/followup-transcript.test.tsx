@@ -17,18 +17,19 @@ const followupEvent = (id: string, type: string, overrides: Partial<AuditEventRe
 });
 
 /**
- * #442 bench-lane scaffolding (OCR round-1 findings 2-3, de-duplicated):
+ * #442 bench-lane scaffolding (OCR round-1/2 findings, de-duplicated):
  * measures the projection once, retries ONCE on an over-bound measurement
  * (the owner-dispositioned saturation policy — a saturated CI node must
- * not flake a pure-CPU headroom bound), and logs a receipt that never
- * swallows the first (over-bound) attempt. Wall time is recorded, not
- * gated beyond the caller's pathological-regression bound.
+ * not flake a pure-CPU headroom bound), asserts the caller's
+ * pathological-regression bound (written ONCE, here — not again per
+ * cell), and logs a receipt that never swallows the first (over-bound)
+ * attempt. Wall time is recorded, not gated beyond this bound.
  */
 const projectWithReceipt = (
   events: readonly AuditEventRecord[],
   boundMs: number,
   label: string,
-): { read: ReturnType<typeof projectFollowupTranscript>; elapsed: number } => {
+): ReturnType<typeof projectFollowupTranscript> => {
   const measure = (): { read: ReturnType<typeof projectFollowupTranscript>; elapsed: number } => {
     const start = performance.now();
     const read = projectFollowupTranscript(events);
@@ -37,8 +38,15 @@ const projectWithReceipt = (
   const first = measure();
   const result = first.elapsed < boundMs ? first : measure();
   console.log(`${label}: ${result.elapsed.toFixed(1)} ms (bound: ${boundMs} ms${result !== first ? `; first attempt ${first.elapsed.toFixed(1)} ms was over the bound, retried once per the owner-dispositioned saturation policy` : ""})`);
-  return result;
+  expect(result.elapsed).toBeLessThan(boundMs);
+  return result.read;
 };
+
+/** #442 bench-lane trail timestamp: unique ascending whole-second keys
+ * (hour rollover — a %60 minute wrap would collide i and i+3600 on the
+ * same key). Shared by UT-CONSOLE-442-001 and -003 (OCR round-2 finding). */
+const trailTime = (baseHour: number, i: number): string =>
+  `2026-02-01T${String(baseHour + Math.floor(i / 3600)).padStart(2, "0")}:${String(Math.floor(i / 60) % 60).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`;
 
 describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-first, honest unpaired degradation (AU-2/AU-3)", () => {
   it("pairs within one follow-up session and orders oldest-first", () => {
@@ -1008,9 +1016,12 @@ describe("UT-CONSOLE-442-001: projects the #397 scan-bound trail (20,000 events)
     const SESSION = "sess-fu-1";
     const pad = (value: number): string => String(value).padStart(2, "0");
     const questionOf = (i: number): string => (i % 3 === 0 ? "what changed?" : `question ${i}`);
-    const queryTime = (i: number): string => `2026-02-01T10:${pad(Math.floor(i / 60))}:${pad(i % 60)}Z`;
-    const answerTime = (i: number): string => `2026-02-01T11:${pad(Math.floor(i / 60))}:${pad(i % 60)}Z`;
-    const refusalTime = (i: number): string => `2026-02-01T12:${pad(Math.floor(i / 60))}:${pad(i % 60)}Z`;
+    // Shared trailTime shape (OCR round-2 finding: the pad/time-template
+    // duplication with UT-CONSOLE-442-003); for i ≤ 999 the strings are
+    // byte-identical to the cell's original fixed-hour templates.
+    const queryTime = trailTime.bind(undefined, 10);
+    const answerTime = trailTime.bind(undefined, 11);
+    const refusalTime = trailTime.bind(undefined, 12);
 
     const events: AuditEventRecord[] = [];
     // 18,000 non-followup noise rows — the projection's dedup pass iterates
@@ -1084,9 +1095,8 @@ describe("UT-CONSOLE-442-001: projects the #397 scan-bound trail (20,000 events)
       });
     }
 
-    const { read, elapsed } = projectWithReceipt(events, 1_500,
+    const read = projectWithReceipt(events, 1_500,
       "UT-CONSOLE-442-001: 20,000-event trail projected");
-    expect(elapsed).toBeLessThan(1_500);
     expect(read).toEqual({ status: "ready", exchanges: expected });
   });
 });
@@ -1126,15 +1136,16 @@ describe("UT-CONSOLE-442-003: all-FIFO trail at the scan bound pairs linearly �
     // cursor: ≈ 720 ms on this trail). The cursor skips only entries
     // already consumed when the scan last ended; unconsumed entries
     // failing the current outcome's predicates are never advanced past.
-    // Wall time is recorded as the receipt; only the 1,500 ms
+    // Wall time is recorded as the receipt; only the 500 ms
     // pathological-regression bound is asserted (single owner-
     // dispositioned retry — no isolated benchmark hardware, plan §2).
     const SESSION = "sess-fu-1";
-    const pad = (value: number): string => String(value).padStart(2, "0");
-    // Hour rollover keeps the whole-second keys unique and ascending with
-    // i (a %60 minute wrap would collide i and i+3600 on the same key).
-    const queryTime = (i: number): string => `2026-02-01T${pad(10 + Math.floor(i / 3600))}:${pad(Math.floor(i / 60) % 60)}:${pad(i % 60)}Z`;
-    const answerTime = (i: number): string => `2026-02-01T${pad(20 + Math.floor(i / 3600))}:${pad(Math.floor(i / 60) % 60)}:${pad(i % 60)}Z`;
+    // Shared trailTime shape (OCR round-2 finding: duplicated
+    // pad/time-template with UT-CONSOLE-442-001); answers base at hour 20
+    // so every answer follows every query (hour rollover keeps the
+    // whole-second keys unique and ascending with i).
+    const queryTime = trailTime.bind(undefined, 10);
+    const answerTime = trailTime.bind(undefined, 20);
 
     const events: AuditEventRecord[] = [];
     for (let i = 0; i < 10_000; i++) {
@@ -1165,9 +1176,8 @@ describe("UT-CONSOLE-442-003: all-FIFO trail at the scan bound pairs linearly �
     // (with the single owner-dispositioned retry) does not flake it. This
     // is still a pathological-regression bound, not the owner's 25 ms
     // budget: wall time is recorded as the receipt (plan §2).
-    const { read, elapsed } = projectWithReceipt(events, 500,
+    const read = projectWithReceipt(events, 500,
       "UT-CONSOLE-442-003: 20,000-event all-FIFO trail projected");
-    expect(elapsed).toBeLessThan(500);
     expect(read).toEqual({ status: "ready", exchanges: expected });
   });
 });
