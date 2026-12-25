@@ -297,8 +297,11 @@ function expectNonblankAuditProjection(body: Record<string, unknown>, context: s
   nonblank(body.correlation_id, "correlation_id", "page");
   nonblank(body.case_id, "case_id", "page");
   const events = body.events;
-  if (!Array.isArray(events)) return;
-  events.forEach((event, index) => {
+  // Exact parity with mapPage: a non-array events value is the adapter's
+  // "malformed page" rejection — the lane must fail the same body, not
+  // pass it silently (OCR round on the #449 review batch).
+  expect(Array.isArray(events), `${context}: events is not an array — the adapter rejects this body as a malformed page`).toBe(true);
+  (events as unknown[]).forEach((event, index) => {
     if (typeof event !== "object" || event === null) {
       expect(event, `${context}: events[${index}] is not an object`).toBeTruthy();
       return;
@@ -312,6 +315,14 @@ function expectNonblankAuditProjection(body: Record<string, unknown>, context: s
     const actor = record.actor;
     if (typeof actor === "object" && actor !== null) {
       nonblank((actor as Record<string, unknown>).name, "actor.name", at);
+      // Exact parity with mapEvent's malformed-actor rejection: the kind
+      // must be one of the two typed values (an object with only a name
+      // passes the name check but fails the whole page at the adapter).
+      const kind = (actor as Record<string, unknown>).kind;
+      expect(
+        kind === "human" || kind === "service",
+        `${context}: ${at}.actor.kind is "${String(kind)}" — the adapter rejects this record as a malformed actor`,
+      ).toBe(true);
     } else {
       expect(actor, `${context}: ${at}.actor is not an object`).toBeTruthy();
     }

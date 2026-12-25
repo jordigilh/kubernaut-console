@@ -3,7 +3,7 @@
  * the shape was encoded twice, a bare regex and a captured near-copy; the
  * captured form below IS the shape — anchored, group-bearing — and the
  * exported name keeps its import surface). Matches the family's existing
- * pattern (clusters-read.ts:46 and six verbatim siblings — their
+ * pattern (clusters-read.ts and its verbatim siblings — their
  * consolidation is #424-class family debt, out of this PR's diff).
  *
  * SIBLING NOTE (#429, delivered): the executions/execution-history readers
@@ -11,9 +11,11 @@
  * only the history copy additionally carried hour/minute/second checks —
  * the executions copy had none); #429 folded both onto THIS predicate —
  * the fold's one acceptance flip is hour 24 on the executions family (its
- * private copy had no clock-field checks). The six shape-only
- * RFC3339_PATTERN siblings (clusters-read et al.) remain #424-class
- * family debt.
+ * private copy had no clock-field checks). The FIVE shape-only
+ * RFC3339_PATTERN siblings that remain (clusters, investigations,
+ * resources, policy-scope, policy-context — this fold removed the
+ * executions pair's copies) are #424-class family debt (#439 delivers
+ * their fold).
  *
  * SPEC-EDGE DISPOSITIONS (OCR round, named residuals):
  * - The space-separator and lowercase-z permissive forms are ACCEPTED
