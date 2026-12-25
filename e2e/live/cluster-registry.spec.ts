@@ -90,12 +90,14 @@ const CLUSTER_READ_TIMEOUT_MS = 180_000;
 
 /** The deny persona: reader-user holds only the remediation-case reader
  * grants, so the fleet-registry capabilities are denied by the backend
- * SAR (fail-closed default without the sre-group binding). */
+ * SAR (fail-closed default without the sre-group binding). Persona
+ * independence (#444): the deny password never falls back to the sre
+ * OWNER persona's LIVE_E2E_KEYCLOAK_PASSWORD — a drifted
+ * LIVE_E2E_DENY_PASSWORD must fail loud at token mint (reader-user + the
+ * owner's password → 401), never silently borrow the owner persona's
+ * credential (AC-6). */
 const denyUsername = process.env.LIVE_E2E_DENY_USERNAME ?? "reader-user";
-const denyPassword =
-  process.env.LIVE_E2E_DENY_PASSWORD ??
-  process.env.LIVE_E2E_KEYCLOAK_PASSWORD ??
-  "password";
+const denyPassword = process.env.LIVE_E2E_DENY_PASSWORD ?? "password";
 
 const readPanel = (page: Page) => page.locator(".kn-foundation-read");
 const registryRoot = (page: Page) => page.locator("[data-variant]");
