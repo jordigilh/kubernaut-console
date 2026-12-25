@@ -274,6 +274,54 @@ Gates at the round-3 fix HEAD: ui-core vitest 3194 passed / 2 skipped;
 repo lint 0 errors; `tsc -b packages/ui-core` — 16-file error baseline
 unchanged.
 
+Confirming-pass ensemble round 4 — TERMINAL (2026-12-25, base 052011a @
+e994bfc, post-batch): 4 runs, receipts VALID this round (range
+052011a...HEAD, files: 24; variant sha256 pattern 7bc20e19×2 /
+eaf65cbc / 199de750). Raw 45 findings (run1 15, run2 8, run3 13, run4 9) →
+35 clusters. Per the charter this was the LAST ensemble: a non-clean
+union here is the STOP-and-report signal, so NO fix batch ran. Blame-RCA
+classification of the 35 clusters:
+
+- ZERO new feature-surface defects. The #406 feature surface (marker,
+  resolution note, side card, watchdog, dedup ladders, guards) produced
+  no actionable finding that survives its standing receipt.
+- ~12 clusters are the loop's own e2e PROBE surface (helpers.ts) auditing
+  the ecad2f7/e994bfc mount-guard and budget changes: popover re-claim
+  races, cannot-present fail-open vs fail-closed, mutating-probe nature,
+  double presentation cost, and the now-dead "Resolved approval request"
+  fallback branch (the Approve button renders disabled when resolved, so
+  the earlier positive probe returns first — behavior correct, branch
+  dead). These are fix-induced probe-preference artifacts at falling
+  severity, each with its tradeoff dispositioned in the helpers' own
+  comments; the RBAC alarm text itself instructs live re-verification.
+- Re-derived receipts with standing dispositions: the #402 forward-seam
+  exports (= waiver 46153e25), the `.kn-agent-content` pairing selector
+  and the redundant negative token assertion (receipted r3), the
+  integration fixture-shape divergence (receipted r3), the
+  whitespace-policy asymmetry (receipted r3 — never-trim governs the
+  approval_ref candidate, not shape garbage).
+- Genuinely new LOW hygiene, LEFT OPEN for the owner (not fixed per the
+  charter's stop rule): UT-CONSOLE-406-089 sits in the wrong describe
+  block (3/4 runs); the arm-4/activeIdx lookups lack the
+  `role === "agent"` filter their adjacent r3 comment claims ("like every
+  stamp arm"); missing-name probe for isApprovalResolution; appended-
+  marker assertions omit the `source` field (UT-406-062 siblings); settle
+  gaps before trailing negatives in two status-stream/integration cells;
+  popover-phase negatives in the followup cell lack a positive control;
+  UT-406-014 pins the non-contractual list read-order; rrId truthy vs
+  undefined guard-style drift; the name-mismatch (orphan + foreign
+  marker) AgentBubble boundary is unpinned.
+
+Severity trend across the four ensemble rounds: r1 3 HIGH (all refuted) →
+r3 1 real fix-induced HIGH → r4 HIGHs are single-run probe preferences on
+the loop's own probe code; majority-LOW, falling severity, zero
+feature-surface — the amended skill's two-pass terminal shape (Exit
+criteria §2), but the count is non-zero, so the mechanical stop rule
+governs: STOPPED, reported to the owner. Stage 2 (the recorded gate pass)
+was NOT reached; `.opencodereview/gate-pass.json` still carries the
+escalation marker from b6ac714 (escalated: true, 7 findings) — the
+owner's `--ack` is required before a recorded pass can happen.
+
 | Finding (verbatim gist) | Code location | Probe | Resolution |
 | --- | --- | --- | --- |
 | setItem→getItem→parse roundtrip re-reads a local variable — exercises no store behavior | chat-history-store.test.ts D7 cell | same cell (unchanged intent) | asserted directly on the store's own save projection (`saved.approvalRef`); roundtrip removed |
