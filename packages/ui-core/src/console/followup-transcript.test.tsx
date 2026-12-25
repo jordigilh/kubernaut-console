@@ -16,6 +16,38 @@ const followupEvent = (id: string, type: string, overrides: Partial<AuditEventRe
   ...overrides,
 });
 
+/**
+ * #442 bench-lane scaffolding (OCR round-1/2 findings, de-duplicated):
+ * measures the projection once, retries ONCE on an over-bound measurement
+ * (the owner-dispositioned saturation policy — a saturated CI node must
+ * not flake a pure-CPU headroom bound), asserts the caller's
+ * pathological-regression bound (written ONCE, here — not again per
+ * cell), and logs a receipt that never swallows the first (over-bound)
+ * attempt. Wall time is recorded, not gated beyond this bound.
+ */
+const projectWithReceipt = (
+  events: readonly AuditEventRecord[],
+  boundMs: number,
+  label: string,
+): ReturnType<typeof projectFollowupTranscript> => {
+  const measure = (): { read: ReturnType<typeof projectFollowupTranscript>; elapsed: number } => {
+    const start = performance.now();
+    const read = projectFollowupTranscript(events);
+    return { read, elapsed: performance.now() - start };
+  };
+  const first = measure();
+  const result = first.elapsed < boundMs ? first : measure();
+  console.log(`${label}: ${result.elapsed.toFixed(1)} ms (bound: ${boundMs} ms${result !== first ? `; first attempt ${first.elapsed.toFixed(1)} ms was over the bound, retried once per the owner-dispositioned saturation policy` : ""})`);
+  expect(result.elapsed).toBeLessThan(boundMs);
+  return result.read;
+};
+
+/** #442 bench-lane trail timestamp: unique ascending whole-second keys
+ * (hour rollover — a %60 minute wrap would collide i and i+3600 on the
+ * same key). Shared by UT-CONSOLE-442-001 and -003 (OCR round-2 finding). */
+const trailTime = (baseHour: number, i: number): string =>
+  `2026-02-01T${String(baseHour + Math.floor(i / 3600)).padStart(2, "0")}:${String(Math.floor(i / 60) % 60).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`;
+
 describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-first, honest unpaired degradation (AU-2/AU-3)", () => {
   it("pairs within one follow-up session and orders oldest-first", () => {
     // Grounded round-9: SAME-SECOND mixed precision — the query at
@@ -965,6 +997,188 @@ describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS que
     }
     expect(read.exchanges.find((e) => e.answer === "first")).toMatchObject({ anchorEventId: "evt-a-1" });
     expect(read.exchanges.find((e) => e.answer === "second")).toMatchObject({ anchorEventId: "evt-a-2" });
+  });
+});
+
+describe("UT-CONSOLE-442-001: projects the #397 scan-bound trail (20,000 events) exactly, within the pathological-regression bound (AU-2/AU-3)", () => {
+  it("projects the 20,000-event synthetic trail to the exact ordered reconstruction and records wall time as the receipt", () => {
+    // Control objectives: FedRAMP AU-2/AU-3 — the Q&A exchange stays
+    // reconstructable from the audit store at the #397 scan bound
+    // (100 pages × 200 events). Per the owner's budget decision
+    // (docs/tests/442/IMPLEMENTATION_PLAN.md §2) there is no isolated
+    // benchmark hardware, so wall time is RECORDED as a receipt and only a
+    // generous pathological-regression bound (1,500 ms, ~17× the ~80-90 ms
+    // baseline) is asserted — a pure-CPU 17×-headroom bound must not flake
+    // on a saturated CI node, hence the single retry. The full-result
+    // assertion derives the EXPECTED ordered exchange list from the
+    // generator's own bookkeeping (pre-impl review finding 3): the cell
+    // verifies business-level reconstructability, not timing.
+    const SESSION = "sess-fu-1";
+    const pad = (value: number): string => String(value).padStart(2, "0");
+    const questionOf = (i: number): string => (i % 3 === 0 ? "what changed?" : `question ${i}`);
+    // Shared trailTime shape (OCR round-2 finding: the pad/time-template
+    // duplication with UT-CONSOLE-442-003); for i ≤ 999 the strings are
+    // byte-identical to the cell's original fixed-hour templates.
+    const queryTime = trailTime.bind(undefined, 10);
+    const answerTime = trailTime.bind(undefined, 11);
+    const refusalTime = trailTime.bind(undefined, 12);
+
+    const events: AuditEventRecord[] = [];
+    // 18,000 non-followup noise rows — the projection's dedup pass iterates
+    // them all; they never enter the followup family (type gate).
+    for (let i = 0; i < 18_000; i++) {
+      events.push(followupEvent(`noise-${i}`, "remediation.step", {
+        time: `2026-02-01T08:${pad(Math.floor(i / 60) % 60)}:${pad(i % 60)}Z`,
+        category: "remediation", mcpSessionId: undefined,
+      }));
+    }
+    // Lifecycle events: 50 session_started (before the Q&A) and 50
+    // session_disposed (after) — the disposal makes every exchange of the
+    // single session carry sessionDisposed (grounded round-9 flag).
+    for (let i = 0; i < 50; i++) {
+      events.push(followupEvent(`s-${i}`, FOLLOWUP_EVENT_TYPES.sessionStarted, { time: `2026-02-01T09:${pad(Math.floor(i / 60))}:${pad(i % 60)}Z` }));
+      events.push(followupEvent(`d-${i}`, FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: `2026-02-01T13:00:${pad(i)}Z` }));
+    }
+    // 1,000 queries: even i carries the exact exchange link x-i, odd i is
+    // the legacy FIFO shape; every third question text repeats (the
+    // group-ambiguity surface — with no text-bearing consumers it never
+    // flags, which the full-result assertion pins).
+    for (let i = 0; i < 1_000; i++) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, {
+        time: queryTime(i), question: questionOf(i),
+        ...(i % 2 === 0 ? { followupExchangeId: `x-${i}` } : {}),
+      }));
+    }
+    // 800 answers: even i re-carries the link x-i (400 linked pairs with
+    // q-even); the 400 odd ones are textless FIFO consumers.
+    for (let i = 0; i < 800; i++) {
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, {
+        time: answerTime(i), answer: `answer ${i}`,
+        ...(i % 2 === 0 ? { followupExchangeId: `x-${i}` } : {}),
+      }));
+    }
+    // 100 refusals: textless FIFO consumers after all answers.
+    for (let i = 0; i < 100; i++) {
+      events.push(followupEvent(`r-${i}`, FOLLOWUP_EVENT_TYPES.outOfScopeRefused, {
+        time: refusalTime(i), refusalReason: "out of scope",
+      }));
+    }
+    expect(events).toHaveLength(20_000);
+
+    // Expected reconstruction, derived from the generator's bookkeeping:
+    // - a-even answers q-even via the exact exchange link x-i (400 pairs).
+    // - a-odd (textless FIFO, answers ascend in time) consumes the earliest
+    //   unconsumed unlinked — i.e. odd — query: a-i answers q-i (400).
+    // - r-j consumes q-(801+2j): the odd queries left after the odd answers
+    //   consumed q-1..q-799.
+    // - q-even ≥ 800 carries a link whose outcome is not loaded: the honest
+    //   answerNotRecorded degradation.
+    // - sessionDisposed: true on every exchange (the single session is on
+    //   record as disposed); no ambiguity flags (no text-bearing consumers).
+    const expected = [];
+    for (let i = 800; i < 1_000; i += 2) {
+      expected.push({
+        question: questionOf(i), mcpSessionId: SESSION, anchorEventId: `q-${i}`, time: queryTime(i),
+        answerNotRecorded: true, sessionDisposed: true,
+      });
+    }
+    for (let i = 0; i < 800; i++) {
+      expected.push({
+        question: questionOf(i), answer: `answer ${i}`, contextAsOf: undefined, mcpSessionId: SESSION,
+        anchorEventId: `a-${i}`, time: answerTime(i), sessionDisposed: true,
+      });
+    }
+    for (let j = 0; j < 100; j++) {
+      expected.push({
+        question: questionOf(801 + 2 * j), refused: true, refusalReason: "out of scope",
+        contextAsOf: undefined, mcpSessionId: SESSION, anchorEventId: `r-${j}`, time: refusalTime(j), sessionDisposed: true,
+      });
+    }
+
+    const read = projectWithReceipt(events, 1_500,
+      "UT-CONSOLE-442-001: 20,000-event trail projected");
+    expect(read).toEqual({ status: "ready", exchanges: expected });
+  });
+});
+
+describe("UT-CONSOLE-442-002: an outcome whose session no query holds stays unpaired on a multi-session trail (#442 bucket-miss arm)", () => {
+  it("fails closed: the answer renders as an orphan and its would-be query degrades to answerNotRecorded", () => {
+    // #442 (post-implementation line-trace finding 1): pins the
+    // queriesBySession bucket-miss arm (candidateScopeOf's ?? [] fallback)
+    // that replaced the former empty-filter pass. Named defect: a
+    // regression that DROPPED the empty-scope rule would cross-pair the
+    // sess-b answer with the sess-a query, fabricating a match the
+    // multi-session fence exists to prevent (post-implementation review,
+    // store finding 6: cross-pairing only while the trail holds a single
+    // session). Control objective: FedRAMP AU-2/AU-3 — the exchange is
+    // reconstructable without fabricated attribution.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-a", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "q in sess-a", mcpSessionId: "sess-a" }),
+      followupEvent("evt-a-b", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "2026-02-01T10:01:00Z", answer: "a in sess-b", mcpSessionId: "sess-b" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    // The sess-a query has no sess-a outcome: honest unanswered degradation.
+    expect(read.exchanges.find((e) => e.anchorEventId === "evt-q-a")).toMatchObject({ question: "q in sess-a", answerNotRecorded: true, mcpSessionId: "sess-a" });
+    // The sess-b answer finds no sess-b query: orphan, never cross-paired.
+    expect(read.exchanges.find((e) => e.anchorEventId === "evt-a-b")).toMatchObject({ question: undefined, answer: "a in sess-b", mcpSessionId: "sess-b" });
+  });
+});
+
+describe("UT-CONSOLE-442-003: all-FIFO trail at the scan bound pairs linearly — the per-bucket cursor (CodeRabbit PR #452 review)", () => {
+  it("projects the 10k×10k legacy-FIFO trail to the exact ordered reconstruction and records wall time as the receipt", () => {
+    // Control objectives: FedRAMP AU-2/AU-3 — reconstructability at the
+    // scan bound's worst followup-only shape. The CodeRabbit PR #452
+    // review finding (Minor): takeQuery's first-match scan restarted at
+    // the bucket head per outcome, re-skipping the consumed prefix —
+    // quadratic on all-FIFO trails (measured before the per-bucket
+    // cursor: ≈ 720 ms on this trail). The cursor skips only entries
+    // already consumed when the scan last ended; unconsumed entries
+    // failing the current outcome's predicates are never advanced past.
+    // Wall time is recorded as the receipt; only the 500 ms
+    // pathological-regression bound is asserted (single owner-
+    // dispositioned retry — no isolated benchmark hardware, plan §2).
+    const SESSION = "sess-fu-1";
+    // Shared trailTime shape (OCR round-2 finding: duplicated
+    // pad/time-template with UT-CONSOLE-442-001); answers base at hour 20
+    // so every answer follows every query (hour rollover keeps the
+    // whole-second keys unique and ascending with i).
+    const queryTime = trailTime.bind(undefined, 10);
+    const answerTime = trailTime.bind(undefined, 20);
+
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < 10_000; i++) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, {
+        time: queryTime(i), question: `question ${i}`, mcpSessionId: SESSION,
+      }));
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, {
+        time: answerTime(i), answer: `answer ${i}`, mcpSessionId: SESSION,
+      }));
+    }
+    expect(events).toHaveLength(20_000);
+
+    // Expected: answers ascend in time; each a-i consumes the earliest
+    // unconsumed query — q-i (all queries precede all answers). No
+    // disposals, no ambiguity (unique texts), no unanswered queries.
+    const expected = [];
+    for (let i = 0; i < 10_000; i++) {
+      expected.push({
+        question: `question ${i}`, answer: `answer ${i}`, contextAsOf: undefined,
+        mcpSessionId: SESSION, anchorEventId: `a-${i}`, time: answerTime(i),
+      });
+    }
+
+    // OCR round-1 finding 4 (medium): the bound is CALIBRATED to
+    // discriminate the named regression — the pre-cursor code measured
+    // ≈ 720 ms on this trail and must FAIL the cell, while 500 ms keeps
+    // ~7× headroom over the post-cursor 67 ms so a saturated CI node
+    // (with the single owner-dispositioned retry) does not flake it. This
+    // is still a pathological-regression bound, not the owner's 25 ms
+    // budget: wall time is recorded as the receipt (plan §2).
+    const read = projectWithReceipt(events, 500,
+      "UT-CONSOLE-442-003: 20,000-event all-FIFO trail projected");
+    expect(read).toEqual({ status: "ready", exchanges: expected });
   });
 });
 
