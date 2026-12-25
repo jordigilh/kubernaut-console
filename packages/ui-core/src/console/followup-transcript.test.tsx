@@ -968,4 +968,115 @@ describe("UT-CONSOLE-397-026: followup_exchange_id pairs an outcome with ITS que
   });
 });
 
+describe("UT-CONSOLE-442-001: projects the #397 scan-bound trail (20,000 events) exactly, within the pathological-regression bound (AU-2/AU-3)", () => {
+  it("projects the 20,000-event synthetic trail to the exact ordered reconstruction and records wall time as the receipt", () => {
+    // Control objectives: FedRAMP AU-2/AU-3 — the Q&A exchange stays
+    // reconstructable from the audit store at the #397 scan bound
+    // (100 pages × 200 events). Per the owner's budget decision
+    // (docs/tests/442/IMPLEMENTATION_PLAN.md §2) there is no isolated
+    // benchmark hardware, so wall time is RECORDED as a receipt and only a
+    // generous pathological-regression bound (1,500 ms, ~17× the ~80-90 ms
+    // baseline) is asserted — a pure-CPU 17×-headroom bound must not flake
+    // on a saturated CI node, hence the single retry. The full-result
+    // assertion derives the EXPECTED ordered exchange list from the
+    // generator's own bookkeeping (pre-impl review finding 3): the cell
+    // verifies business-level reconstructability, not timing.
+    const SESSION = "sess-fu-1";
+    const pad = (value: number): string => String(value).padStart(2, "0");
+    const questionOf = (i: number): string => (i % 3 === 0 ? "what changed?" : `question ${i}`);
+    const queryTime = (i: number): string => `2026-02-01T10:${pad(Math.floor(i / 60))}:${pad(i % 60)}Z`;
+    const answerTime = (i: number): string => `2026-02-01T11:${pad(Math.floor(i / 60))}:${pad(i % 60)}Z`;
+    const refusalTime = (i: number): string => `2026-02-01T12:${pad(Math.floor(i / 60))}:${pad(i % 60)}Z`;
+
+    const events: AuditEventRecord[] = [];
+    // 18,000 non-followup noise rows — the projection's dedup pass iterates
+    // them all; they never enter the followup family (type gate).
+    for (let i = 0; i < 18_000; i++) {
+      events.push(followupEvent(`noise-${i}`, "remediation.step", {
+        time: `2026-02-01T08:${pad(Math.floor(i / 60) % 60)}:${pad(i % 60)}Z`,
+        category: "remediation", mcpSessionId: undefined,
+      }));
+    }
+    // Lifecycle events: 50 session_started (before the Q&A) and 50
+    // session_disposed (after) — the disposal makes every exchange of the
+    // single session carry sessionDisposed (grounded round-9 flag).
+    for (let i = 0; i < 50; i++) {
+      events.push(followupEvent(`s-${i}`, FOLLOWUP_EVENT_TYPES.sessionStarted, { time: `2026-02-01T09:${pad(Math.floor(i / 60))}:${pad(i % 60)}Z` }));
+      events.push(followupEvent(`d-${i}`, FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: `2026-02-01T13:00:${pad(i)}Z` }));
+    }
+    // 1,000 queries: even i carries the exact exchange link x-i, odd i is
+    // the legacy FIFO shape; every third question text repeats (the
+    // group-ambiguity surface — with no text-bearing consumers it never
+    // flags, which the full-result assertion pins).
+    for (let i = 0; i < 1_000; i++) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, {
+        time: queryTime(i), question: questionOf(i),
+        ...(i % 2 === 0 ? { followupExchangeId: `x-${i}` } : {}),
+      }));
+    }
+    // 800 answers: even i re-carries the link x-i (400 linked pairs with
+    // q-even); the 400 odd ones are textless FIFO consumers.
+    for (let i = 0; i < 800; i++) {
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, {
+        time: answerTime(i), answer: `answer ${i}`,
+        ...(i % 2 === 0 ? { followupExchangeId: `x-${i}` } : {}),
+      }));
+    }
+    // 100 refusals: textless FIFO consumers after all answers.
+    for (let i = 0; i < 100; i++) {
+      events.push(followupEvent(`r-${i}`, FOLLOWUP_EVENT_TYPES.outOfScopeRefused, {
+        time: refusalTime(i), refusalReason: "out of scope",
+      }));
+    }
+    expect(events).toHaveLength(20_000);
+
+    // Expected reconstruction, derived from the generator's bookkeeping:
+    // - a-even answers q-even via the exact exchange link x-i (400 pairs).
+    // - a-odd (textless FIFO, answers ascend in time) consumes the earliest
+    //   unconsumed unlinked — i.e. odd — query: a-i answers q-i (400).
+    // - r-j consumes q-(801+2j): the odd queries left after the odd answers
+    //   consumed q-1..q-799.
+    // - q-even ≥ 800 carries a link whose outcome is not loaded: the honest
+    //   answerNotRecorded degradation.
+    // - sessionDisposed: true on every exchange (the single session is on
+    //   record as disposed); no ambiguity flags (no text-bearing consumers).
+    const expected = [];
+    for (let i = 800; i < 1_000; i += 2) {
+      expected.push({
+        question: questionOf(i), mcpSessionId: SESSION, anchorEventId: `q-${i}`, time: queryTime(i),
+        answerNotRecorded: true, sessionDisposed: true,
+      });
+    }
+    for (let i = 0; i < 800; i++) {
+      expected.push({
+        question: questionOf(i), answer: `answer ${i}`, contextAsOf: undefined, mcpSessionId: SESSION,
+        anchorEventId: `a-${i}`, time: answerTime(i), sessionDisposed: true,
+      });
+    }
+    for (let j = 0; j < 100; j++) {
+      expected.push({
+        question: questionOf(801 + 2 * j), refused: true, refusalReason: "out of scope",
+        contextAsOf: undefined, mcpSessionId: SESSION, anchorEventId: `r-${j}`, time: refusalTime(j), sessionDisposed: true,
+      });
+    }
+
+    const measure = (): { read: ReturnType<typeof projectFollowupTranscript>; elapsed: number } => {
+      const start = performance.now();
+      const read = projectFollowupTranscript(events);
+      return { read, elapsed: performance.now() - start };
+    };
+    let { read, elapsed } = measure();
+    if (elapsed >= 1_500) {
+      // Owner-dispositioned single retry: a saturated CI node must not
+      // flake a pure-CPU 17×-headroom bound (pre-impl review finding 4).
+      ({ read, elapsed } = measure());
+    }
+    // Wall-time receipt — recorded, not gated beyond the bound above.
+    // eslint-disable-next-line no-console
+    console.log(`UT-CONSOLE-442-001: 20,000-event trail projected in ${elapsed.toFixed(1)} ms (pathological-regression bound: 1,500 ms)`);
+    expect(elapsed).toBeLessThan(1_500);
+    expect(read).toEqual({ status: "ready", exchanges: expected });
+  });
+});
+
 afterEach(() => cleanup());
