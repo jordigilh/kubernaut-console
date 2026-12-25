@@ -284,14 +284,20 @@ export async function readPolicyScope(
     }
 
     // The losing promise gets a noop catch (#424 sibling sweep); the
-    // `.catch(() => null)` on the race maps ANY of its rejections — the
-    // deadline's (a body-read timeout) or an early json failure — to null
-    // (pre-existing behavior, non-goals freeze).
+    // `.catch(() => null)` on the race maps its rejections — the
+    // deadline's (a body-read timeout) or an early json failure — to null,
+    // where the timedOut ternary keeps a timeout honest (#434; mirrors the
+    // #432 clusters-read fix and the policy-context sibling).
     const jsonPromise = response.json();
     jsonPromise.catch(() => undefined);
     const body: unknown = await Promise.race([jsonPromise, deadline]).catch(() => null);
     if (!isRecord(body)) {
-      return outcome("unavailable", "Policy-scope read returned an invalid response.");
+      // A body read that crosses the deadline reports the honest timeout,
+      // not a generic invalid-response message (#434).
+      return outcome(
+        "unavailable",
+        timedOut ? "Policy-scope read timed out." : "Policy-scope read returned an invalid response.",
+      );
     }
     // camelCase envelope with pinned apiVersion/kind consts; anything else is
     // not this contract and fails closed.

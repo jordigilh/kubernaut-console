@@ -9,7 +9,7 @@
 // cursor paging only via the server-issued token.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MANAGED_RESOURCES_PATH, readManagedResources, createManagedResourcesRead, wireResource } from "./resources-read";
+import { MANAGED_RESOURCES_PATH, readManagedResources, createManagedResourcesRead, wireResource, type ResourcesRequest } from "./resources-read";
 import type { FetchFn } from "../providers/config";
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -484,5 +484,61 @@ describe("UT-CONSOLE-337-001: adapter fails closed on a resource id a route cann
     const outcome = await readManagedResources({ kind: "list" }, { fetchFn });
     expect(outcome.status).toBe("ready");
     expect(wireResource(contractResource({ id: " .." }))).toMatchObject({ id: " .." });
+  });
+});
+
+// #434: body-read timeout honesty in the #424 race — the #432 clusters-read
+// fix applied to this adapter's two null-body arms. Control objectives:
+// FedRAMP AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late
+// asynchronous work, OWASP ASVS V4/V5.1 fail-closed error handling. When a
+// 200 body stalls past the deadline, the race's `.catch(() => null)` maps
+// the deadline's rejection to the null body; the null arms must report the
+// honest timeout, never "invalid response". Fake timers
+// (setTimeout/clearTimeout/Date, keeping setImmediate real for the
+// unhandledRejection flush) fire the deadline deterministically under any
+// load — the #432 UT-CONSOLE-424-002 body-cell discipline.
+//
+// Shared probe for both arms (OCR round 1: the two cells were line-for-line
+// identical except the request): one fake-timer body-read race per arm, the
+// json discriminator asserted before the deadline fires, the honest message
+// asserted after, and the late-loser rejection flushed with no unhandled
+// rejection.
+async function assertBodyReadTimeoutHonesty(request: ResourcesRequest): Promise<void> {
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    let rejectBody: (reason?: unknown) => void = () => {};
+    const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
+    const response = { status: 200, ok: true, json } as unknown as Response;
+    const fetchFn = vi.fn(() => Promise.resolve(response)) as unknown as FetchFn;
+    const pending = readManagedResources(request, { fetchFn, timeoutMs: 100 });
+    await vi.advanceTimersByTimeAsync(0);
+    // The body stage RAN before the deadline (kills the vacuous pass;
+    // fetch-to-json is pure microtasks).
+    expect(json).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toBe("Managed-resource read timed out.");
+    expect(result.data).toBeUndefined();
+    rejectBody(new Error("body stream finally errored"));
+    await new Promise((r) => setImmediate(r));
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    process.off("unhandledRejection", unhandled);
+  }
+}
+
+describe("UT-CONSOLE-434-001: a body read crossing the deadline reports the honest timeout, never \"invalid response\" (detail arm)", () => {
+  it("detail: the deadline wins the body race and the message says timed out, with late-loser hygiene intact", async () => {
+    await assertBodyReadTimeoutHonesty({ kind: "detail", resourceId: "res-e2e-a" });
+  });
+});
+
+describe("UT-CONSOLE-434-002: a body read crossing the deadline reports the honest timeout, never \"invalid response\" (list arm)", () => {
+  it("list: the deadline wins the body race and the message says timed out, with late-loser hygiene intact", async () => {
+    await assertBodyReadTimeoutHonesty({ kind: "list", clusterId: "spoke-a" });
   });
 });

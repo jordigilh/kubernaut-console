@@ -302,9 +302,11 @@ export async function readManagedResources(
     }
 
     // The losing promise gets a noop catch (#424 sibling sweep); the
-    // `.catch(() => null)` on the race maps ANY of its rejections — the
+    // `.catch(() => null)` on the race maps its rejections — the
     // deadline's (a body-read timeout) or an early json failure — to the
-    // null → invalid-response arm (pre-existing behavior, non-goals freeze).
+    // null → invalid-response arms below, where the timedOut ternary keeps
+    // a timeout honest (#434; mirrors the #432 clusters-read fix and the
+    // policy-context sibling).
     const jsonPromise = response.json();
     jsonPromise.catch(() => undefined);
     const body: unknown = await Promise.race([jsonPromise, deadline]).catch(() => null);
@@ -314,14 +316,23 @@ export async function readManagedResources(
       // no observed_at/freshness. An envelope-shaped body is invalid.
       const record = wireResource(body);
       if (record === null) {
-        return outcome("unavailable", "Managed-resource read returned an invalid response.");
+        // A body read that crosses the deadline reports the honest timeout,
+        // not a generic invalid-response message (#434).
+        return outcome(
+          "unavailable",
+          timedOut ? "Managed-resource read timed out." : "Managed-resource read returned an invalid response.",
+        );
       }
       return outcome("ready", undefined, { kind: "detail", record });
     }
 
     const envelope = parseListEnvelope(body);
     if (envelope === null) {
-      return outcome("unavailable", "Managed-resource read returned an invalid response.");
+      // Same honesty as the detail arm (#434).
+      return outcome(
+        "unavailable",
+        timedOut ? "Managed-resource read timed out." : "Managed-resource read returned an invalid response.",
+      );
     }
     const invalid = outcome("unavailable", "Managed-resource read returned an invalid response.");
 

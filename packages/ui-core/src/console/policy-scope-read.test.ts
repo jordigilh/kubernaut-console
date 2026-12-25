@@ -499,3 +499,43 @@ describe("UT-CONSOLE-337-002: adapter fails closed on a resource id a route cann
     expect(outcome.data?.items[0]?.id).toBe("..");
   });
 });
+
+// #434: body-read timeout honesty in the #424 race — the #432 clusters-read
+// fix applied to this adapter's null-body arm. Control objectives: FedRAMP
+// AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late
+// asynchronous work, OWASP ASVS V4/V5.1 fail-closed error handling. When a
+// 200 body stalls past the deadline, the race's `.catch(() => null)` maps
+// the deadline's rejection to the null body; the `!isRecord` arm must
+// report the honest timeout, never "invalid response". Fake timers
+// (setTimeout/clearTimeout/Date, keeping setImmediate real for the
+// unhandledRejection flush) fire the deadline deterministically under any
+// load — the #432 UT-CONSOLE-424-002 body-cell discipline.
+describe("UT-CONSOLE-434-001: a body read crossing the deadline reports the honest timeout, never \"invalid response\"", () => {
+  it("the deadline wins the body race and the message says timed out, with late-loser hygiene intact", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let rejectBody: (reason?: unknown) => void = () => {};
+      const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
+      const response = { status: 200, ok: true, json } as unknown as Response;
+      const fetchFn = vi.fn(() => Promise.resolve(response)) as unknown as FetchFn;
+      const pending = readPolicyScope({ clusterId: "spoke-a" }, { fetchFn, timeoutMs: 100 });
+      await vi.advanceTimersByTimeAsync(0);
+      // The body stage RAN before the deadline (kills the vacuous pass;
+      // fetch-to-json is pure microtasks).
+      expect(json).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await pending;
+      expect(result.status).toBe("unavailable");
+      expect(result.message).toBe("Policy-scope read timed out.");
+      expect(result.data).toBeUndefined();
+      rejectBody(new Error("body stream finally errored"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+});
