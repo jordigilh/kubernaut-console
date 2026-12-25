@@ -1072,7 +1072,6 @@ describe("UT-CONSOLE-442-001: projects the #397 scan-bound trail (20,000 events)
       ({ read, elapsed } = measure());
     }
     // Wall-time receipt — recorded, not gated beyond the bound above.
-    // eslint-disable-next-line no-console
     console.log(`UT-CONSOLE-442-001: 20,000-event trail projected in ${elapsed.toFixed(1)} ms (pathological-regression bound: 1,500 ms)`);
     expect(elapsed).toBeLessThan(1_500);
     expect(read).toEqual({ status: "ready", exchanges: expected });

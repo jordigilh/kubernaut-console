@@ -135,4 +135,16 @@ paging (§1: not a hot spot); raising the paging bound; any adapter change.
 
 ## 6. Results (filled at completion)
 
-- Pending.
+- **Before: 87.0 ms** (UT-CONSOLE-442-001 receipt at commit c1814b9, unmodified
+  projection; consistent with the throwaway probe's 4-run 79-113 ms range).
+- **After: 15.2 ms** (same cell, same machine, optimized projection) — under
+  the 25 ms owner target, a 5.7× reduction.
+- All 66 followup-transcript cells green unchanged (behavior pin);
+  package suite 3,218 passed; eslint 0 errors; `tsc -b` zero new-error files
+  vs the main baseline; coverage: followup-transcript.ts 100% stmts/lines/
+  funcs, 94.76% branches; package branches 90.36% ≥ the 90% floor.
+- The optimization is behavior-identical indexing only: per-call
+  `queriesById` / `queriesByExchangeId` / `queriesBySession` +
+  `sessionlessQueries` buckets (single-filter passes over time-sorted
+  `orderedQueries`), first-match iteration in `takeQuery`, and a per-call
+  `timeKey` memo. No exported signature changed.
