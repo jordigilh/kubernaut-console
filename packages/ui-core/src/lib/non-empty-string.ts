@@ -7,10 +7,11 @@
  * returned UNTRIMMED — the gate tests emptiness, it does not mutate the
  * payload; callers render the original bytes (trimming here would
  * silently alter persisted/echoed content).
- * SIBLING NOTE (gate round): the family's audit-adapter keeps its own
- * `const string` helper — which is NOT trim-gated (a semantic divergence,
- * not just a location difference; changing it is a family-wide decision
- * tracked as #424-class family debt, out of this PR's diff).
+ * SIBLING NOTE (#429, delivered): the family's audit-adapter's private
+ * non-trim-gated `string` helper folded onto THIS predicate — a
+ * whitespace-only string is now as empty as "" there too, the family-wide
+ * decision this file's own trim gate defined (each call-site flip
+ * RED-pinned by UT-CONSOLE-429-AUD-101).
  */
 export const nonEmptyString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim().length > 0 ? value : undefined;
