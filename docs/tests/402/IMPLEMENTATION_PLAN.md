@@ -103,9 +103,9 @@ No backward paging (deferred to a future from-scratch history view; customer-fee
 
 kubernaut#2903 (upstream implementation, Phase 1 RED running) · kubernaut#2903 issuecomment-7918891252 (pinned contract) · kubernaut-console#402 issuecomment-7918359948 (console obligations) · #406 (approval surface split) · #394 (the boundary this feature is the first consumer of).
 
-## 10. Closeout (2026-12-25) — evidence of record, pending owner ratification
+## 10. Closeout (2026-12-25) — RATIFIED AND EXECUTED
 
-**Scope:** documentation and AC reconciliation only. No implementation work remains on #402. Every citation below was re-verified against `origin/main` @ `8607615` in addition to the forwarded audit.
+Owner ratified on issue #402 (issuecomment-8069153027); AC-1..6 ticked on the issue, the issue closed with the evidence receipts (issuecomment-8069565159), this section merged as the plan of record via PR #455. Scope was documentation and AC reconciliation only — no implementation work. Every citation was re-verified against `origin/main` @ `8607615` in addition to the forwarded audit.
 
 ### Spec fidelity of record
 
@@ -135,8 +135,8 @@ Rows are keyed by the **issue's AC-1..6** (the issue body's six criteria); the p
 
 `feat/402-resync-rebuild` (6 ahead) and `feat/402-catchup-read` (154 ahead): pre-squash/rebase residue; verified content-complete on main (no files or distinctive cells stranded). Historical only. `fix/402-spec-repin` (13 ahead): same — content landed via #436 and successors. All three may be deleted at the owner's discretion.
 
-### Closeout actions (on owner approval)
+### Closeout actions (executed)
 
-1. Tick AC-1..AC-6 on the issue with this matrix as the receipt comment.
-2. Closing comment cites #447, #436, #449, #452; records residual-1/4 as the #406 handoff; corrects the stale tail-then-floor wording in the 2026-12-21 comment.
-3. Delete the three superseded branch tails (owner action).
+1. ✅ AC-1..AC-6 ticked on the issue with the matrix as the receipt comment; issue closed.
+2. ✅ Closing comment cites #447, #436, #449, #452; records residual-1/4 as the #406 handoff; corrects the stale tail-then-floor wording (the 2026-12-21 obligations comment was also amended in place, issuecomment-7918359948).
+3. Branch-tail deletion remains an owner action (`feat/402-resync-rebuild`, `feat/402-catchup-read`, `fix/402-spec-repin` — verified content-complete on main).
