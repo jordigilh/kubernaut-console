@@ -309,6 +309,16 @@ function expectNonblankAuditProjection(body: Record<string, unknown>, context: s
     const at = `events[${index}]`;
     const record = event as Record<string, unknown>;
     nonblank(record.id, "id", at);
+    // Exact parity with mapEvent's identity gate (OCR round on the #449
+    // review batch): validAuditEventReference generalizes
+    // validRouteParameter (routes.ts) — the event id must not be a bare
+    // dot segment, or the adapter fails the whole page closed as a
+    // malformed event. Inlined (not imported) so the lane's compile graph
+    // stays browser-side: the spec imports no ui-core modules.
+    expect(
+      record.id !== "." && record.id !== "..",
+      `${context}: ${at}.id is a bare dot segment — the adapter rejects this record as a malformed event (validAuditEventReference)`,
+    ).toBe(true);
     nonblank(record.time, "time", at);
     nonblank(record.action, "action", at);
     nonblank(record.outcome, "outcome", at);
