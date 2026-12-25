@@ -156,3 +156,25 @@ batch to prevent regeneration):
 | isApprovalRequest still demands pre-#406 card fields the marker discards | useChat.ts | tightened to non-empty name; UT-406-079 pins acceptance; UT-CHAT-056 updated |
 | e2e marker probe strict-mode risk with 2 markers | e2e/live/helpers.ts isApprovalDenied | `.first()` |
 | e2e denied probe reads a decided RAR as RBAC gap | e2e/live/helpers.ts isApprovalDenied | "Resolved approval request" side-card state accepted as pass |
+
+Preemption pass (fixture-building fresh-eyes review, 2026-12-24, base 2e27995):
+five adversarial interleavings built and run; ALL PASSED — no production
+defect exposed; each pins an interleaving no existing cell covered.
+
+| Fixture (adversarial interleaving) | Cell | AC | Observed result |
+| --- | --- | --- | --- |
+| Malformed-then-valid approval_request artifacts in ONE turn: error surfaces AND the valid marker still renders (exactly one) | IT-CONSOLE-406-081 (integration) | AC1 | pass |
+| Restored marker + live SSE marker + status-path fetch for the SAME RAR: one marker, side card still renders (idempotency across the restore boundary, D10) | IT-CONSOLE-406-082 (history) | AC5/AC2 | pass |
+| Denied read for a SECOND RAR after an authorized card rendered: first card stays decidable, no denied UI for the second | IT-CONSOLE-406-083 (status-stream) | AC2 | pass |
+| Denied read on RR-A does not carry to rotated RR-B: per-RR approvalDenied reset, B's authorized read renders the card | IT-CONSOLE-406-084 (status-stream) | AC2 | pass |
+| Approve whose card is replaced mid-dispatch by a second RAR: dispatch carries A's review_token (the read the reviewer saw), resolution lands on A's marker only, B stays decidable | IT-CONSOLE-406-085 (status-stream) | AC3/AC4 | pass |
+
+Interleavings probed and found ALREADY covered (no new cell, per the
+no-padding rule): malformed-only and valid-only artifact cells
+(UT-CONSOLE-CHAT-062/079, IT-CONSOLE-406-001); prior-turn/restored marker
+idempotency at the ladder level (UT-406-040/076/076b); resolution onto
+active-message-mid-stream (UT-406-041/064 by composition); popover×card and
+panel×card (UT-406-004); restored read-only × action surfaces
+(IT-406-003/167-008); save/restore round-trip stripping resolution while
+keeping the marker (chat-history-store D7 redaction cell + UT-406-020/023);
+tampered marker variants (UT-406-021/022).

@@ -334,6 +334,77 @@ it("IT-CONSOLE-406-003: a restored transcript renders the approval reference mar
   expect(screen.queryByRole("button", { name: /decline/i })).not.toBeInTheDocument();
 });
 
+// #406 adversarial fixture (AC5): a RESTORED marker and a LIVE artifact for
+// the SAME RAR must converge — arm 1 of applyApprovalMarkerWrite is
+// deliberately conversation-scoped and source-blind (D10), so a live send
+// that re-encounters the restored ref renders exactly ONE marker while the
+// status path's verified read still feeds the permission-gated side card.
+// Without the idempotency, the live turn would append a DUPLICATE marker
+// for an approval the transcript already references.
+it("IT-CONSOLE-406-082: a restored marker + live SSE marker for the SAME RAR converge — one marker, and the status-path side card still renders", async () => {
+  await seedSnapshot(SCOPE_A, {
+    phase: "decision",
+    messages: [
+      { id: "user-1", role: "user", text: "investigate checkout", timestamp: 1 },
+      { id: "marker-1", role: "agent", text: "", timestamp: 2, rrId: "rr-restored-1", approvalRef: { ref: "kubernaut-system/rar-restored", source: "live-rar" } },
+    ],
+  });
+  let stream: Parameters<typeof streamA2A>[1] | undefined;
+  let statusOpts: { onPhaseChange?: (phase: string, metadata: unknown) => void } | undefined;
+  vi.mocked(streamA2A).mockImplementation((_req, options) => { stream = options; return new Promise(() => {}); });
+  vi.mocked(subscribeRRStatus).mockImplementation((_rr, options) => {
+    statusOpts = options as unknown as { onPhaseChange?: (phase: string, metadata: unknown) => void };
+    return new Promise(() => {});
+  });
+  vi.mocked(callMcpTool).mockImplementation((toolName: string) => {
+    if (toolName === "kubernaut_get_approval_request") {
+      return Promise.resolve({ result: { content: [{ type: "text", text: JSON.stringify({
+        metadata: { name: "kubernaut-system/rar-restored", namespace: "kubernaut-system" },
+        spec: {
+          confidence: 0.9,
+          confidenceLevel: "High",
+          reason: "Restored-marker approval still pending",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          review_token: `v1:${"bb".repeat(32)}`,
+        },
+      }) }] } });
+    }
+    return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+  });
+
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument());
+
+  // A live send ends the restored read-only state and starts a live turn
+  // (metadata.rr_id pickup needs no `type` — the file's own convention from
+  // IT-CONSOLE-167-003).
+  submit("continue the investigation");
+  await waitFor(() => expect(streamA2A).toHaveBeenCalledOnce());
+  act(() => {
+    stream!.onEvent({ kind: "status-update", taskId: "t", contextId: CONVERSATION,
+      status: { state: "working", message: { role: "agent", parts: [] } },
+      metadata: { rr_id: "rr-live-1", phase: "Investigating" } });
+  });
+  // The live SSE artifact re-delivers the SAME RAR the restored marker
+  // already references.
+  act(() => {
+    stream!.onEvent({ kind: "status-update", taskId: "t", contextId: CONVERSATION,
+      status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({ name: "kubernaut-system/rar-restored" }) }] } },
+      metadata: { type: "approval_request" } });
+  });
+  // The status path reports the same RAR at AwaitingApproval — the
+  // verified read feeds the side card.
+  await act(async () => {
+    statusOpts!.onPhaseChange?.("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-restored" });
+    await Promise.resolve();
+  });
+
+  // Idempotency across the restore boundary: still EXACTLY ONE marker.
+  await waitFor(() => expect(screen.getByTestId("approval-side-card")).toBeInTheDocument());
+  expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
+  expect(screen.getByText(/Restored-marker approval still pending/i)).toBeInTheDocument();
+});
+
 // Round-2 review finding: owners without history (page-memory, degraded
 // storage, hosts without authSession) must never show restored notices or
 // block actions — read-only applies only to actually-restored conversations.

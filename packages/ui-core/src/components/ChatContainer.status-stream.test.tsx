@@ -1375,6 +1375,162 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  // #406 adversarial fixture (AC2): a permission-denied read for a SECOND
+  // RAR arriving AFTER an authorized card already rendered. The denied
+  // error path returns before any side-card or marker write, so the FIRST
+  // RAR's card (fed by an authorized read) must stay decidable — a
+  // mid-session RBAC change must not strand an already-granted action
+  // surface — while the denied RAR renders NO card, NO marker from the
+  // status path, and NO denied banner (retired; owner-internal latch).
+  it("IT-CONSOLE-406-083: a denied read for a second RAR leaves the FIRST authorized card decidable and renders no denied UI for the second", async () => {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockCallMcpTool.mockImplementation((toolName: string, args?: { rar_id?: string }) => {
+      if (toolName !== "kubernaut_get_approval_request") {
+        return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+      }
+      if (args?.rar_id === "kubernaut-system/rar-authorized") {
+        return Promise.resolve({ result: { content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "kubernaut-system/rar-authorized", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.9,
+            confidenceLevel: "High",
+            reason: "Authorized card reason",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            review_token: `v1:${"cc".repeat(32)}`,
+          },
+        }) }] } });
+      }
+      return Promise.resolve({ error: { code: -32000, message: "permission denied: role lacks access to kubernaut_get_approval_request" } });
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-authorized" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
+      expect(screen.getByText(/Authorized card reason/i)).toBeInTheDocument();
+    });
+
+    // A SECOND RAR on the same RR hits a denied read (mid-session RBAC
+    // change): the fetch fired but rendered nothing for it.
+    await act(async () => {
+      statusOpts?.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-denied-later" });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(mockCallMcpTool).toHaveBeenCalledWith("kubernaut_get_approval_request", { rar_id: "kubernaut-system/rar-denied-later" }, expect.anything());
+    });
+    // Settle before the negatives (OCR round-3 discipline).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await Promise.resolve();
+    });
+    // The FIRST RAR's card stays decidable — the authorized read that fed
+    // it is unaffected by the second RAR's denial.
+    expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
+    expect(screen.getByText(/Authorized card reason/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    // No denied banner, no marker for the denied RAR (the status path
+    // writes no marker on a denied read; SSE-only here).
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/don't have permission to view/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("kubernaut-system/rar-denied-later")).not.toBeInTheDocument();
+  });
+
+  // #406 adversarial fixture (AC2): the per-RR approvalDenied reset — a
+  // denied read on RR-A must not disarm RR-B's watchdog pickup: after
+  // rotation to a NEW live RR whose read is authorized, the status path
+  // fetches and renders the side card (the latch is per-RR by design; a
+  // session-sticky latch would permanently blind every later RR).
+  it("IT-CONSOLE-406-084: a permission-denied read on one RR does not carry to the NEXT RR — the rotated RR's authorized read renders the side card", async () => {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    let readCount = 0;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName !== "kubernaut_get_approval_request") {
+        return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+      }
+      readCount += 1;
+      if (readCount === 1) {
+        // RR-A's read: denied.
+        return Promise.resolve({ error: { code: -32000, message: "permission denied: role lacks access to kubernaut_get_approval_request" } });
+      }
+      return Promise.resolve({ result: { content: [{ type: "text", text: JSON.stringify({
+        metadata: { name: "kubernaut-system/rar-rotated", namespace: "kubernaut-system" },
+        spec: {
+          confidence: 0.9,
+          confidenceLevel: "High",
+          reason: "Rotated RR card reason",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          review_token: `v1:${"dd".repeat(32)}`,
+        },
+      }) }] } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${streams.length}`,
+        contextId: `ctx-${streams.length}`,
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: `rr-rot-${streams.length}`, phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      if (rrId === "rr-rot-1") {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-denied-first" });
+      } else {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-rotated" });
+      }
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // RR-A: denied — no approval UI of any kind.
+    await waitFor(() => {
+      expect(mockCallMcpTool).toHaveBeenCalledWith("kubernaut_get_approval_request", { rar_id: "kubernaut-system/rar-denied-first" }, expect.anything());
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+
+    // Rotate: a new live send observes a NEW RR; its status subscription
+    // reports AwaitingApproval for an authorized RAR.
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await waitFor(() => {
+      // The per-RR reset unlatched the denial: the rotated RR's read
+      // fetched and its side card rendered.
+      expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
+      expect(screen.getByText(/Rotated RR card reason/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("IT-CONSOLE-BANNER-011: bad-request error on approval fetch shows a generic error, not the access-denied card [console#57]", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
@@ -1793,6 +1949,108 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.queryByText(/permission denied/i)).not.toBeInTheDocument();
     // B's own investigation is untouched.
     expect(streams[1].signal?.aborted).toBe(false);
+  });
+
+  // #406 adversarial fixture (AC3+AC4, kubernaut#2760): approve RAR-A with
+  // the dispatch in flight, then a SECOND RAR's fetch replaces the side
+  // card MID-DISPATCH. The decision already left with A's binding: the
+  // kubernaut_approve call must carry the review_token of the read whose
+  // content the DISPLAYED card showed at click time (A's), never B's; the
+  // resolution then records on A's marker only, while B's card stays
+  // decidable for its own decision. AU-2/AU-3: attribution binds the
+  // reviewer to the content they actually saw.
+  it("IT-CONSOLE-406-085: an approve whose card is replaced mid-dispatch keeps A's review_token and lands A's resolution on A's marker — B stays decidable", async () => {
+    const tokenA = `v1:${"ea".repeat(32)}`;
+    const tokenB = `v1:${"eb".repeat(32)}`;
+    let resolveApprove: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    const payload = (rarName: string, token: string, reason: string) => ({ result: { content: [{ type: "text", text: JSON.stringify({
+      metadata: { name: rarName, namespace: "kubernaut-system" },
+      spec: {
+        confidence: 0.9,
+        confidenceLevel: "High",
+        reason,
+        requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        review_token: token,
+      },
+    }) }] } });
+    mockCallMcpTool.mockImplementation((toolName: string, args?: { rar_id?: string }) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        if (args?.rar_id === "kubernaut-system/rar-midflight-a") {
+          return Promise.resolve(payload("kubernaut-system/rar-midflight-a", tokenA, "Card A content"));
+        }
+        return Promise.resolve(payload("kubernaut-system/rar-midflight-b", tokenB, "Card B content"));
+      }
+      if (toolName === "kubernaut_approve") return new Promise((resolve) => { resolveApprove = resolve; });
+      return Promise.resolve({ error: { code: -1, message: "unexpected tool" } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t-085",
+        contextId: "ctx-085",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-midflight", phase: "Investigating" },
+      });
+      return new Promise(() => {});
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-midflight-a" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
+      expect(screen.getByText(/Card A content/i)).toBeInTheDocument();
+    });
+
+    // Approve A — the dispatch is now in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveApprove).toBeDefined());
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
+
+    // MID-DISPATCH: a second RAR's fetch lands and replaces the card.
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-midflight-b" });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Card B content/i)).toBeInTheDocument();
+    });
+
+    // A's decision settles AFTER the replacement: success.
+    await act(async () => {
+      resolveApprove?.({ result: { content: [{ type: "text", text: "ok" }] } });
+      await Promise.resolve();
+    });
+    // The dispatch carried the TOKEN OF THE READ THE REVIEWER SAW (A's) —
+    // never B's (the card currently displayed).
+    const approveCall = mockCallMcpTool.mock.calls.find((c) => c[0] === "kubernaut_approve")!;
+    expect(approveCall[1]).toMatchObject({
+      rar_name: "kubernaut-system/rar-midflight-a",
+      review_token: tokenA,
+    });
+    expect(approveCall[1]).not.toMatchObject({ review_token: tokenB });
+    // A's resolution landed on A's MARKER only; B's marker stays
+    // resolution-free and B's card stays decidable.
+    await waitFor(() => {
+      expect(screen.getAllByTestId("approval-ref-resolution")).toHaveLength(1);
+    });
+    const resolutionRow = screen.getByTestId("approval-ref-resolution").closest(".kn-agent-content")!;
+    expect(resolutionRow.textContent).toContain("kubernaut-system/rar-midflight-a");
+    expect(resolutionRow.textContent).not.toContain("kubernaut-system/rar-midflight-b");
+    expect(screen.getByText(/Card B content/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
   });
 
   // Round 15 M1 (review 6374708954): A's binding-denial refresh must not

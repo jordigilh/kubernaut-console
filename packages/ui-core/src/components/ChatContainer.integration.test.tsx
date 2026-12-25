@@ -1023,6 +1023,67 @@ describe("Chat Integration", () => {
     expect(rarRead).toBe(false);
   });
 
+  // #406 adversarial fixture (AC1): a MALFORMED approval_request artifact
+  // followed by a VALID one in the SAME turn — the malformed payload must
+  // surface its error without poisoning the turn: the subsequent valid
+  // artifact still renders its marker (the malformed branch's early return
+  // must not latch the turn into a no-more-artifacts state), and the turn
+  // carries exactly ONE marker for the valid RAR. AU-2/AU-3: the operator
+  // visibly learns the first payload was bad (SI-10) while the durable
+  // transcript fact for the valid request still lands.
+  it("IT-CONSOLE-406-081: a malformed-then-valid approval_request sequence surfaces the error AND still renders the valid marker", async () => {
+    const fetchSpy = vi.fn(() => Promise.resolve(
+      new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "ok" }] } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    ));
+    vi.stubGlobal("fetch", fetchSpy as unknown as typeof fetch);
+
+    const approvalEvent = (text: string) => ({
+      kind: "status-update",
+      taskId: "t1",
+      contextId: "ctx-1",
+      status: {
+        state: "working",
+        message: { role: "agent", parts: [{ kind: "text", text }] },
+      },
+      metadata: { type: "approval_request" },
+    });
+    mockStreamA2A.mockImplementationOnce(async (_req, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      // First artifact: JSON-valid but wrong shape (no name).
+      opts.onEvent?.(approvalEvent(JSON.stringify({ notAnApprovalRequest: true })));
+      // Second artifact: valid — the marker's ref is the payload's name.
+      opts.onEvent?.(approvalEvent(JSON.stringify({ name: "rar-after-malformed" })));
+      opts.onComplete?.();
+    });
+
+    render(<ChatSurfaceFixture />);
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate alert" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+
+    // The malformed payload's error is visible (never silently swallowed).
+    await waitFor(() => {
+      expect(screen.getByText(/malformed approval request/i)).toBeInTheDocument();
+    });
+    // The VALID payload's marker still rendered — exactly one, keyed to the
+    // valid RAR's name.
+    await waitFor(() => {
+      expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
+      expect(screen.getByText("rar-after-malformed")).toBeInTheDocument();
+    });
+    // SSE-only flow (no status metadata): no side card, no approval read.
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
+  });
+
   // AU-2/SI-4: InvestigationContext banner wiring — proves RR ID flows from
   // investigation_summary artifact through useChat to the rendered banner
   it("IT-CONSOLE-CTX-001: AU-2 — investigation_summary artifact populates context banner with RR ID", async () => {
