@@ -336,6 +336,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   const queriesByExchangeId = new Map<string, AuditEventRecord[]>();
   const queriesBySession = new Map<string, AuditEventRecord[]>();
   const sessionlessQueries: AuditEventRecord[] = [];
+  // #442 / CodeRabbit PR #452 review: the stable EMPTY scope — a fresh []
+  // per candidateScopeOf call would defeat the per-bucket cursor's
+  // identity keying below (and leak a key per call).
+  const EMPTY_SCOPE: readonly AuditEventRecord[] = [];
   const pushBucket = (map: Map<string, AuditEventRecord[]>, key: string, event: AuditEventRecord): void => {
     const bucket = map.get(key);
     if (bucket === undefined) map.set(key, [event]);
@@ -392,8 +396,22 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       return crossBucketSafe ? orderedQueries : sessionlessQueries;
     }
     if (crossBucketSafe) return orderedQueries;
-    return queriesBySession.get(event.mcpSessionId) ?? [];
+    return queriesBySession.get(event.mcpSessionId) ?? EMPTY_SCOPE;
   };
+  // #442 / CodeRabbit PR #452 review (Minor): per-bucket cursor. The
+  // first-match scan restarted at the bucket head per outcome,
+  // re-skipping the consumed prefix — quadratic on all-FIFO trails at the
+  // scan bound (measured: 10k×10k single-session trail ≈ 720 ms before
+  // this cursor). The cursor skips ONLY entries already consumed when the
+  // scan last ended (consumption is monotonic within a call: entries
+  // before the first unconsumed one can never become eligible again), and
+  // only entries the scan already passed — it NEVER advances past
+  // unconsumed entries that merely fail the current outcome's predicates,
+  // and the consumedQueries check below is kept for entries consumed
+  // through other pairing paths (the exchange-id link) after the cursor
+  // was set. Keyed by the bucket array's identity — candidateScopeOf
+  // returns stable references.
+  const scopeCursors = new Map<readonly AuditEventRecord[], number>();
   const takeQuery = (event: AuditEventRecord, requireQuestionText?: string): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
     // otherwise match the earliest unconsumed PRECEDING query of the same
@@ -409,14 +427,24 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // former filter(...)[0] over the same predicates, without the full
     // list pass; the bucket is time-ordered so the first match IS the
     // earliest unconsumed candidate.
-    for (const candidate of candidateScope) {
+    let index = scopeCursors.get(candidateScope) ?? 0;
+    let firstUnconsumed = -1;
+    for (; index < candidateScope.length; index += 1) {
+      const candidate = candidateScope[index];
       if (consumedQueries.has(candidate.id)) continue;
+      if (firstUnconsumed < 0) firstUnconsumed = index;
       if (exchangeIdOf(candidate) !== undefined) continue;
       if (!notAfter(candidate, event)) continue;
       if (requireQuestionText !== undefined && candidate.question !== requireQuestionText) continue;
       consumedQueries.add(candidate.id);
+      if (firstUnconsumed >= 0) scopeCursors.set(candidateScope, firstUnconsumed);
       return candidate;
     }
+    // No match: advance the cursor past the consumed prefix only — to the
+    // first unconsumed entry seen (rescanned next call, as before), or to
+    // the bucket end when the whole scanned tail was consumed.
+    if (firstUnconsumed >= 0) scopeCursors.set(candidateScope, firstUnconsumed);
+    else scopeCursors.set(candidateScope, index);
     return undefined;
   };
 

@@ -1103,4 +1103,62 @@ describe("UT-CONSOLE-442-002: an outcome whose session no query holds stays unpa
   });
 });
 
+describe("UT-CONSOLE-442-003: all-FIFO trail at the scan bound pairs linearly — the per-bucket cursor (CodeRabbit PR #452 review)", () => {
+  it("projects the 10k×10k legacy-FIFO trail to the exact ordered reconstruction and records wall time as the receipt", () => {
+    // Control objectives: FedRAMP AU-2/AU-3 — reconstructability at the
+    // scan bound's worst followup-only shape. The CodeRabbit PR #452
+    // review finding (Minor): takeQuery's first-match scan restarted at
+    // the bucket head per outcome, re-skipping the consumed prefix —
+    // quadratic on all-FIFO trails (measured before the per-bucket
+    // cursor: ≈ 720 ms on this trail). The cursor skips only entries
+    // already consumed when the scan last ended; unconsumed entries
+    // failing the current outcome's predicates are never advanced past.
+    // Wall time is recorded as the receipt; only the 1,500 ms
+    // pathological-regression bound is asserted (single owner-
+    // dispositioned retry — no isolated benchmark hardware, plan §2).
+    const SESSION = "sess-fu-1";
+    const pad = (value: number): string => String(value).padStart(2, "0");
+    // Hour rollover keeps the whole-second keys unique and ascending with
+    // i (a %60 minute wrap would collide i and i+3600 on the same key).
+    const queryTime = (i: number): string => `2026-02-01T${pad(10 + Math.floor(i / 3600))}:${pad(Math.floor(i / 60) % 60)}:${pad(i % 60)}Z`;
+    const answerTime = (i: number): string => `2026-02-01T${pad(20 + Math.floor(i / 3600))}:${pad(Math.floor(i / 60) % 60)}:${pad(i % 60)}Z`;
+
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < 10_000; i++) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, {
+        time: queryTime(i), question: `question ${i}`, mcpSessionId: SESSION,
+      }));
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, {
+        time: answerTime(i), answer: `answer ${i}`, mcpSessionId: SESSION,
+      }));
+    }
+    expect(events).toHaveLength(20_000);
+
+    // Expected: answers ascend in time; each a-i consumes the earliest
+    // unconsumed query — q-i (all queries precede all answers). No
+    // disposals, no ambiguity (unique texts), no unanswered queries.
+    const expected = [];
+    for (let i = 0; i < 10_000; i++) {
+      expected.push({
+        question: `question ${i}`, answer: `answer ${i}`, contextAsOf: undefined,
+        mcpSessionId: SESSION, anchorEventId: `a-${i}`, time: answerTime(i),
+      });
+    }
+
+    const measure = (): { read: ReturnType<typeof projectFollowupTranscript>; elapsed: number } => {
+      const start = performance.now();
+      const read = projectFollowupTranscript(events);
+      return { read, elapsed: performance.now() - start };
+    };
+    let { read, elapsed } = measure();
+    if (elapsed >= 1_500) {
+      ({ read, elapsed } = measure());
+    }
+    // Wall-time receipt — recorded, not gated beyond the bound above.
+    console.log(`UT-CONSOLE-442-003: 20,000-event all-FIFO trail projected in ${elapsed.toFixed(1)} ms (pathological-regression bound: 1,500 ms; ≈ 720 ms before the per-bucket cursor)`);
+    expect(elapsed).toBeLessThan(1_500);
+    expect(read).toEqual({ status: "ready", exchanges: expected });
+  });
+});
+
 afterEach(() => cleanup());

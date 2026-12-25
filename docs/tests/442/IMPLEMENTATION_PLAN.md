@@ -148,3 +148,16 @@ paging (§1: not a hot spot); raising the paging bound; any adapter change.
   `sessionlessQueries` buckets (single-filter passes over time-sorted
   `orderedQueries`), first-match iteration in `takeQuery`, and a per-call
   `timeKey` memo. No exported signature changed.
+- **CodeRabbit PR #452 review follow-up (Minor, "per-bucket cursor for
+  consumed FIFO prefixes"):** accepted and implemented. The residual
+  quadratic prefix rescan was measured on an all-FIFO 20,000-event trail
+  (10k queries × 10k answers, single session): **≈ 720 ms before the
+  cursor → 66.9 ms after** (`UT-CONSOLE-442-003` receipt), and
+  `UT-CONSOLE-442-001` improved 15.2 → 14.6 ms. The cursor skips only
+  entries already consumed when the scan last ended (consumption is
+  monotonic within a call); it never advances past unconsumed entries
+  failing the current outcome's predicates, and the `consumedQueries`
+  check is kept for entries consumed via the exchange-id path after the
+  cursor was set — per the finding's own constraints.
+- Suite after the cursor: 3,220 passed; module 100% stmts/lines/funcs,
+  94.97% branches; package branches 90.36% ≥ 90% floor.
