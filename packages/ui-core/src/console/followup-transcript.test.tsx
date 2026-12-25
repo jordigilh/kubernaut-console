@@ -1078,4 +1078,29 @@ describe("UT-CONSOLE-442-001: projects the #397 scan-bound trail (20,000 events)
   });
 });
 
+describe("UT-CONSOLE-442-002: an outcome whose session no query holds stays unpaired on a multi-session trail (#442 bucket-miss arm)", () => {
+  it("fails closed: the answer renders as an orphan and its would-be query degrades to answerNotRecorded", () => {
+    // #442 (post-implementation line-trace finding 1): pins the
+    // queriesBySession bucket-miss arm (candidateScopeOf's ?? [] fallback)
+    // that replaced the former empty-filter pass. Named defect: a
+    // regression that DROPPED the empty-scope rule would cross-pair the
+    // sess-b answer with the sess-a query, fabricating a match the
+    // multi-session fence exists to prevent (post-implementation review,
+    // store finding 6: cross-pairing only while the trail holds a single
+    // session). Control objective: FedRAMP AU-2/AU-3 — the exchange is
+    // reconstructable without fabricated attribution.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q-a", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "q in sess-a", mcpSessionId: "sess-a" }),
+      followupEvent("evt-a-b", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "2026-02-01T10:01:00Z", answer: "a in sess-b", mcpSessionId: "sess-b" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    // The sess-a query has no sess-a outcome: honest unanswered degradation.
+    expect(read.exchanges.find((e) => e.anchorEventId === "evt-q-a")).toMatchObject({ question: "q in sess-a", answerNotRecorded: true, mcpSessionId: "sess-a" });
+    // The sess-b answer finds no sess-b query: orphan, never cross-paired.
+    expect(read.exchanges.find((e) => e.anchorEventId === "evt-a-b")).toMatchObject({ question: undefined, answer: "a in sess-b", mcpSessionId: "sess-b" });
+  });
+});
+
 afterEach(() => cleanup());
