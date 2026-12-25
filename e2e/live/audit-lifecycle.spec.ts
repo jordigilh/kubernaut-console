@@ -151,12 +151,13 @@ const disposableKindLane = process.env.LIVE_E2E_SETUP_MANIFEST !== undefined
 /** The deny persona: reader-user holds only the remediation-case reader
  * grants, so AF's per-request SAR denies kubernaut_get_audit_trail
  * fail-closed. Gated on the Keycloak lane marker exactly like the #215
- * precedent (always set where CI runs this file). */
+ * precedent (always set where CI runs this file). Persona independence
+ * (#444): the deny password never falls back to the sre OWNER persona's
+ * LIVE_E2E_KEYCLOAK_PASSWORD — a drifted LIVE_E2E_DENY_PASSWORD must fail
+ * loud at token mint (reader-user + the owner's password → 401), never
+ * silently borrow the owner persona's credential (AC-6). */
 const denyUsername = process.env.LIVE_E2E_DENY_USERNAME ?? "reader-user";
-const denyPassword =
-  process.env.LIVE_E2E_DENY_PASSWORD ??
-  process.env.LIVE_E2E_KEYCLOAK_PASSWORD ??
-  "password";
+const denyPassword = process.env.LIVE_E2E_DENY_PASSWORD ?? "password";
 
 /** The contract path under test. */
 const LIFECYCLE_PATH = "/api/v1/console/audit/lifecycle";
