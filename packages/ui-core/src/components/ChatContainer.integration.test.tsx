@@ -2559,9 +2559,13 @@ describe("Chat Integration", () => {
       fireEvent.click(confirmButton);
     });
 
+    // Deterministic settle signal: the failed select's error message
+    // surfaces (setError) — only then is the negative assertion sound, so
+    // the cell cannot pass before a re-dispatch would have happened.
     await waitFor(() => {
-      expect(selectCalls).toBe(1);
+      expect(screen.getByText(/MCP response: discovery_required/)).toBeInTheDocument();
     });
+    expect(selectCalls).toBe(1);
     const toolCalls = fetchSpy.mock.calls
       .filter((c) => c[0] === "/mcp")
       .map((c) => JSON.parse((c[1] as RequestInit).body as string))
