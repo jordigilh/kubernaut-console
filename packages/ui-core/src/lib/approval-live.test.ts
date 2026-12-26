@@ -243,6 +243,11 @@ describe("approval-live read/list error classification (verified markers only)",
     { name: "response size limit", result: errorResult(-1, "MCP response exceeds the configured size limit"), expected: "fenced" },
     { name: "SSE size limit", result: errorResult(-1, "MCP SSE event exceeds the configured size limit"), expected: "fenced" },
     { name: "unclassified", result: errorResult(-1, "boom"), expected: "unavailable" },
+    // #416 c5a561 sweep: body-quoting -1 messages (malformed envelopes)
+    // embed untrusted wire text — a poisoned marker inside them must not
+    // convert the unknown outcome into a definitive fence (SOC2 CC6.1).
+    { name: "poisoned session marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result and error members both present): {"error":{"message":"invalid during session initialization"}}'), expected: "unavailable" },
+    { name: "poisoned transport marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result member on a non-2xx response): {"note":"exceeds the configured size limit"}'), expected: "unavailable" },
   ];
 
   for (const { name, result, expected, authLost } of cases) {

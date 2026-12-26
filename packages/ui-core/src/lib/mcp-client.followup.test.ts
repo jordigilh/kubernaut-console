@@ -349,6 +349,31 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(methods).toEqual(["tools/call"]);
   });
 
+  it("#416 c5a561 sweep: a poisoned marker inside a body-quoting -1 never triggers the session reset (ChatContainer -1 discipline)", async () => {
+    // The malformed-envelope message quotes untrusted body text; a body
+    // embedding "invalid during session initialization" must not convert
+    // the unknown outcome into a session reset (mirrors ChatContainer.tsx
+    // bindingDenial's code !== -1 discipline). Control objective: SOC2
+    // CC6.1 fail-closed on unclassifiable wire data.
+    fetchMock.mockResolvedValueOnce(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-1"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: 2, result: {}, error: { code: -32602, message: "invalid during session initialization" },
+      }), { status: 503, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/invalid during session initialization/);
+    // The MESSAGE arm did not fire: the session survives, so the next call
+    // skips initialize and goes straight to tools/call.
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(toolCallResponse("still alive"));
+    const next = await client.callTool("kubernaut_dummy", {});
+    expect(next.result).toBeDefined();
+    const methods = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).method);
+    expect(methods).toEqual(["tools/call"]);
+  });
+
   it("OCR 9780e23e: the unified typed-unauthenticated gate fires on the structured -32002 code, not just the message", async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
       jsonrpc: "2.0", id: 1, error: { code: -32002, message: "authentication required" },

@@ -139,6 +139,34 @@ describe("UT-CONSOLE-397-006: scoped client parity — initializeMeta + non-2xx 
     expect(methods[methods.length - 1]).toBe("tools/call");
   });
 
+  it("parity #416 c5a561 sweep: a poisoned marker inside a body-quoting -1 never clears the scoped session", async () => {
+    // Mirrors the McpClient sweep cell: the malformed-envelope message
+    // quotes untrusted body text, so an embedded expiry marker must not
+    // reach isExpiredSession's MESSAGE arm (SOC2 CC6.1 fail-closed).
+    const methods: string[] = [];
+    let toolCalls = 0;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = capture(input, init);
+      methods.push(request.body.method);
+      if (request.body.method === "initialize") return Promise.resolve(success(INITIALIZE_RESULT, request.body.id));
+      if (request.body.method === "notifications/initialized") return Promise.resolve(new Response("{}", { status: 200 }));
+      toolCalls += 1;
+      if (toolCalls > 1) return Promise.resolve(success({ value: "ok" }, request.body.id));
+      return Promise.resolve(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: request.body.id, result: {},
+        error: { code: -32602, message: "invalid during session initialization" },
+      }), { status: 503, headers: { "Content-Type": "application/json" } }));
+    }));
+    const client = createScopedMcpClient({ authMode: "bearer", getToken: async () => "token" });
+    const result = await client.call("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/invalid during session initialization/);
+    const next = await client.call("kubernaut_dummy", {});
+    expect(next.result).toBeDefined();
+    expect(methods.filter((method) => method === "initialize")).toHaveLength(1);
+    expect(methods[methods.length - 1]).toBe("tools/call");
+  });
+
   it("parity: the typed unauthenticated gate surfaces authenticationRequired (structured -32002 AND plain-text 401)", async () => {
     const respond = (status: number, body: string) =>
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {

@@ -13,6 +13,7 @@
 // principal key, so acceptance is decision-only and actor-agnostic.
 
 import type { McpResult } from "./mcp-client";
+import { isBodyQuotingMcpError } from "./mcp-client";
 import type {
   ApprovalDecision,
   ApprovalDecisionInput,
@@ -84,11 +85,18 @@ function isAuthRejection(error: WireError): boolean {
 }
 
 function isFenceSession(error: WireError): boolean {
-  return error.code === 404 || FENCE_SESSION_MARKERS.some((marker) => error.message.includes(marker));
+  // #416 c5a561 sweep: the MARKER arm never fires on a body-quoting -1 —
+  // the client-internal -1 markers above are authored, not quoted, and keep
+  // fencing; a poisoned marker inside quoted body text must not convert an
+  // unknown outcome into a definitive session fence (see
+  // isBodyQuotingMcpError).
+  return error.code === 404
+    || (!isBodyQuotingMcpError(error) && FENCE_SESSION_MARKERS.some((marker) => error.message.includes(marker)));
 }
 
 function isFenceTransport(error: WireError): boolean {
-  return error.message.includes(FENCE_TRANSPORT_MARKER);
+  // Same body-quoting exemption as isFenceSession (#416 c5a561 sweep).
+  return !isBodyQuotingMcpError(error) && error.message.includes(FENCE_TRANSPORT_MARKER);
 }
 
 /** Auth-rejection observation: classify and notify the host exactly once per loss episode (host latches). */

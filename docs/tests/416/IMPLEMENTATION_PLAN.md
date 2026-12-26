@@ -54,13 +54,44 @@ mutates session state or drives expiry recovery:
   still resets.
 - The scoped client's `isExpiredSession` reset (scoped-mcp-client.ts:49-51,
   560-564) likewise does not fire.
-- The approvals read classifier (`approval-live.ts:86-88` `isFenceSession`,
-  consumer found in the pre-implementation adversarial review) classifies a
-  malformed-envelope 404 as `unavailable` instead of `fenced (session)`
-  (approval-live.ts:115-118). That is the honest classification for an
+- The approvals read classifier (`approval-live.ts` `isFenceSession`/
+  `isFenceSession`+`isFenceTransport`, consumer found in the
+  pre-implementation adversarial review) classifies a malformed-envelope 404
+  as `unavailable` instead of `fenced` (approval-live.ts
+  `classifyReadError`). That is the honest classification for an
   unclassifiable outcome — `fenced (session)` asserts the session was the
   cause, which an unclassifiable body cannot establish — and matches the
   -1 contract's conservative posture.
+
+### 2a. Marker-arm sweep (post-implementation adversarial review finding)
+
+The -1 malformed/parse-failure messages QUOTE untrusted wire body text
+(`Malformed MCP response (…)`, `MCP response: …`). The message-marker
+classification arms downstream therefore still fired on poisoned bodies —
+a body embedding `"invalid during session initialization"` cleared the
+session in both clients and fenced the approvals read even under the -1
+code, contradicting §2's claims. Sweep (mirroring ChatContainer.tsx's
+bindingDenial -1 discipline, lens-3 hazard-class sweep):
+
+- ONE exported predicate `isBodyQuotingMcpError` (mcp-client.ts) names the
+  two body-quoting -1 message shapes, both authored in mcp-client.ts.
+- `McpClient.callTool`'s 404-reset MESSAGE arm and the scoped client's
+  `isExpiredSession` MESSAGE arm never fire on a body-quoting -1.
+- `approval-live.ts` `isFenceSession`/`isFenceTransport` marker arms never
+  fire on a body-quoting -1. The blanket `code !== -1` exclusion was
+  REJECTED here: the client-internal -1 fences ("MCP client invalidated",
+  "MCP session superseded", the size-limit messages) are authored, not
+  quoted, and MUST keep fencing (pinned by approval-live.test.ts's
+  classification table).
+- `isReviewBindingDenial` needed no guard: its only consumer
+  (ChatContainer.tsx:1483) already excludes -1.
+
+RED receipts (quoted from the pre-guard run): McpClient sweep cell
+"expected undefined to be defined" (reset fired); scoped sweep cell
+"expected ['initialize','initialize'] to have a length of 1 but got 2";
+approval-live table "expected 'fenced' to be 'unavailable'" (both
+poisoned-marker cases).
+
 
 ## 3. Fix
 
@@ -92,10 +123,12 @@ if (response.status === 404 && parsed.error?.code !== 404 && parsed.error?.code 
   body on 401 still surfaces authenticationRequired with the -1 error, as
   today).
 
-### 3a. In-code receipt
+### 3a. In-code receipts
 
-The 404 arm's block comment gains one line citing #416 / c5a561 and the
-owner ruling; the existing 5de7f164 clause stays.
+The 404 arm's block comment cites #416 / c5a561, the owner ruling, and the
+value-keyed carve-out; the 5de7f164 clause stays. The sweep sites carry
+one-block receipts citing `isBodyQuotingMcpError` (§2a). Line references in
+this plan are PRE-FIX (79bb8cd) unless a section says otherwise.
 
 ## 4. Acceptance cells
 
@@ -111,11 +144,18 @@ RED pre-fix (both must fail on 79bb8cd, pass after):
    envelope) surfaces `code: -1` with the "Malformed MCP response (result
    and error members both present)" message, NOT code 404; and the client
    does NOT clear its session on that result (the 404-keyed reset must not
-   fire on an unclassifiable outcome).
+   fire on an unclassifiable outcome). Plus the §2a sweep twin: a poisoned
+   `"invalid during session initialization"` inside a 503 contradictory
+   envelope never triggers the reset.
 2. `packages/ui-core/src/lib/scoped-mcp-client.followup.test.ts` — the
    same contradictory-envelope 404 through the scoped seam surfaces
    `code: -1` (parity with cell 1) and does not clear the session
-   (`sessionAtDispatch`-keyed reset must not fire).
+   (`sessionAtDispatch`-keyed reset must not fire). Plus the §2a sweep
+   twin (poisoned marker, session survives).
+3. `packages/ui-core/src/lib/approval-live.test.ts` — two §2a table
+   cases: a poisoned session marker and a poisoned transport marker inside
+   a malformed-envelope -1 classify `unavailable`, while the table's
+   client-internal -1 marker rows keep classifying `fenced`.
 
 Existing parity cells stay green unchanged (they pin the surrounding
 contract):
@@ -134,7 +174,8 @@ contract):
 - No change to the non-ok tail's ordering (stale fence → unauth gate → 404
   normalization) — the recorded contract of plan §12.4 / grounded round-5.
 - No change to `nonOkMcpResult`'s classification or the -1 message shapes.
-- No new exports; `normalizeNonOkMcpResult`'s signature is unchanged.
+- No new exports beyond `isBodyQuotingMcpError` (§2a);
+  `normalizeNonOkMcpResult`'s signature is unchanged.
 - Findings 43c48f68, 3b9731fc, a66f4184, 9649e705 need no code (§0).
 
 ## 6. Gates
