@@ -3353,11 +3353,14 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
 
     // The byte-path MESSAGE-TRIM stage (gate round: the draft-shrink stage
     // alone was exercised): a save whose serialized bulk exceeds the cap
-    // with a MINIMAL draft forces the message-trim loop. The pair sits at
-    // the NEWEST end so it SURVIVES the trim — the snapshot lands stamped.
+    // with a MINIMAL draft forces the message-trim loop. The bulk is
+    // KEYED (#425: the trim evicts oldest-KEYED-first — with keyless bulk
+    // the single keyed pair would go FIRST under the replayability
+    // preference, the #425-pinned opposite of this probe's shape) and the
+    // distinct pair sits at the NEWEST end so it SURVIVES the trim.
     // The byte path's THIRD stage (text-truncate) is probed after this one.
     const trimStore = createChatHistoryStore({ keys, storage, now: clock });
-    const bulkyMessages = Array.from({ length: 60 }, (_, i) => message({ id: `bulk-${i}`, text: "y".repeat(8192), timestamp: i }));
+    const bulkyMessages = Array.from({ length: 60 }, (_, i) => message({ id: `bulk-${i}`, text: "y".repeat(8192), timestamp: i, serverMessageId: `mid-bulk-${i}`, serverTime: VALID_TIME }));
     bulkyMessages.push(message({ id: "pair-newest", serverMessageId: "mid-trim-byte", serverTime: VALID_TIME, timestamp: 10_000 }));
     expect(trimStore.save({
       conversationId: CONVERSATION_A,
@@ -3425,6 +3428,34 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // carries NO pair, so the snapshot lands UNSTAMPED — the honest
     // outcome, not an omission.
     expect(truncateRaw.stitchingProvenance).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-425-001: byte-cap eviction prefers SERVER-KEYED messages — browser-only originals survive byte pressure while any replayable pair remains (CodeRabbit Major, #467)", () => {
+    // Pre-fix: the byte-trim loop dropped the OLDEST message blindly, so
+    // the keyless browser-only originals (the oldest entries) were evicted
+    // from the SAVED copy while staying visible live — silent loss on the
+    // next restore, with no storage-failure notice for the successful
+    // write. Post-fix: the oldest KEYED message goes first (server content
+    // is re-readable through the resync read; browser-only is not — the
+    // same asymmetry the resync's count guard enforces, now enforced
+    // against the BYTES actually saved).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const originals = Array.from({ length: 30 }, (_, i) => message({ id: `orig-${i}`, text: "o".repeat(4 * 1024), timestamp: i }));
+    const keyed = Array.from({ length: 50 }, (_, i) => message({ id: `keyed-${i}`, text: "k".repeat(4 * 1024), timestamp: 100 + i, serverMessageId: `mid-keyed-${i}`, serverTime: VALID_TIME }));
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...originals, ...keyed], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const saved = raw.messages ?? [];
+    // EVERY browser-only original survived the byte pressure.
+    for (const original of originals) {
+      expect(saved.some((m) => m.id === original.id)).toBe(true);
+    }
+    // The eviction consumed KEYED messages (re-playable), oldest-first
+    // among them: keyed-0 is gone while the newest keyed survives.
+    expect(saved.filter((m) => m.serverMessageId !== undefined).length).toBeLessThan(keyed.length);
+    expect(saved.some((m) => m.id === "keyed-0")).toBe(false);
+    expect(saved.some((m) => m.id === `keyed-${keyed.length - 1}`)).toBe(true);
+    // The loop converged UNDER the byte cap.
+    expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
   });
 
   it("UT-CONSOLE-402-007e: recordAbandonmentCancelled round-trips the #402 fields byte-intact (gate round: the cancel amend-rewrite must not strip the stamp or the bridge pairs)", async () => {

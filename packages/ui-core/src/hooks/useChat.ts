@@ -2424,6 +2424,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             : undefined;
           const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
           if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
+          // #425 (CodeRabbit minor on #467): when the guard WITHHELD the
+          // oldest tail events LOCALLY, the kept events' stamps must not
+          // advance the next mount's floor past them — strip the pair
+          // (both halves: pair-atomicity) so the floor stays at the
+          // restored max and a re-read reaches the withheld events again.
+          // Known keys skip on that re-read (exact mode dedupes); the
+          // owner-ratified R2 tradeoff covers SERVER-cut events only.
+          const withheldLocally = unknown.length > appendBudget;
           // The eviction guard's in-updater half: cap the append against the
           // budget computed from the restored snapshot (the fences make
           // prev === restored.messages; this slice against the SAME bound is
@@ -2437,6 +2445,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           for (let i = 0; i < unknownCapped.length; i++) {
             const ev = unknownCapped[i]!;
             const projected = projectTranscriptEvent(ev, () => cappedIds[i]!);
+            if (withheldLocally) {
+              delete projected.serverMessageId;
+              delete projected.serverTime;
+            }
             out = out.concat(projected);
           }
           // The seam marker labels the boundary (D7): recorded content, stored

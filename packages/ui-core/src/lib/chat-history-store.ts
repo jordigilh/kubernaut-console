@@ -2186,7 +2186,17 @@ export function createChatHistoryStore(options: {
         serialized = serialize();
       }
       while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length > 1) {
-        messages = messages.slice(1);
+        // #425 (CodeRabbit Major on #467): evict by REPLAYABILITY, not
+        // blind oldest-first — a server-keyed message is re-readable
+        // through the resync read; a keyless browser-only entry is not.
+        // The oldest KEYED message goes first; keyless entries are
+        // evicted (oldest-first) only when no keyed message remains to
+        // sacrifice, so byte pressure can never silently remove
+        // browser-only history while replayable content is still being
+        // dropped — the count guard's asymmetry, enforced against the
+        // BYTES actually saved.
+        const keyedIdx = messages.findIndex((message) => isCompleteBridgePair(message));
+        messages = messages.filter((_, i) => i !== (keyedIdx === -1 ? 0 : keyedIdx));
         serialized = serialize();
       }
       if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length === 1) {

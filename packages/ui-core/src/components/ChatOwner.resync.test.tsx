@@ -591,6 +591,44 @@ it("IT-CONSOLE-425-001: a truncated page whose keys are ALL known is zero-delta 
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
 });
 
+it("IT-CONSOLE-425-002: a capped truncated append does NOT advance the saved floor — locally withheld events stay re-reachable (CodeRabbit minor, #467; pre-fix: kept stamps floored past them)", async () => {
+  // Budget math: 190 stamped originals leave an append budget of 9; the
+  // truncated page carries 30 unknown events, so the eviction guard
+  // WITHHOLDS the oldest 21 locally. Pre-fix: the 9 kept events retained
+  // their pair, advancing the saved floor past the withheld 21 — a
+  // PERMANENT loss the owner-ratified R2 tradeoff never covered (it
+  // covers SERVER-cut events only). Post-fix: the pair strips when the
+  // guard withheld locally, so the floor stays at the originals' max and
+  // the next mount's re-read reaches the withheld events again.
+  const originals = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 10 }, (_, i) => ({
+    id: `m-${i}`, role: "agent" as const, text: `original entry ${i}`, timestamp: i + 1,
+    serverMessageId: `mid-orig-${i}`, serverTime: `2026-12-21T09:${String(i % 60).padStart(2, "0")}:00Z`,
+  }));
+  await seedSnapshot({ stitchingProvenance: "bridge", messages: originals });
+  const tail = Array.from({ length: 30 }, (_, i) => apiEvent({
+    message_id: `mid-cap-${i}`, time: `2026-12-21T10:${String(i % 60).padStart(2, "0")}:00Z`, text: `capped tail turn ${i}`,
+  }));
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: tail }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  // The newest kept tail content renders (the cap keeps the NEWEST 9).
+  await waitFor(() => expect(screen.getByText("capped tail turn 29")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  // Persist side: the appended entries carry NO pair (both halves —
+  // pair-atomicity) and the saved floor stays at the originals' max
+  // (09:59:00Z), so the withheld turns stay reachable on the next mount.
+  const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys) throw new Error("key derivation unavailable in test environment");
+  const rawPersisted = localStorage.getItem(keys.snapshot);
+  expect(rawPersisted).not.toBeNull();
+  const persisted = JSON.parse(rawPersisted!) as { messages: Array<{ text?: string; serverMessageId?: string; serverTime?: string }> };
+  const appended = persisted.messages.filter((m) => (m.text ?? "").startsWith("capped tail turn"));
+  expect(appended.length).toBeGreaterThan(0);
+  expect(appended.every((m) => m.serverMessageId === undefined && m.serverTime === undefined)).toBe(true);
+  const maxSavedTime = persisted.messages.reduce((max, m) => ((m.serverTime ?? "") > max ? m.serverTime! : max), "");
+  expect(maxSavedTime).toBe("2026-12-21T09:59:00Z");
+});
+
 it("IT-CONSOLE-402-031: a send that COMPLETED during the pending read fences the merge (CodeRabbit Major: the streaming fence cannot see a finished send)", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",
