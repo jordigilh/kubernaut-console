@@ -2362,8 +2362,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // cap keeps the NEWEST CHAT_HISTORY_MAX_MESSAGES entries at save,
         // so an unbounded tail append (a full tail is the cap itself) would
         // let one ordinary restore evict every original entry and the seam
-        // marker — including the last bridge pair — and repeated unkeyed
-        // tails would displace originals without advancing the saved read
+        // marker — including the last bridge pair — and repeated pre-change
+        // tails (keyless appends; exact-mode re-reads are zero-delta) would
+        // displace originals without advancing the saved read
         // floor. Server content is RE-READABLE; evicted browser-only
         // content is not — the asymmetry the guard enforces. The append is
         // bounded to the cap budget the pre-existing entries leave: the
@@ -2377,7 +2378,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // read reaches the dropped part again.
         const evictionGuardBudget = Math.max(0, CHAT_HISTORY_MAX_MESSAGES - restored.messages.length);
         const appendBudget = Math.max(0, evictionGuardBudget - 1); // the seam marker's slot
-        const seenOutside = exact && result.completeness !== "truncated"
+        const seenOutside = exact
           ? new Set(restored.messages.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
           : undefined;
         const unknownOutside = seenOutside ? ordered.filter((ev) => !seenOutside.has(ev.messageId)) : ordered;
@@ -2388,45 +2389,37 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // is allocated ONCE outside the updater; the updater only indexes.
         // The marker's display timestamp is likewise computed OUTSIDE (Date.now()
         // inside an updater is impure under double-invocation).
-        // Index mapping (gate round): projectedIds[i] serves unknown[i] (the
-        // projections index their own loop counter) and the LAST slot is the
-        // marker's dedicated id — when unknown ⊂ ordered (exact-mode skips),
-        // the ordered-allocated ids the projections never consumed are simply
-        // unused, never aliased.
+        // Index mapping (gate round): the ids are mere unique tokens — the
+        // projections consume a TAIL SLICE of projectedIds sized to
+        // unknownCapped (exact-mode skips can shrink it below ordered) and
+        // the LAST slot is the marker's dedicated id; the ordered-allocated
+        // ids the projections never consumed are simply unused, never
+        // aliased.
         const projectedIds = ordered.map(() => nextId());
         projectedIds.push(nextId());
         const markerId = projectedIds[projectedIds.length - 1]!;
         const markerTimestamp = Date.now();
         setMessages((prev) => {
-          // Precedence stream > snapshot > tail: events whose key the snapshot
-          // already holds were stream-received — the snapshot copy stays, only
-          // unknown keys append. Pre-change snapshots hold no keys, so the
-          // whole tail appends (labeled recorded append).
-          //
-          // kubernaut#2908 CodeRabbit finding C (owner-dispositioned): on a
-          // TRUNCATED page the tail window can split a same-timestamp tie
-          // group, giving a surviving later part the earlier part's
-          // message_id — exact-key conclusions are INVALID there (in EITHER
-          // mode). Truncated pages append EVERYTHING (visible duplication is
-          // recoverable; a silently skipped later part is not), and appended
-          // events carry no key (every key can name a CUT part): recorded
-          // content, no collision with the live projection, and a later
-          // complete re-read appends again visibly rather than silently
-          // skipping a part that was never seen. The truncated note carries
-          // the overlap wording.
-          const keysInvalid = result.completeness === "truncated";
-          // Exact mode with valid keys: skip events whose key the snapshot
-          // already holds (stream > snapshot > tail — the snapshot's copy was
+          // kubernaut#2908 amendment 3aeb1a76b (receipt
+          // IT-AF-2903-OWNER-007): dropped-head offset counting makes a
+          // truncated page's message_ids STABLE across reads with different
+          // tail sizes — keys on truncated pages are genuine identities, so
+          // truncated pages stitch by exact key exactly like complete pages
+          // (#425). The cut events are the incomplete note's own: retained
+          // stamps advance the next mount's floor past them (the
+          // owner-dispositioned residual — backward paging is the eventual
+          // recovery).
+          // Exact mode: skip events whose key the snapshot already holds
+          // (stream > snapshot > tail — the snapshot's copy was
           // stream-received and wins). Pre-change mode holds NO keys (the
-          // load-side cross-check rejects an unstamped snapshot carrying ids),
-          // so there is nothing to skip — the whole tail appends. Truncated
-          // pages invalidate every key (the tie-group renumbering), so they
-          // append everything too, unkeyed. The skip domain is ALL previous
+          // load-side cross-check rejects an unstamped snapshot carrying
+          // ids), so there is nothing to skip — the whole tail appends
+          // (labeled recorded append). The skip domain is ALL previous
           // messages DELIBERATELY (gate round): an id already carried by ANY
           // entry — restored OR live-stamped by the stream — means that
           // event's content is already rendered, whichever path recorded it;
           // skipping on both paths is what makes the merge idempotent.
-          const seen = exact && !keysInvalid
+          const seen = exact
             ? new Set(prev.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
             : undefined;
           const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
@@ -2444,16 +2437,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           for (let i = 0; i < unknownCapped.length; i++) {
             const ev = unknownCapped[i]!;
             const projected = projectTranscriptEvent(ev, () => cappedIds[i]!);
-            // keysInvalid strips BOTH the key AND the serverTime floor
-            // contribution: an unkeyed recorded event that kept its serverTime
-            // would advance the next mount's after floor past the truncated-
-            // away part, burying it permanently (store-review finding 1). With
-            // neither field, the next resync's floor stays at the last keyed
-            // event and a complete re-read reaches the cut part again.
-            if (keysInvalid) {
-              delete projected.serverMessageId;
-              delete projected.serverTime;
-            }
             out = out.concat(projected);
           }
           // The seam marker labels the boundary (D7): recorded content, stored
