@@ -60,8 +60,23 @@ per-file; the sibling carries the existing describe's ID).
 All are GREEN pins of existing main behavior (no RED defect exists — the issue
 is test-strength hygiene, not a production bug). RED-first does not apply; each
 new/strengthened assertion is run and observed passing against the pinned
-production semantics, and the trail sibling's discriminating power is stated in
-its comment.
+production semantics, and each is MUTATION-VALIDATED against its named failure
+mode (throwaway production mutations, reverted and verified byte-identical
+after):
+
+- **M1 (032b trail sibling):** moving the trail drift check AFTER the
+  short-page stop's early return reddens exactly the trail sibling (the scan
+  cell's terminal page does not compete with the stop rule — consistent with
+  the discrimination table).
+- **M2 (expiry message pin):** the bodiless `{}` 404 surfaces via the
+  `nonOkMcpResult` fallback message (the :278 rewrite never fires — the
+  fallback already carries `code: 404`); mutating that fallback message
+  reddens the expiry cell (plus the two sibling cells pinning the same
+  source — the 503 generic arm and the F13a bounded-body arm).
+- **M3 (AUDIT_PAGE_SIZE pins):** shrinking the constant to 150 reddens the
+  read-argument cells (the page-size drift the sweep exists to catch); the
+  paging.test cells pin the RELATION (`String(AUDIT_PAGE_SIZE)`) and
+  legitimately track the constant.
 
 ## 3. Gates
 
