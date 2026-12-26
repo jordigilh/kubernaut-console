@@ -115,7 +115,9 @@ chmod +x "$BIN/curl"
 #     credential-id extra — the shadowing identity), wronguser, prefixed
 #     (oidc:<user>), slashed (keycloak/<user>), emptyusername, nousername,
 #     fail (Unauthorized stderr + exit 1), err (non-auth tool error,
-#     exit 2), override (arbitrary username via KCTL_WHOAMI_OVERRIDE).
+#     exit 2), errcapsword (stderr mentions Unauthorized without the
+#     parenthesized shape), override (arbitrary username via
+#     KCTL_WHOAMI_OVERRIDE).
 # Each auth invocation appends to its KCTL_*_LOG so a case can prove which
 # branch fired (an unauthenticatable token must be answered by can-i, with
 # whoami never reached). No single quotes appear in this stub, so it embeds
@@ -254,6 +256,7 @@ case "${KCTL_WHOAMI:-ok}" in
   nousername) printf "{\"status\":{\"notUserInfo\":{}}}"; exit 0 ;;
   fail) echo "Error from server (Unauthorized): the server has asked for the client to provide credentials" >&2; exit 1 ;;
   err) echo "connection refused" >&2; exit 2 ;;
+  errcapsword) echo "Error from server (Forbidden): a webhook message mentioning Unauthorized but not an auth failure" >&2; exit 2 ;;
   *) echo "stub kubectl: unknown KCTL_WHOAMI" >&2; exit 3 ;;
 esac
 ' > "$BIN/kubectl"
@@ -661,6 +664,14 @@ run_case "metachar persona glob-near-miss rejected" 1 "not positively attributab
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
+# 8d2. The whoami branch's Unauthorized gate has its own near-miss:
+#      stderr mentioning the word without kubectl's parenthesized shape
+#      falls to the tool-error branch, NOT the OIDC upstream-gap cause.
+run_case "whoami error mentioning Unauthorized (not auth-shaped)" 1 "whoami attribution probe errored" \
+  --not "cannot authenticate the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no \
+  KCTL_WHOAMI=errcapsword KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
 # 8g4. Multi-segment prefixes are REJECTED (owner option-B ruling
 #      2026-12-26: the prefix must carry no further ':' or '/'; the
 #      family's only OIDC wiring emits keycloak:<preferred_username> —
@@ -691,9 +702,10 @@ run_case "whoami empty slash prefix rejected" 1 "not positively attributable to 
 #     order — pre-fix the --not clause was silently skipped when it
 #     followed --stdin; the option loop now takes both in any order).
 #     Empty --stdin fragment: no stdin assert.
-run_case "run_case option order (--not after --stdin)" 2 "M-10" \
-  --stdin "" --not "zzz-never-in-output" -- -- \
-  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
+run_case "run_case option order (--not after --stdin)" 0 "M-10 will run" \
+  --stdin "" --not "zzz-never-in-output" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no \
+  KCTL_WHOAMI=ok KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 8b2. A non-auth tool error whose stderr MENTIONS the word
 #      "Unauthorized" without kubectl's parenthesized shape must fall to
