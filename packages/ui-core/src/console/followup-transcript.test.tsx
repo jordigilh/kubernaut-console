@@ -2,7 +2,7 @@
 // (kubernaut#2884 consumption; AU-2/AU-3 reconstructability, CC7.2
 // projection parity, AC-6 refusal honesty and fence).
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { AuditTrailScreen } from "./audit-screen";
 import type { AuditEventRecord } from "./audit-screen";
@@ -173,7 +173,7 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
   it("renders behind the auditAccess fence: no grant means forbidden and no transcript rows (AC-6)", () => {
     const events = [
       followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?" }),
-      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "scaled to 3", contextAsOf: "2026-02-01T09:55:00Z", time: "2026-02-01T10:02:00Z" }),
     ];
     const route = parseConsoleRoute("/audit", "?correlation=corr-1")!;
     // auditAccess=false (default): fail closed — the transcript is withheld.
@@ -186,6 +186,14 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
     render(<AuditTrailScreen route={route} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
     expect(screen.getByRole("region", { name: "Terminal follow-up Q&A" })).toBeVisible();
     expect(screen.getByText("Answer: scaled to 3")).toBeVisible();
+    // #421 sweep pin: the transcript's own as-of-context and session Fields
+    // render beside the answer (AU-2/AU-3 reconstructability, CC7.2
+    // projection parity) — deleting either Field at audit-screen.tsx must
+    // flip this RED. Scoped to the region: the phase groups render the
+    // same labels for the raw event rows (audit-screen.tsx:128-129).
+    const transcript = within(screen.getByRole("region", { name: "Terminal follow-up Q&A" }));
+    expect(transcript.getByText("Context as of: 2026-02-01T09:55:00Z")).toBeVisible();
+    expect(transcript.getByText("Follow-up session: sess-fu-1")).toBeVisible();
     // The pair resolved: no answer-not-recorded degradation renders (the
     // matcher matches the CURRENT copy, so it pins something).
     expect(screen.queryByText(/No answer is recorded/)).not.toBeInTheDocument();
