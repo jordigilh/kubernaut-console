@@ -1845,6 +1845,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     const markerResolution = newestMarker?.approvalResolution?.name === sideCardApproval.name
       ? newestMarker.approvalResolution
       : undefined;
+    // True while no resolution was stamped after the read landed — the
+    // marker resolution the read observed at landing is still the newest
+    // one (identity holds), so the read postdates the stamp.
+    const readObservedCurrentMarker = sideCardReadObservedResolution?.name === sideCardApproval.name
+      && sideCardReadObservedResolution.resolution === markerResolution;
     // Fresh-read precedence (#406 same-turn re-arm): a read REPORTING the
     // request PENDING keeps the card decidable even when the same-name
     // marker still carries the prior round's resolution (a same-turn
@@ -1861,9 +1866,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // (decided elsewhere). A resolution stamped AFTER the read is the
       // newer fact; a decision value outside the wire enum renders nothing
       // and keeps marker-pairing.
-      const readIsFresher = markerResolution === undefined
-        || (sideCardReadObservedResolution?.name === sideCardApproval.name
-          && sideCardReadObservedResolution.resolution === markerResolution);
+      const readIsFresher = markerResolution === undefined || readObservedCurrentMarker;
       if (readIsFresher) {
         const decision = toResolutionDecision(readDecision);
         if (decision !== undefined) {
@@ -1873,7 +1876,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       return markerResolution;
     }
     if (readDecision === "Pending") {
-      if (markerResolution !== undefined && sideCardReadObservedResolution?.name === sideCardApproval.name && sideCardReadObservedResolution.resolution === markerResolution) {
+      if (markerResolution !== undefined && readObservedCurrentMarker) {
         return undefined;
       }
     }
