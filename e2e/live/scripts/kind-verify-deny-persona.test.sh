@@ -176,7 +176,11 @@ make_jwt() {
 }
 JWT_HEADER="$(b64url '{"alg":"RS256","typ":"JWT"}')"
 JWT_OK="$(make_jwt '{"groups":["console-remediation-reader"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
-JWT_NOGROUP="$(make_jwt '{"groups":["/some-other-group"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
+# #465: bare-name matching — the near-miss is a bare different group; the
+# legacy slashed spelling is a distinct explicit-reject shape (a partial
+# revert of #465 keeping either spelling must fail this cell).
+JWT_NOGROUP="$(make_jwt '{"groups":["some-other-group"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
+JWT_LEGACY_SLASHED="$(make_jwt '{"groups":["/console-remediation-reader"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_STRING_GROUP="$(make_jwt '{"groups":"console-remediation-reader","iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_TAMPERED="${JWT_HEADER}.$(b64url 'this-is-not-json').stub-signature"
 # Valid base64url of valid JSON that is NOT an object — hits the decode
@@ -353,6 +357,11 @@ run_case "JWT payload is not base64url" 1 "not realm drift" -- \
 # 7. Token without the reader group → missing-group failure (distinct message).
 run_case "missing reader group" 1 "no console-remediation-reader group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_NOGROUP")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
+
+# 7b. Legacy slashed spelling → same missing-group failure (whole-element
+# match: "/console-remediation-reader" !== "console-remediation-reader").
+run_case "legacy slashed group spelling" 1 "no console-remediation-reader group" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_LEGACY_SLASHED")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 8. can-i answers yes → the persona must be reader-ONLY; preflight fails.
 run_case "can-i yes (writer leak)" 1 "reader-ONLY" -- \

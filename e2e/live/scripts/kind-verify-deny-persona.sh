@@ -3,7 +3,7 @@
 #
 # The lane's Keycloak realm (staged by setup-demo-infra from upstream
 # test/infrastructure/keycloak-realm-demo.json) provisions reader-user with
-# the /console-remediation-reader group ONLY. The AC-6 refusal is enforced
+# the console-remediation-reader group ONLY. The AC-6 refusal is enforced
 # server-side by SAR, deny-by-default (the persona holds no cancellation
 # capability, so the refusal needs no binding to ride on). This preflight
 # fails the run BEFORE the journey if realm drift removes the persona or
@@ -19,7 +19,7 @@
 #      disabled by design — #459: a password grant as kubernaut-console is
 #      a 401 on every run; the fixture's apifrontend-audience scope keeps
 #      kubernaut-console in the token's aud).
-#   2. The token's groups claim carries /console-remediation-reader.
+#   2. The token's groups claim carries console-remediation-reader.
 #   3. The persona's token cannot create remediation requests (writer
 #      posture refused; can-i stdout `no` = refused, `yes` = writer leak;
 #      anything else = error).
@@ -120,7 +120,7 @@ ACCESS_TOKEN="$(jq -er '.access_token' <<<"${TOKEN_BODY}")" || {
 }
 echo "✅ deny persona authenticated against the lane's realm"
 
-# 2. The token's groups claim carries /console-remediation-reader (the
+# 2. The token's groups claim carries console-remediation-reader (the
 #    persona's identity is its group, not any direct grant).
 # JWT payload segments are unpadded base64url; jq's @base64d needs padded
 # standard base64 (the #339 wiring review caught this: every run would have
