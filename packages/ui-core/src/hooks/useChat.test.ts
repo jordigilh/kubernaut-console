@@ -2531,6 +2531,41 @@ describe("useChat", () => {
       expect(lastAgent.approvalRef).toBeUndefined();
       expect(lastAgent.approvalResolution).toBeUndefined();
     });
+
+    it("UT-CONSOLE-406-042: resolution arriving BEFORE any marker (console#115 either-order race) stamps the marker together with it — the resolution is never orphaned", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx-1",
+          status: {
+            state: "working",
+            message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+              name: "rar-early",
+              decision: "Approved",
+              decidedBy: "jane.doe@acme.com",
+            }) }] },
+          },
+          metadata: { type: "approval_request_resolved" },
+        });
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        const markerMsg = result.current.messages.find(m => m.approvalRef?.ref === "rar-early")!;
+        expect(markerMsg.approvalResolution?.decision).toBe("Approved");
+      });
+    });
   });
 
   // kubernaut-console#90 (F-12): shape-validation guards for

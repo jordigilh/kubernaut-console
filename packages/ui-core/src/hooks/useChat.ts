@@ -1267,13 +1267,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // pre-#406 behavior).
           if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
           setMessages((prev) => {
-            const idx = prev.findIndex((m) => m.approvalRef?.ref === parsed.name);
+            // findLastIndex (newest) matches sideCardResolution's findLast:
+            // a re-armed RAR converges onto the current turn's marker.
+            const idx = prev.findLastIndex((m) => m.approvalRef?.ref === parsed.name);
             if (idx !== -1) {
               const updated = [...prev];
               updated[idx] = { ...updated[idx], approvalResolution: parsed };
               return updated;
             }
-            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalResolution: parsed } : m));
+            // #406 (console#115 either-order): stamp the MARKER together with
+            // the resolution. Without it, a resolution arriving before any
+            // marker strands the resolution on the turn message while the
+            // marker later lands elsewhere — the ref+resolution same-message
+            // match (sideCardResolution, AgentBubble) never converges.
+            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" }, approvalResolution: parsed } : m));
           });
         } catch {
           // Non-JSON approval_request_resolved payload
