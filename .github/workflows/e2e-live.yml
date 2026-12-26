@@ -1023,6 +1023,12 @@ jobs:
       # so the cell RUNS on this lane.
       LIVE_E2E_DENY_USERNAME: ${{ vars.LIVE_E2E_DENY_USERNAME || 'reader-user' }}
       LIVE_E2E_DENY_PASSWORD: ${{ vars.LIVE_E2E_DENY_PASSWORD || 'password' }}
+      # #459: the preflight password-grants as the realm's direct-grant
+      # client (kubernaut-apifrontend) — the console client has
+      # directAccessGrants disabled by design, so a grant as
+      # kubernaut-console is a 401 on every run. e2e dummy pinned in the
+      # upstream realm fixture (test/infrastructure/keycloak-realm-demo.json).
+      LIVE_E2E_DENY_CLIENT_SECRET: ${{ vars.LIVE_E2E_DENY_CLIENT_SECRET || 'e2e-apifrontend-secret' }}
       # #339 owner disposition (2026-12-22): the workspace-leg flip surface is
       # an origin-main build (owner-directed), not a tagged qualified release.
       LIVE_E2E_310_WORKSPACE_FLIP: ${{ (inputs.workspace_flip == true || inputs.workspace_flip == 'true') && '1' || '' }}

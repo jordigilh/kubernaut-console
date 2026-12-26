@@ -14,7 +14,11 @@
 #
 # Verifications (a tool error fails the preflight rather than passing):
 #   1. The deny persona can obtain a token from the SAME realm (credential
-#      + user existence).
+#      + user existence). The grant rides the realm's direct-grant client
+#      kubernaut-apifrontend (the console client has directAccessGrants
+#      disabled by design — #459: a password grant as kubernaut-console is
+#      a 401 on every run; the fixture's apifrontend-audience scope keeps
+#      kubernaut-console in the token's aud).
 #   2. The token's groups claim carries /console-remediation-reader.
 #   3. The persona's token cannot create remediation requests (writer
 #      posture refused; can-i stdout `no` = refused, `yes` = writer leak;
@@ -31,6 +35,7 @@
 #
 # Usage:
 #   LIVE_E2E_DENY_USERNAME=<user> LIVE_E2E_DENY_PASSWORD=<pass> \
+#     LIVE_E2E_DENY_CLIENT_SECRET=<secret> \
 #     kind-verify-deny-persona.sh --hub-kubeconfig <kc> --keycloak-url <url>
 #   (the credentials are env-borne, never argv — owner disposition
 #   2026-12-23; the workflow exports them at the job level)
@@ -57,7 +62,10 @@ done
 # is a usage failure, same as a missing flag value.
 DENY_USERNAME="${LIVE_E2E_DENY_USERNAME:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
 DENY_PASSWORD="${LIVE_E2E_DENY_PASSWORD:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
-[[ -n "${DENY_USERNAME}" && -n "${DENY_PASSWORD}" ]] || usage
+# The direct-grant client's secret is env-borne like the persona
+# credentials (#459; same #437 stdin discipline, fail-closed when unset).
+DENY_CLIENT_SECRET="${LIVE_E2E_DENY_CLIENT_SECRET:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
+[[ -n "${DENY_USERNAME}" && -n "${DENY_PASSWORD}" && -n "${DENY_CLIENT_SECRET}" ]] || usage
 
 # 1. The persona authenticates against the same realm (token endpoint).
 #    The realm URL arrives as https://keycloak:8443/realms/kubernaut-demo.
@@ -76,13 +84,18 @@ KC_HOST="${KC_HOSTPORT%%:*}"; KC_PORT="${KC_HOSTPORT##*:}"
 # ("keycloak::127.0.0.1") instead of failing loudly. Pin the port
 # numerically so a bad URL shape dies at the assert, not as "network".
 [[ "${KC_PORT}" =~ ^[0-9]+$ ]] || { echo "::error::deny persona preflight: keycloak URL carries a non-numeric or empty port: ${REALM_URL}" >&2; exit 1; }
-# The persona credentials ride stdin through BOTH the jq URL-encoding and
-# the curl request (#437 CodeRabbit round: `jq --arg` put them on jq's
-# argv, visible in the process list). `printf '%s'` feeds jq an
-# unterminated final line; `jq -R` still encodes it (probed: no %0A, no
-# truncation), and command substitution strips jq's trailing newline. The
-# final body then rides curl's stdin (--data @-), never curl's argv,
-# so no credential appears on ANY process's argv. The short-lived
+# The persona credentials AND the direct-grant client's secret ride stdin
+# through BOTH the jq URL-encoding and the curl request (#437 CodeRabbit
+# round: `jq --arg` put them on jq's argv, visible in the process list).
+# `printf '%s'` feeds jq an unterminated final line; `jq -R` still encodes
+# it (probed: no %0A, no truncation), and command substitution strips jq's
+# trailing newline. The final body then rides curl's stdin (--data @-),
+# never curl's argv, so no credential appears on ANY process's argv. The
+# grant rides the realm's direct-grant client kubernaut-apifrontend
+# (#459): the console client has directAccessGrants disabled by design,
+# so a password grant as kubernaut-console is a 401 on every run; the
+# fixture's apifrontend-audience scope (default on the apifrontend client)
+# keeps kubernaut-console in the token's aud. The short-lived
 # ACCESS_TOKEN does ride kubectl's argv (--token) on the single-tenant
 # ephemeral runner — that is the only credential on any argv (the script's
 # contract: the persona's credentials are not recorded or exposed).
@@ -90,7 +103,7 @@ TOKEN_JSON="$(curl -ksS --max-time 20 -o - -w '\n%{http_code}' \
   --resolve "${KC_HOST}:${KC_PORT}:127.0.0.1" \
   --data @- \
   "${REALM_URL}/protocol/openid-connect/token" \
-  <<<"grant_type=password&client_id=kubernaut-console&username=$(printf '%s' "${DENY_USERNAME}" | jq -Rsr '@uri')&password=$(printf '%s' "${DENY_PASSWORD}" | jq -Rsr '@uri')")" || {
+  <<<"grant_type=password&client_id=kubernaut-apifrontend&client_secret=$(printf '%s' "${DENY_CLIENT_SECRET}" | jq -Rsr '@uri')&username=$(printf '%s' "${DENY_USERNAME}" | jq -Rsr '@uri')&password=$(printf '%s' "${DENY_PASSWORD}" | jq -Rsr '@uri')")" || {
   echo "::error::deny persona preflight: token request to ${REALM_URL} failed (network)" >&2
   exit 1
 }

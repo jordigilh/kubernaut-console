@@ -111,6 +111,13 @@ jobs:
         # round's state/dual-probe requirements — regress them cluster-free.
         run: bash e2e/live/scripts/test-kind-thanos-dataplane-gate.sh
 
+      - name: Regression-test deny-persona preflight grant + refusal
+        # #459: the preflight must password-grant as the realm's
+        # direct-grant client (kubernaut-apifrontend) with the secret in
+        # the #437 stdin body, and stay fail-closed on every tool error —
+        # regress the assertions cluster-free against stubbed curl/kubectl.
+        run: bash e2e/live/scripts/test-kind-verify-deny-persona.sh
+
       - name: Regression-test the deny-persona preflight probe
         # #437: the preflight is a fail-closed gate for the qualification
         # lane — its curl/kubectl stubs pin the stdin credential transport,
