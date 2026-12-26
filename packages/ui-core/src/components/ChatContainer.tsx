@@ -1811,9 +1811,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const sideCardResolution = useMemo(() => {
     if (sideCardApproval === null) return undefined;
     // Pair with the NEWEST marker only: a re-armed same-name RAR's fresh
-    // marker is pending, and the earlier turn's resolution must not decide
-    // it. The name must ALSO match so a marker can never surface another
-    // RAR's resolution.
+    // marker is pending, and the earlier turn's resolution must not decide it.
     const newestMarker = messages.findLast((m) => m.approvalRef?.ref === sideCardApproval.name);
     return newestMarker?.approvalResolution?.name === sideCardApproval.name ? newestMarker.approvalResolution : undefined;
   }, [messages, sideCardApproval]);
