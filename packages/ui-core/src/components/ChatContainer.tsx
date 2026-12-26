@@ -2409,6 +2409,7 @@ export function ChatPresenter() {
       {sideCardApproval !== null && surfaceMode !== "popover" && (
         <aside className="kn-approval-side-card" aria-label="Pending approval request" data-testid="approval-side-card">
           <ApprovalCard
+            key={sideCardApproval.name}
             request={sideCardApproval}
             resolution={sideCardResolution}
             onApprove={(reason) => handleApprove(sideCardApproval.name, reason)}

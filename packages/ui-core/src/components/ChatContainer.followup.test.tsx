@@ -598,6 +598,36 @@ describe("UT-CONSOLE-406-004: ADR-014 Rev 1 rule 6 — the approval side card re
     expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
   });
+
+  it("UT-CONSOLE-406-005: replacing the side card with a DIFFERENT RAR remounts it — local decision state never crosses RARs", () => {
+    const approval = (name: string) => ({
+      name,
+      confidence: 0.9,
+      confidenceLevel: "High",
+      reason: `Production approval required (${name})`,
+      requiredBy: new Date(Date.now() + 300_000).toISOString(),
+    });
+    const ownerA = buildStubOwner({ sideCardApproval: approval("kubernaut-system/rar-a"), sideCardResolution: undefined });
+    const view = render(
+      <ChatOwnerContext.Provider value={ownerA}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    // The operator starts typing a decision reason for RAR A.
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "stale reason typed for rar-a" } });
+
+    // A second RAR's verified read replaces the single-slot card.
+    const ownerB = buildStubOwner({ sideCardApproval: approval("kubernaut-system/rar-b"), sideCardResolution: undefined });
+    view.rerender(
+      <ChatOwnerContext.Provider value={ownerB}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    // The new RAR's card starts fresh: the reason field is back to the
+    // decision-neutral default, never RAR A's in-progress text.
+    expect(screen.getByText("Production approval required (kubernaut-system/rar-b)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Reason")).toHaveValue("Reviewed by Op");
+  });
 });
 
 describe("UT-CONSOLE-397-040b: follow-up class disposal mirrors the investigation class (#358 discipline)", () => {
