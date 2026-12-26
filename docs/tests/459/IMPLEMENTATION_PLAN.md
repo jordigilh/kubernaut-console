@@ -19,9 +19,13 @@ run and #448's acceptance run.
 - Fixture scope `kubernaut-apifrontend-audience` (default on the
   apifrontend client) injects BOTH `kubernaut-apifrontend` and
   `kubernaut-console` into the access token's `aud`, and the `groups`
-  scope (also default) carries `/console-remediation-reader` for
+  scope (also default) carries the reader group for
   reader-user — the groups-claim assertion is unaffected by the client
-  switch.
+  switch. The claim carries the group's LEAF NAME
+  (`console-remediation-reader`), not its realm path
+  (`/console-remediation-reader`): the fixture's mapper is
+  `full.path:false` (probe run 51958170802 — the path-shaped assert
+  failed on a live token carrying the name form).
 
 ## Fix (surgical, reuse of the #437 stdin pattern)
 

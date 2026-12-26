@@ -19,7 +19,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # A JWT whose payload carries the reader group and the fixture's audience
 # shape (aud: kubernaut-console + kubernaut-apifrontend — the
 # apifrontend-audience scope keeps both in aud after the client switch).
-jwt_payload='{"groups":["/console-remediation-reader"],"aud":["kubernaut-console","kubernaut-apifrontend"]}'
+jwt_payload='{"groups":["console-remediation-reader"],"aud":["kubernaut-console","kubernaut-apifrontend"]}'
 b64() { printf '%s' "$1" | jq -Rj @base64 | tr '/+' '_-' | tr -d '='; }
 ACCESS_TOKEN="$(b64 '{"alg":"none"}').$(b64 "${jwt_payload}").sig"
 
@@ -129,6 +129,6 @@ EOF
 chmod +x "${WORK}/bin/curl"
 echo no >"${WORK}/can-i-answer.txt"
 if run_script 'e2e-apifrontend-secret'; then fail "a groupless token passed the preflight"; fi
-grep -q 'no /console-remediation-reader group' "${WORK}/stderr.txt" || fail "missing group reported the wrong failure: $(cat "${WORK}/stderr.txt")"
+grep -q 'no console-remediation-reader group' "${WORK}/stderr.txt" || fail "missing group reported the wrong failure: $(cat "${WORK}/stderr.txt")"
 
 echo "PASS: kind-verify-deny-persona.sh grant + refusal assertions"

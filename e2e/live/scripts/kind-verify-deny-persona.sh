@@ -19,7 +19,9 @@
 #      disabled by design — #459: a password grant as kubernaut-console is
 #      a 401 on every run; the fixture's apifrontend-audience scope keeps
 #      kubernaut-console in the token's aud).
-#   2. The token's groups claim carries /console-remediation-reader.
+#   2. The token's groups claim carries console-remediation-reader (the
+#      group's leaf name — the realm path is /console-remediation-reader,
+#      but the fixture's mapper emits full.path:false).
 #   3. The persona's token cannot create remediation requests (writer
 #      posture refused; can-i stdout `no` = refused, `yes` = writer leak;
 #      anything else = error).
@@ -120,8 +122,12 @@ ACCESS_TOKEN="$(jq -er '.access_token' <<<"${TOKEN_BODY}")" || {
 }
 echo "✅ deny persona authenticated against the lane's realm"
 
-# 2. The token's groups claim carries /console-remediation-reader (the
-#    persona's identity is its group, not any direct grant).
+# 2. The token's groups claim carries the reader group (the persona's
+#    identity is its group, not any direct grant). The claim carries the
+#    group's LEAF NAME (console-remediation-reader), not its realm path
+#    (/console-remediation-reader) — the fixture's groups-mapper is
+#    full.path:false (probe run 51958170802: the path-shaped assert failed
+#    on a token carrying the name form).
 # JWT payload segments are unpadded base64url; jq's @base64d needs padded
 # standard base64 (the #339 wiring review caught this: every run would have
 # failed with a misleading realm-drift message). Convert, decode ONCE into
@@ -135,11 +141,11 @@ JWT_PAYLOAD="$(jq -R '@base64d | fromjson | if type == "object" then . else erro
   exit 1
 }
 GROUPS_CLAIM="$(jq '.groups // []' <<<"${JWT_PAYLOAD}")"
-if ! jq -e --arg g "/console-remediation-reader" 'type == "array" and (index($g) != null)' <<<"${GROUPS_CLAIM}" >/dev/null; then
-  echo "::error::deny persona preflight: the deny persona's token carries no /console-remediation-reader group (groups: ${GROUPS_CLAIM}) — realm drift changed the persona's group membership" >&2
+if ! jq -e --arg g "console-remediation-reader" 'type == "array" and (index($g) != null)' <<<"${GROUPS_CLAIM}" >/dev/null; then
+  echo "::error::deny persona preflight: the deny persona's token carries no console-remediation-reader group (groups: ${GROUPS_CLAIM}) — realm drift changed the persona's group membership" >&2
   exit 1
 fi
-echo "✅ token carries /console-remediation-reader"
+echo "✅ token carries console-remediation-reader"
 
 # 3. Writer posture refused: can-i exits 0 for yes, 1 for no; anything
 #    else is an error and fails the preflight. can-i's stdout text is the
