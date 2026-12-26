@@ -135,9 +135,7 @@ JWT_PAYLOAD="$(jq -R '@base64d | fromjson | if type == "object" then . else erro
   exit 1
 }
 GROUPS_CLAIM="$(jq '.groups // []' <<<"${JWT_PAYLOAD}")"
-# #465: the realm's groups mapper (full.path:false) emits the exact bare
-# group name; index() matches whole array elements only, so this is an
-# exact-form assertion of what the mapper emits, not a widened match.
+# #465: full.path:false emits the bare name; index() matches whole elements.
 if ! jq -e --arg g "console-remediation-reader" 'type == "array" and (index($g) != null)' <<<"${GROUPS_CLAIM}" >/dev/null; then
   echo "::error::deny persona preflight: the deny persona's token carries no console-remediation-reader group (groups: ${GROUPS_CLAIM}) — realm drift changed the persona's group membership" >&2
   exit 1
