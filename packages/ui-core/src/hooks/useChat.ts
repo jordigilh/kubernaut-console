@@ -2400,11 +2400,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const markerId = projectedIds[projectedIds.length - 1]!;
         const markerTimestamp = Date.now();
         setMessages((prev) => {
-          // Precedence stream > snapshot > tail: events whose key the snapshot
-          // already holds were stream-received — the snapshot copy stays, only
-          // unknown keys append. Pre-change snapshots hold no keys, so the
-          // whole tail appends (labeled recorded append).
-          //
           // kubernaut#2908 amendment 3aeb1a76b (receipt
           // IT-AF-2903-OWNER-007): dropped-head offset counting makes a
           // truncated page's message_ids STABLE across reads with different
@@ -2414,12 +2409,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // stamps advance the next mount's floor past them (the
           // owner-dispositioned residual — backward paging is the eventual
           // recovery).
-          // Exact mode: skip events whose key the snapshot
-          // already holds (stream > snapshot > tail — the snapshot's copy was
+          // Exact mode: skip events whose key the snapshot already holds
+          // (stream > snapshot > tail — the snapshot's copy was
           // stream-received and wins). Pre-change mode holds NO keys (the
-          // load-side cross-check rejects an unstamped snapshot carrying ids),
-          // so there is nothing to skip — the whole tail appends. The skip
-          // domain is ALL previous
+          // load-side cross-check rejects an unstamped snapshot carrying
+          // ids), so there is nothing to skip — the whole tail appends
+          // (labeled recorded append). The skip domain is ALL previous
           // messages DELIBERATELY (gate round): an id already carried by ANY
           // entry — restored OR live-stamped by the stream — means that
           // event's content is already rendered, whichever path recorded it;

@@ -491,7 +491,9 @@ it("IT-CONSOLE-402-018: truncated completeness stitches by exact key — known k
   // invariant).
   const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!keys) throw new Error("key derivation unavailable in test environment");
-  const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { messages: Array<{ text?: string; serverMessageId?: string; serverTime?: string }> };
+  const rawPersisted = localStorage.getItem(keys.snapshot);
+  expect(rawPersisted).not.toBeNull();
+  const persisted = JSON.parse(rawPersisted!) as { messages: Array<{ text?: string; serverMessageId?: string; serverTime?: string }> };
   const appended = persisted.messages.find((m) => m.text === "genuinely new turn");
   expect(appended?.serverMessageId).toBe("mid-9");
   expect(appended?.serverTime).toBe("2026-12-21T10:00:00Z");
@@ -553,10 +555,40 @@ it("IT-CONSOLE-402-020: pre-change + truncated appends KEYED, serverTime-stamped
   // stamp.
   const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!keys) throw new Error("key derivation unavailable in test environment");
-  const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { messages: Array<{ text?: string; serverMessageId?: string; serverTime?: string }> };
+  const rawPersisted = localStorage.getItem(keys.snapshot);
+  expect(rawPersisted).not.toBeNull();
+  const persisted = JSON.parse(rawPersisted!) as { messages: Array<{ text?: string; serverMessageId?: string; serverTime?: string }> };
   const appended = persisted.messages.find((m) => m.text === "recorded tail past the window cut");
   expect(appended?.serverMessageId).toBe("mid-x");
   expect(appended?.serverTime).toBe("2026-12-21T10:00:00Z");
+});
+
+it("IT-CONSOLE-425-001: a truncated page whose keys are ALL known is zero-delta — nothing appends, no seam marker, yet the incomplete note still renders (OCR boundary probe: the all-known edge of the relaxation)", async () => {
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
+      { id: "m2", role: "agent", text: "live part one", timestamp: 2, serverMessageId: "mid-tie-0", serverTime: "2026-12-21T09:45:00Z" },
+    ],
+  });
+  // The window cut EARLIER events; everything the page still carries is
+  // already rendered (all keys known). The zero-delta edge of the #425
+  // relaxation: truncated + all-known ⇒ exact-key skip leaves the merge
+  // empty — nothing appends and no seam marker — but the truncated note
+  // still renders (the cut events are the note's own; the outcome is set
+  // outside the updater).
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: [ apiEvent({ message_id: "mid-1", text: "recorded copy of the user turn (must skip)" }), apiEvent({ message_id: "mid-tie-0", text: "recorded copy of live part one (must skip)" }), ], }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await settleResync();
+  // The snapshot's own copies stay; the tail copies never render.
+  expect(screen.getByText("live part one")).toBeInTheDocument();
+  expect(screen.queryByText("recorded copy of the user turn (must skip)")).not.toBeInTheDocument();
+  expect(screen.queryByText("recorded copy of live part one (must skip)")).not.toBeInTheDocument();
+  // Zero-delta: no seam marker labeled the boundary.
+  expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  // The incomplete note still renders (AU-2/AU-3: the cut is stated, never
+  // silently dropped).
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
 });
 
 it("IT-CONSOLE-402-031: a send that COMPLETED during the pending read fences the merge (CodeRabbit Major: the streaming fence cannot see a finished send)", async () => {
