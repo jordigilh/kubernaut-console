@@ -412,6 +412,14 @@ describe("approval-live decide classification and acceptance", () => {
     { name: "write outcome unknown marker", result: errorResult(-32000, "approval decision write outcome is unknown: timeout"), expected: "unknown" },
     { name: "client fence during decide (post-dispatch indistinguishable)", result: errorResult(-1, "MCP client invalidated"), expected: "unknown" },
     { name: "unclassified error", result: errorResult(-32000, "mystery failure"), expected: "unknown" },
+    // #416 c5a561 sweep (round-2 synthesis finding): a poisoned marker
+    // inside a body-quoting -1 must not short-circuit reconciliation —
+    // the -1 contract says the write outcome is unknown and possibly
+    // recorded, so the reread decides (SOC2 CC6.1 fail-closed; mirrors
+    // ChatContainer's bindingDenial -1 discipline).
+    { name: "poisoned stale marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result and error members both present): {"error":{"message":"reviewed content is stale"}}'), expected: "unknown" },
+    { name: "poisoned token-required marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result and error members both present): {"error":{"message":"review_token is required"}}'), expected: "unknown" },
+    { name: "poisoned deadline marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result member on a non-2xx response): {"error":{"message":"approval decision deadline has passed"}}'), expected: "unknown" },
   ];
 
   for (const { name, result, expected, authLost } of errorCases) {

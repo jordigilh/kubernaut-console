@@ -167,6 +167,21 @@ describe("UT-CONSOLE-397-006: scoped client parity — initializeMeta + non-2xx 
     expect(methods[methods.length - 1]).toBe("tools/call");
   });
 
+  it("parity #416 plan §3: a well-formed typed body error with code -1 on a 404 also keeps -1 (value-keyed conflation, pinned)", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = capture(input, init);
+      if (request.body.method === "initialize") return Promise.resolve(success(INITIALIZE_RESULT, request.body.id));
+      if (request.body.method === "notifications/initialized") return Promise.resolve(new Response("{}", { status: 200 }));
+      return Promise.resolve(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: request.body.id, error: { code: -1, message: "server-defined negative sentinel" },
+      }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    }));
+    const client = createScopedMcpClient({ authMode: "bearer", getToken: async () => "token" });
+    const result = await client.call("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toBe("server-defined negative sentinel");
+  });
+
   it("parity: the typed unauthenticated gate surfaces authenticationRequired (structured -32002 AND plain-text 401)", async () => {
     const respond = (status: number, body: string) =>
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {

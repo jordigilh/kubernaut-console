@@ -74,17 +74,25 @@ code, contradicting §2's claims. Sweep (mirroring ChatContainer.tsx's
 bindingDenial -1 discipline, lens-3 hazard-class sweep):
 
 - ONE exported predicate `isBodyQuotingMcpError` (mcp-client.ts) names the
-  two body-quoting -1 message shapes, both authored in mcp-client.ts.
+  two body-quoting -1 message shapes, authored in mcp-client.ts and
+  mcp-wire.ts:21 (reached by the scoped read path).
 - `McpClient.callTool`'s 404-reset MESSAGE arm and the scoped client's
   `isExpiredSession` MESSAGE arm never fire on a body-quoting -1.
-- `approval-live.ts` `isFenceSession`/`isFenceTransport` marker arms never
-  fire on a body-quoting -1. The blanket `code !== -1` exclusion was
-  REJECTED here: the client-internal -1 fences ("MCP client invalidated",
-  "MCP session superseded", the size-limit messages) are authored, not
-  quoted, and MUST keep fencing (pinned by approval-live.test.ts's
+- `approval-live.ts` `isFenceSession`/`isFenceTransport` marker arms and the
+  DECIDE-path marker arms in `decideErrorClassification` (deadline,
+  reviewed-content-stale, review-token-required — round-2 synthesis finding:
+  a poisoned marker there skipped `reconcileByRead` on a possibly-recorded
+  write) never fire on a body-quoting -1. The blanket `code !== -1`
+  exclusion was REJECTED here: the client-internal -1 fences ("MCP client
+  invalidated", "MCP session superseded", the size-limit messages) are
+  authored, not quoted, and MUST keep fencing (pinned by approval-live.test.ts's
   classification table).
 - `isReviewBindingDenial` needed no guard: its only consumer
   (ChatContainer.tsx:1483) already excludes -1.
+
+RED receipts for the decide-path sweep (pre-guard, quoted): "expected
+'stale' to be 'unknown'" and "expected 'expired' to be 'unknown'" — the
+poisoned markers classified definitively and skipped reconciliation.
 
 RED receipts (quoted from the pre-guard run): McpClient sweep cell
 "expected undefined to be defined" (reset fired); scoped sweep cell
@@ -152,10 +160,14 @@ RED pre-fix (both must fail on 79bb8cd, pass after):
    `code: -1` (parity with cell 1) and does not clear the session
    (`sessionAtDispatch`-keyed reset must not fire). Plus the §2a sweep
    twin (poisoned marker, session survives).
-3. `packages/ui-core/src/lib/approval-live.test.ts` — two §2a table
-   cases: a poisoned session marker and a poisoned transport marker inside
-   a malformed-envelope -1 classify `unavailable`, while the table's
-   client-internal -1 marker rows keep classifying `fenced`.
+3. `packages/ui-core/src/lib/approval-live.test.ts` — §2a table cases: a
+   poisoned session marker and a poisoned transport marker inside a
+   malformed-envelope -1 classify `unavailable`, while the table's
+   client-internal -1 marker rows keep classifying `fenced`; three
+   decide-path cases pin that poisoned stale/token-required/deadline
+   markers classify `unknown` and reconcile (never short-circuit); and the
+   §3 typed-wire -1 carve-out is pinned on both clients
+   (a well-formed typed `{"error":{"code":-1,...}}` on a 404 keeps -1).
 
 Existing parity cells stay green unchanged (they pin the surrounding
 contract):

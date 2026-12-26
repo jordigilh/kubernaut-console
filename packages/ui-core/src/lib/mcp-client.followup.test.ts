@@ -374,6 +374,23 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(methods).toEqual(["tools/call"]);
   });
 
+  it("#416 plan §3: a well-formed typed body error with code -1 on a 404 also keeps -1 (value-keyed conflation, pinned)", async () => {
+    // -1 is not in the JSON-RPC reserved range, so a server may legitimately
+    // define it; the carve-out is value-keyed (plan §3) — rewriting EITHER
+    // the malformed or the typed -1 to 404 would mask it with expiry
+    // semantics. This cell pins the typed branch so a regression there is
+    // not silent.
+    fetchMock.mockResolvedValueOnce(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-1"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: 2, error: { code: -1, message: "server-defined negative sentinel" },
+      }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toBe("server-defined negative sentinel");
+  });
+
   it("OCR 9780e23e: the unified typed-unauthenticated gate fires on the structured -32002 code, not just the message", async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
       jsonrpc: "2.0", id: 1, error: { code: -32002, message: "authentication required" },

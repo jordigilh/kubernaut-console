@@ -664,7 +664,13 @@ function decideErrorClassification(error: WireError, onAuthLost?: () => void): A
     observeAuthLoss(error, onAuthLost);
     return { status: "authentication-required", message: "The decision could not be submitted because the session must be re-authenticated." };
   }
-  if (error.message.includes(DEADLINE_MARKER)) {
+  // #416 c5a561 sweep: the three marker arms below never fire on a
+  // body-quoting -1 — its message embeds untrusted wire text, and a poisoned
+  // marker must not convert an unknown, possibly-recorded write into a
+  // definitive rejection that skips reconciliation (see
+  // isBodyQuotingMcpError; mirrors ChatContainer's bindingDenial -1
+  // discipline).
+  if (!isBodyQuotingMcpError(error) && error.message.includes(DEADLINE_MARKER)) {
     return { status: "expired", message: "The server rejected the decision: the approval deadline has passed." };
   }
   // Reviewed-content binding denials (kubernaut#2760). `stale` is the closest
@@ -672,13 +678,13 @@ function decideErrorClassification(error: WireError, onAuthLost?: () => void): A
   // this request, the server recorded nothing, and the only way forward is a
   // fresh read (which yields a fresh token). It is deliberately not `unknown`/
   // `unknown-blocked`, which mean "a write may have committed".
-  if (error.message.toLowerCase().includes(REVIEW_CONTENT_STALE_MARKER)) {
+  if (!isBodyQuotingMcpError(error) && error.message.toLowerCase().includes(REVIEW_CONTENT_STALE_MARKER)) {
     return {
       status: "stale",
       message: "The server rejected the decision because the reviewed content is stale: this request changed, or was replaced, after it was read. Re-read the request and decide again from the current content.",
     };
   }
-  if (error.message.toLowerCase().includes(REVIEW_TOKEN_REQUIRED_MARKER)) {
+  if (!isBodyQuotingMcpError(error) && error.message.toLowerCase().includes(REVIEW_TOKEN_REQUIRED_MARKER)) {
     return {
       status: "stale",
       message: "The server rejected the decision because the reviewed-content binding was missing or malformed. Re-read the request and decide again from the current read.",
