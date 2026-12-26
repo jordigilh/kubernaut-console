@@ -459,7 +459,6 @@ describe("createChatHistoryStore", () => {
           thinkingLabel: "label",
           workflowOptions: [{ workflowId: "wf", name: "n", description: "d", parameters: { evil: "1" } }],
           approvalResolution: { name: "rar", decision: "Approved" },
-          approvalRequest: { name: "rar", confidence: 1, confidenceLevel: "High", reason: "r", requiredBy: "soon" },
           alignmentVerdict: { result: "r", summary: "s", findings: [], flagged: 0, total: 0, circuit_breaker_activated: false },
           verificationSteps: [{ step: "alert_check", status: "completed", updatedAt: 1 }],
           targetDivergence: {} as never,
@@ -476,7 +475,10 @@ describe("createChatHistoryStore", () => {
     });
     const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: unknown[]; interruptedAtSave: boolean };
     const saved = persisted.messages[0] as Record<string, unknown>;
-    for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalRequest", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
+    // approvalRequest is absent by TYPE (ChatMessage no longer carries it,
+    // #406) — a fixture cannot set it, so a strip assertion for it would be
+    // permanently vacuous; it is removed rather than kept untestable.
+    for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
       expect(saved[stripped]).toBeUndefined();
     }
     // #406: the marker persists (durable lightweight reference) while the
