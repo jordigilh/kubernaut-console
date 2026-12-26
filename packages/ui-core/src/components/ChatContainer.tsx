@@ -603,8 +603,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // "permission denied" prefix so a backend bug doesn't get mistaken for
         // (and reported as) an access-control problem.
         if (isPermissionDeniedError(res.error)) {
-          // Deterministic in-session (RBAC): latch and show the denied card;
-          // approvalDenied also disarms the #295 watchdog.
+          // Deterministic in-session (RBAC): latch the denial — #406 renders
+          // NO approval UI on denial (marker only); approvalDenied also
+          // disarms the #295 watchdog.
           setApprovalDenied(true);
         } else {
           // #295: a transient backend/validation error must not latch the
@@ -1345,24 +1346,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // newer investigation's status path injected a FRESH token for the SAME
   // RAR between the denial and this strip, the strip deletes it too —
   // benign (the retry re-reads and rebinds), accepted residual.
-  // 4982606523: the strip also drops the CACHE entry — under both the
-  // requested name and the card's canonical name (which coincide on every
-  // reachable path: the strip is called with the same name the click
-  // bound from the card, so the belt-and-braces second delete is
-  // redundant today but guards against future divergence) — so a cache
-  // write racing the strip can never be selected by a retry.
+  // 4982606523: the strip also drops the CACHE entry under the requested
+  // name (the card's canonical name coincides with it on every reachable
+  // path — the strip is called with the name the click bound from the
+  // card) — so a cache write racing the strip can never be selected by a
+  // retry.
   const stripCardBindingToken = useCallback((rarName: string) => {
-    // #406: the strip drops the token from the SIDE CARD (and the cache,
-    // under both the requested name and the card's canonical name — which
-    // coincide on every reachable path: the strip is called with the same
-    // name the click bound from the card) — stripping (NOT removing the
+    // #406: the strip drops the token from the SIDE CARD and the CACHE
+    // (under the requested name, which is the card's canonical name on
+    // every reachable path) — stripping (NOT removing the
     // card; the resolution and re-read maps match by the marker's ref)
     // routes the retry through the missing-token branch for a fresh read.
     // RAR-name-scoped: it cannot touch a DIFFERENT RAR's side card.
     setSideCardApproval((prev) => {
       if (!prev || prev.name !== rarName) return prev;
       const { reviewToken: _stale, ...rest } = prev;
-      return rest as ApprovalRequest;
+      return rest;
     });
     delete approvalReviewTokensRef.current[rarName];
   }, []);

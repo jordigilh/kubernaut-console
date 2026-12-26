@@ -188,10 +188,12 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
           // content: the ADR-014 rule-6 popover suppression applies to
           // decision controls, not to transcript facts.
           <div className="kn-approval-ref-marker" data-testid="approval-ref-marker" role="note">
-            <strong>Approval required</strong>
+            <strong>{message.approvalResolution ? "Approval was required" : "Approval required"}</strong>
             <p>
-              This decision requires human approval. Reference: <code>{message.approvalRef!.ref}</code>.
-              {" "}Review and decide in the Approvals console.
+              This decision {message.approvalResolution ? "required" : "requires"} human approval. Reference: <code>{message.approvalRef!.ref}</code>.
+              {!message.approvalResolution && (
+                <>{" "}Review and decide on the Approvals page.</>
+              )}
             </p>
             {message.approvalResolution && (
               <p className="kn-approval-ref-resolution" data-testid="approval-ref-resolution">

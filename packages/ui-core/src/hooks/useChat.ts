@@ -123,7 +123,9 @@ export interface ApprovalRequest {
   requiredBy: string;
   /** Binds the decision to the reviewed RAR instance and content
    * (kubernaut#2760 / DD-AF-018): kubernaut_approve requires the
-   * review_token returned by kubernaut_get_approval_request. */
+   * review_token returned by kubernaut_get_approval_request. (#406: the
+   * side card's token comes from that read — the SSE artifact's copy is
+   * discarded at the marker write.) */
   reviewToken?: string;
 }
 
@@ -136,12 +138,15 @@ export interface ApprovalResolution {
   workflowOverride?: { workflowName: string; parameters?: Record<string, string>; rationale?: string };
 }
 
-// kubernaut-console#90 (F-12): approval_request/approval_request_resolved
-// are operator-decision-critical -- a JSON-syntax-valid but wrong-shape
-// payload must not silently render a garbled approval card or resolution.
-// These check only the fields the UI actually depends on being present and
-// correctly typed (see ApprovalCard.tsx); other optional fields are left
-// unchecked, matching the interfaces above.
+// kubernaut-console#90 (F-12) + #406: approval_request /
+// approval_request_resolved are operator-decision-critical -- a
+// JSON-syntax-valid but wrong-shape payload must surface visibly, never
+// silently vanish (#406: these events render ONLY the reference marker;
+// the side card is fed solely by the verified
+// kubernaut_get_approval_request read, never by this payload). The full
+// card shape is validated deliberately (plan-of-record #406 row 2), even
+// though the marker write consumes only the name; optional fields are
+// left unchecked, matching the interfaces above.
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
   return (
