@@ -56,6 +56,9 @@ describe("Chat Integration", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    // Failure-path cleanup: a test that throws before its own restore must
+    // not leak its fetch spy into later cells (suite-level, runs always).
+    vi.restoreAllMocks();
   });
 
   function setupFullJourneyStream() {
@@ -944,7 +947,6 @@ describe("Chat Integration", () => {
     // No follow-up stream opened
     expect(mockStreamA2A).toHaveBeenCalledTimes(1);
 
-    vi.restoreAllMocks();
   });
 
   // #406: the live SSE approval_request artifact alone (no AwaitingApproval
@@ -1005,8 +1007,6 @@ describe("Chat Integration", () => {
       return body.params?.name === "kubernaut_get_approval_request" || body.params?.name === "kubernaut_approve";
     });
     expect(rarRead).toBe(false);
-
-    fetchSpy.mockRestore();
   });
 
   // AU-2/SI-4: InvestigationContext banner wiring — proves RR ID flows from
@@ -1382,7 +1382,6 @@ describe("Chat Integration", () => {
     // kubernaut#2760: the decision binds to the FETCHED reviewed content.
     expect(body.params.arguments.review_token).toBe(reviewToken);
 
-    vi.restoreAllMocks();
   });
 
   // AU-2: On MCP success, local confirmation shown and NO follow-up A2A stream opened
@@ -1414,7 +1413,6 @@ describe("Chat Integration", () => {
     // No follow-up A2A stream opened
     expect(mockStreamA2A).toHaveBeenCalledTimes(1);
 
-    vi.restoreAllMocks();
   });
 
   // SI-10: On MCP failure, error shown and NO follow-up sent
@@ -1460,7 +1458,6 @@ describe("Chat Integration", () => {
     // SI-10: NO follow-up A2A message sent (only initial stream call)
     expect(mockStreamA2A).toHaveBeenCalledTimes(1);
 
-    vi.restoreAllMocks();
   });
 
   // AC-6: Decline calls MCP with "Rejected" decision
@@ -1504,7 +1501,6 @@ describe("Chat Integration", () => {
     expect(body.params.arguments.decision).toBe("Rejected");
     expect(body.params.arguments.review_token).toBe(reviewToken);
 
-    vi.restoreAllMocks();
   });
 
   /**
@@ -1756,8 +1752,6 @@ describe("Chat Integration", () => {
 
     // Success message ("Investigation dismissed") is NOT injected
     expect(screen.queryByText(/Investigation dismissed/)).not.toBeInTheDocument();
-
-    fetchSpy.mockRestore();
   });
 
   // AC-6: Buttons disabled when isTerminal is true from status stream (onNotFound path)
@@ -2082,8 +2076,6 @@ describe("Chat Integration", () => {
     expect(body.params.name).toBe("kubernaut_complete_no_action");
     expect(body.params.arguments.rr_id).toBe("rr-test-dismiss-001");
     expect(body.params.arguments.escalation_reason).toBeUndefined();
-
-    fetchSpy.mockRestore();
   });
 
   // AC-6 + AU-2: Escalate calls kubernaut_complete_no_action with escalation_reason
@@ -2162,8 +2154,6 @@ describe("Chat Integration", () => {
     expect(body.params.name).toBe("kubernaut_complete_no_action");
     expect(body.params.arguments.rr_id).toBe("rr-test-escalate-001");
     expect(body.params.arguments.escalation_reason).toBe("DBA team needed for schema migration");
-
-    fetchSpy.mockRestore();
   });
 
   it("resets phase when a new rr_id arrives after a failed investigation", async () => {
@@ -2402,8 +2392,6 @@ describe("Chat Integration", () => {
     expect(names).toEqual(["kubernaut_select_workflow"]);
     const selectArgs = toolCalls[0].params.arguments as Record<string, string>;
     expect(selectArgs.workflow_id).toBe("git-revert-v2");
-
-    fetchSpy.mockRestore();
   });
 
   it("IT-CONSOLE-EXEC-003: Execute falls back to discover+retry when select reports discovery_required", async () => {
@@ -2468,7 +2456,5 @@ describe("Chat Integration", () => {
       .filter((b) => b.method === "tools/call");
     const names = toolCalls.map((b) => b.params.name);
     expect(names).toEqual(["kubernaut_select_workflow", "kubernaut_discover_workflows", "kubernaut_select_workflow"]);
-
-    fetchSpy.mockRestore();
   });
 });
