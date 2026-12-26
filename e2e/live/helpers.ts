@@ -307,6 +307,23 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
     // re-probe the side card with a fresh budget before declaring denial;
     // a slow (but successful) read must not read as an RBAC regression.
     if (await isApprovalRequested(page, 10_000)) return true;
+    // #406 (entry-ensemble MED): a RAR already decided by another approver
+    // shows the same marker/no-button shape as an RBAC denial — the
+    // resolution line distinguishes them; never report a decided RAR as
+    // an RBAC regression. (The file's isApprovalDenied try/catch probe
+    // idiom, reused.)
+    let decidedElsewhere = true;
+    try {
+      await expect(page.getByTestId("approval-ref-resolution")).toBeVisible({ timeout: 2_000 });
+    } catch {
+      decidedElsewhere = false;
+    }
+    if (decidedElsewhere) {
+      throw new Error(
+        "RemediationOrchestrator required approval, but the RAR was already decided by another approver " +
+        "(the transcript marker carries a resolution and no decision controls render). Re-run with a fresh RAR.",
+      );
+    }
     throw new Error(
       "RemediationOrchestrator required approval and created a real RAR, but the console's " +
         "kubernaut_get_approval_request call was denied for the sre persona. The known RBAC gap " +
