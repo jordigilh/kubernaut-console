@@ -237,9 +237,11 @@ export function projectRestoredMessage(value: HistorySnapshotMessage): HistorySn
   if (value.rrId !== undefined) out.rrId = value.rrId;
   if (value.recoverySignal !== undefined) out.recoverySignal = value.recoverySignal;
   if (value.rca !== undefined) out.rca = projectRca(value.rca); // validated sub-allowlist
-  // #406: the durable approval reference marker survives restore
-  // (validated above; inert, candidate-only content).
-  if (value.approvalRef !== undefined) out.approvalRef = { ...value.approvalRef };
+  // #406: the approval reference marker survives restore
+  // (validated above; inert, candidate-only content). Explicit {ref, source}
+  // projection (D7, mirrors projectRca): extra keys on a tampered snapshot
+  // marker never reach the restored message.
+  if (value.approvalRef !== undefined) out.approvalRef = { ref: value.approvalRef.ref, source: value.approvalRef.source };
   return out;
 }
 
@@ -322,8 +324,11 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   // belong at rest, not just on restore.
   if (message.rca !== undefined) out.rca = projectRca(message.rca);
   // #406: persist the approval reference marker (durable lightweight
-  // reference — the transcript's only approval surface).
-  if (message.approvalRef !== undefined) out.approvalRef = { ...message.approvalRef };
+  // reference — the transcript's only approval surface). Explicit {ref,
+  // source} projection (D7, mirrors the projectRca precedent above):
+  // runtime objects can carry extra properties past the validated shape;
+  // only approved fields belong at rest.
+  if (message.approvalRef !== undefined) out.approvalRef = { ref: message.approvalRef.ref, source: message.approvalRef.source };
   return out;
 }
 

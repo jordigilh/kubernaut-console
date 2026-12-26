@@ -835,6 +835,28 @@ describe("restore-side projection (D7)", () => {
     }
   });
 
+  it("UT-CONSOLE-406-021b: extra keys on the marker never reach rest or restore (D7 projection keeps only {ref, source})", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Save side: a runtime message whose marker carries extra keys.
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [message({ approvalRef: { ref: "rar-1", source: "live-rar", injected: { evil: 1 } } as unknown as ChatMessage["approvalRef"] })],
+      draft: "", phase: undefined,
+    });
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: [{ approvalRef: unknown }] };
+    expect(persisted.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    // Restore side: a tampered snapshot marker with extra keys restores the
+    // validated pair only (isApprovalRefMarker accepts the core; the
+    // projection drops the rest).
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: "33333333-3333-4333-8333-333333333333", savedAt: now,
+      messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, approvalRef: { ref: "rar-1", source: "live-rar", evil: 1 } }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const restored = store.load();
+    expect(restored!.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+  });
+
   it("truncates a single oversized message instead of dropping the save", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const huge = message({ text: "y".repeat(CHAT_HISTORY_MAX_BYTES) });
