@@ -1017,7 +1017,7 @@ jobs:
       LIVE_E2E_KEYCLOAK_USERNAME: sre-user
       LIVE_E2E_KEYCLOAK_PASSWORD: password
       # #339 M-10 deny persona: reader-user is staged by setup-demo-infra's
-      # Keycloak realm (group /console-remediation-reader only — the AC-6
+      # Keycloak realm (group console-remediation-reader only — the AC-6
       # refusal is server-side SAR against the grant). Sourced from repo
       # variables with defaults matching the spec's own fallbacks; exported
       # so the cell RUNS on this lane.
@@ -1427,7 +1427,7 @@ jobs:
           fi
           e2e/live/scripts/kind-preflight.sh "${args[@]}"
           # #339 M-10 (owner disposition 2026-12-22): the deny persona is the
-          # SAME realm's reader-user (group /console-remediation-reader only,
+          # SAME realm's reader-user (group console-remediation-reader only,
           # staged by setup-demo-infra's realm import). Fail loudly HERE —
           # before the journey — if realm drift breaks the deny-by-default
           # surface (persona auth, the reader group claim, the can-i writer
@@ -1617,7 +1617,7 @@ jobs:
             # Role label, never the configured account name: a repo
             # variable can override LIVE_E2E_DENY_USERNAME with a real
             # account name, and the record must stay pseudonymous.
-            printf -- '- **Deny persona (M-10)**: reader persona — same realm, group /console-remediation-reader only (role pseudonym; credentials and account names never recorded)\n'
+            printf -- '- **Deny persona (M-10)**: reader persona — same realm, group console-remediation-reader only (role pseudonym; credentials and account names never recorded)\n'
             printf -- '- **kubernaut#2899**: recorded OPEN at qualification-lane authoring time — verify current state at run time\n'
           } > "${JOURNEY_RECORD}"
 

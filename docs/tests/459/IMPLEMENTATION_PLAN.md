@@ -19,9 +19,11 @@ run and #448's acceptance run.
 - Fixture scope `kubernaut-apifrontend-audience` (default on the
   apifrontend client) injects BOTH `kubernaut-apifrontend` and
   `kubernaut-console` into the access token's `aud`, and the `groups`
-  scope (also default) carries `/console-remediation-reader` for
-  reader-user — the groups-claim assertion is unaffected by the client
-  switch.
+  scope (also default) carries `console-remediation-reader` (bare
+  name — the mapper is full.path:false) for reader-user. #465 corrected
+  the earlier transcription of this receipt as the slashed form: two
+  live observations (run 51958170802's decoded token; a 26.6.4
+  docker-probe of the same fixture) both show the bare name.
 
 ## Fix (surgical, reuse of the #437 stdin pattern)
 

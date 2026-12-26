@@ -50,7 +50,7 @@ import { test, expect, type Page } from "@playwright/test";
 //     (kubernaut#2782, test/infrastructure/console_cluster_rbac.go) binds to
 //     kubernaut_list_fleet_clusters, kubernaut_get_fleet_cluster and
 //     kubernaut_read_policy_context. The deny persona is the same realm's
-//     reader-user (group /console-remediation-reader), which holds only the
+//     reader-user (group console-remediation-reader), which holds only the
 //     remediation-case read grants (kubernaut#2757) — no fleet-cluster
 //     capability, so AF denies fail-closed by default.
 //   - Fleet mode (matrix.mode=fleet) sets LIVE_E2E_FLEET_CLUSTER_ID to the

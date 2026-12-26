@@ -86,7 +86,7 @@ import {
 //     persona contract includes kubernaut_get_audit_trail, so AF's
 //     per-request SAR allows the audit lifecycle read for sre-user. The deny
 //     persona is the same realm's reader-user (group
-//     /console-remediation-reader), bound by
+//     console-remediation-reader), bound by
 //     BindConsoleRemediationCaseReaderRBAC to only
 //     kubernaut_list_remediation_cases / kubernaut_get_remediation_case —
 //     no audit capability, so AF denies fail-closed by default.
