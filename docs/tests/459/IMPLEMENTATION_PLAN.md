@@ -15,10 +15,21 @@
   bearer-only kubeconfig (server + CA, empty user) built from the hub
   kubeconfig via `kubectl config view --minify --flatten -o json` +
   jq, and a "no" verdict is positively attributed via
-  `kubectl auth whoami -o json` (bare username or under a single
-  oidc:/keycloak prefix). An Unauthorized-shaped failure from either
-  probe fires the option-B upstream-gap message — can-i first, so an
-  unauthenticatable token is answered by the can-i branch.
+  `kubectl auth whoami -o json`. An Unauthorized-shaped failure from
+  either probe fires the option-B upstream-gap message — can-i first,
+  so an unauthenticatable token is answered by the can-i branch.
+- **2026-12-26, attribution breadth (owner ruling on the OCR-ensemble
+  finding, option B — tighten):** accepted identity shapes are exactly
+  bare `<username>` or a single prefix segment carrying no further
+  ':' or '/'. Receipt: the kubernaut family's only existing OIDC
+  wiring sets UsernamePrefix `"keycloak:"` on claim
+  `preferred_username` (upstream `test/infrastructure/fleet_e2e.go:1202`
+  and `:1531`, verified from source), so real shapes are
+  `reader-user` / `keycloak:reader-user`; multi-segment shapes
+  (serviceaccount names) are unreachable through the persona's
+  Keycloak password-grant token and are rejected. The ruling text
+  ("bare or under a single OIDC prefix") wins over the earlier literal
+  case pattern — lens 6: the widening has no convention support.
 
 ## Problem
 
@@ -99,9 +110,12 @@ merging cannot manufacture a false-qualification.
      a real file that is NOT the hub kubeconfig and carries no client
      credential keys (JSON key syntax); the built kubeconfig keeps the
      cluster server and an empty user.
-  7. #459 option B — attribution: whoami `kubernetes-admin` (X509) and
-     `someone-else` → attribution failure; `oidc:<user>` → accepted;
-     no-username payload → fail-closed.
+  7. #459 option B — attribution: whoami `kubernetes-admin` (X509),
+     `someone-else`, empty username, no-username payload, and
+     multi-segment prefixes (`system:serviceaccount:kube-system:<user>`,
+     mixed-separator `oidc:realm/<user>`) → attribution failure;
+     `oidc:<user>` / `keycloak/<user>` (single prefix segment) →
+     accepted; glob metacharacters in the persona name match literally.
   8. #459 option B — upstream gap: can-i Unauthorized → the option-B
      message with whoami never reached; whoami Unauthorized → the same
      message; a non-auth tool error from either probe must NOT claim

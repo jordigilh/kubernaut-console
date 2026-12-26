@@ -651,6 +651,20 @@ run_case "metachar persona glob-near-miss rejected" 1 "not positively attributab
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
+# 8g4. Multi-segment prefixes are REJECTED (owner option-B ruling
+#      2026-12-26: the prefix must carry no further ':' or '/'; the
+#      family's only OIDC wiring emits keycloak:<preferred_username> —
+#      fleet_e2e.go:1202,1531). A serviceaccount-shaped identity whose
+#      final segment equals the persona name must not pass attribution.
+run_case "whoami multi-segment colon prefix rejected" 1 "not positively attributable to the deny persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="system:serviceaccount:kube-system:reader-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami mixed-separator prefix rejected" 1 "not positively attributable to the deny persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="oidc:realm/reader-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
 # 8h. whoami payload without a username: fail-closed, never assumed.
 run_case "whoami no username" 1 "carries no username" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=nousername KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"

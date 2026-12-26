@@ -157,10 +157,10 @@ echo "✅ token carries console-remediation-reader"
 #    stripped from the view output before the token ever reaches kubectl.
 #    can-i fires FIRST; a "no" is then positively attributed via
 #    `kubectl auth whoami -o json` (bare username or under a single
-#    oidc:/keycloak prefix). An Unauthorized-shaped failure from EITHER
-#    probe is the demo lane's missing OIDC authenticator (upstream
-#    kubernaut demo-lane OIDC + audience wiring) — fail-closed, never a
-#    silent pass.
+#    prefix segment — the family's OIDC wiring emits keycloak:<user>).
+#    An Unauthorized-shaped failure from EITHER probe is the demo lane's
+#    missing OIDC authenticator (upstream kubernaut demo-lane OIDC +
+#    audience wiring) — fail-closed, never a silent pass.
 BEARER_KUBECONFIG="$(mktemp "${TMPDIR:-/tmp}/deny-persona-bearer-kubeconfig.XXXXXX")"
 BUILD_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/deny-persona-build-stderr.XXXXXX")"
 CAN_I_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/deny-persona-cani-stderr.XXXXXX")"
@@ -248,14 +248,28 @@ WHOAMI_USER="$(jq -er '.status.userInfo.username // empty' <<<"${WHOAMI_OUT}")" 
   echo "::error::deny persona preflight: whoami payload carries no username (payload: '${WHOAMI_OUT}') — the refusal cannot be attributed, never assumed" >&2
   exit 1
 }
-case "${WHOAMI_USER}" in
-  # The option-B ruling's prescribed pattern: bare, or under a SINGLE
-  # colon- or slash-shaped prefix (oidc:user / keycloak/user shapes).
-  "${DENY_USERNAME}"|*:"${DENY_USERNAME}"|*/"${DENY_USERNAME}")
-    echo "✅ deny persona is reader-only (create refused) — attributed as ${WHOAMI_USER} — M-10 will run"
-    ;;
-  *)
-    echo "::error::deny persona preflight: the can-i refusal is not positively attributable to the deny persona (whoami username: '${WHOAMI_USER}', expected: '${DENY_USERNAME}' bare or under a single colon- or slash-shaped prefix) — a refusal from any other identity must not pass the preflight" >&2
-    exit 1
-    ;;
-esac
+# Positive attribution: whoami must report the deny persona — bare, or
+# under exactly ONE prefix segment carrying no further ':' or '/'. The
+# kubernaut family's only OIDC wiring sets UsernamePrefix "keycloak:" on
+# claim preferred_username (upstream test/infrastructure/fleet_e2e.go:1202
+# and :1531), so real shapes are 'reader-user' or 'keycloak:reader-user';
+# multi-segment shapes (serviceaccount names) are rejected per the owner
+# option-B ruling 2026-12-26 — lens 6: the widening has no convention
+# support. Quoted patterns throughout — glob metacharacters in the persona
+# name must match literally.
+is_attributed() {
+  local u="$1" e="$2" pre
+  [[ "$u" == "$e" ]] && return 0
+  case "$u" in
+    *:"$e") pre="${u%:"$e"}" ;;
+    */"$e") pre="${u%/"$e"}" ;;
+    *) return 1 ;;
+  esac
+  [[ "$pre" != *:* && "$pre" != */* ]]
+}
+if is_attributed "${WHOAMI_USER}" "${DENY_USERNAME}"; then
+  echo "✅ deny persona is reader-only (create refused) — attributed as ${WHOAMI_USER} — M-10 will run"
+else
+  echo "::error::deny persona preflight: the can-i refusal is not positively attributable to the deny persona (whoami username: '${WHOAMI_USER}', expected: '${DENY_USERNAME}' bare or under a single prefix segment with no further ':' or '/') — a refusal from any other identity must not pass the preflight" >&2
+  exit 1
+fi
