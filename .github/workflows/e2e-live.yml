@@ -1441,7 +1441,8 @@ jobs:
             --hub-kubeconfig "${HUB_KUBECONFIG}" \
             --keycloak-url "${LIVE_E2E_KEYCLOAK_URL}"
           # (the deny-persona credentials ride the job-level env:
-          # LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD)
+          # LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD /
+          # LIVE_E2E_DENY_CLIENT_SECRET)
 
       - name: Create fresh live fault fixtures
         id: fixtures
