@@ -11,6 +11,7 @@
 # fragment. Cases 1, 1b-1d, and 2 (usage/credential-env/no-port) never reach
 # the credential transport; every other case rides the token-endpoint path,
 # with credentials supplied via LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD
+# and the direct-grant client's secret via LIVE_E2E_DENY_CLIENT_SECRET
 # (env-borne per owner disposition 2026-12-23), so the stdin-transport
 # contract (credential body on STDIN, --data @-, --resolve host:port:127.0.0.1)
 # is asserted through the curl stub's stdin log.
@@ -193,11 +194,13 @@ BODY_NO_TOKEN='{"token_type":"Bearer"}'
 KC_URL="https://keycloak:8443/realms/kubernaut-demo"
 ARGS=(--hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "$KC_URL")
 # Credentials ride the environment (owner disposition 2026-12-23), never argv.
-DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD='reader-pass-123!')
+DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD='reader-pass-123!' LIVE_E2E_DENY_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
 # The exact credential body the script must put on curl's stdin: jq @uri
 # percent-encodes the password's `!` as %21. The --stdin assertions compare
-# the stub's stdin log against this byte for byte.
-EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-console&username=reader-user&password=reader-pass-123%21'
+# the stub's stdin log against this byte for byte. The grant rides the
+# realm's direct-grant client with its secret (#459 — the console client
+# has directAccessGrants disabled, a 401 on every run).
+EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=reader-user&password=reader-pass-123%21'
 
 PASS=0
 FAIL=0
@@ -230,7 +233,7 @@ run_case() {
   local out code
   # -u keeps the parent shell from leaking LIVE_E2E_DENY_* into cases that
   # pin the unset/empty-env failure; each case supplies them via envs.
-  out="$(env -u LIVE_E2E_DENY_USERNAME -u LIVE_E2E_DENY_PASSWORD "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
+  out="$(env -u LIVE_E2E_DENY_USERNAME -u LIVE_E2E_DENY_PASSWORD -u LIVE_E2E_DENY_CLIENT_SECRET "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
   code=$?
   local ok=1
   [[ "$code" -eq "$expected" ]] || ok=0
@@ -267,7 +270,8 @@ run_case "usage covers env invocation (script+flags line)" 2 "kind-verify-deny-p
 
 
 # 1b. Credentials ride the environment (owner disposition 2026-12-23):
-#     LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD unset → usage exit 2,
+#     LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD /
+#     LIVE_E2E_DENY_CLIENT_SECRET unset → usage exit 2,
 #     never the credential transport.
 run_case "unset deny env vars" 2 "M-10" --no-deny-env -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
@@ -275,7 +279,7 @@ run_case "unset deny env vars" 2 "M-10" --no-deny-env -- \
 # 1c. Empty deny env vars → usage exit 2 (missing and empty are the same
 #     failure).
 run_case "empty deny env vars" 2 "M-10" --no-deny-env -- \
-  LIVE_E2E_DENY_USERNAME="" LIVE_E2E_DENY_PASSWORD="" \
+  LIVE_E2E_DENY_USERNAME="" LIVE_E2E_DENY_PASSWORD="" LIVE_E2E_DENY_CLIENT_SECRET="" \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 1d. --deny-password is never accepted: the flags are gone, so it must hit
@@ -384,22 +388,27 @@ run_case "happy path end-to-end" 0 "M-10 will run" \
 #      and trailing newlines; jq -Rsr slurps the whole input so they encode
 #      as %0A. The exact stdin match pins the preserved bytes.
 {
-  DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD=$'reader-pass\nsecond-line\n')
-  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-console&username=reader-user&password=reader-pass%0Asecond-line%0A'
+  DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD=$'reader-pass\nsecond-line\n' LIVE_E2E_DENY_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
+  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=reader-user&password=reader-pass%0Asecond-line%0A'
   run_case "newline-bearing password (embedded + trailing)" 0 "M-10 will run" \
     --stdin "$EXPECTED_STDIN_BODY" -- \
     CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-  DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD='reader-pass-123!')
-  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-console&username=reader-user&password=reader-pass-123%21'
+  DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD='reader-pass-123!' LIVE_E2E_DENY_CLIENT_SECRET='e2e+secret&')  # pre-commit:allow-sensitive — encode probe, not a real secret
+  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e%2Bsecret%26&username=reader-user&password=reader-pass-123%21'
+  run_case "special-char client secret (stdin encode)" 0 "M-10 will run" \
+    --stdin "$EXPECTED_STDIN_BODY" -- \
+    CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+  DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD='reader-pass-123!' LIVE_E2E_DENY_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
+  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=reader-user&password=reader-pass-123%21'
 }
 {
-  DENY_ENV=(LIVE_E2E_DENY_USERNAME=$'reader\nuser' LIVE_E2E_DENY_PASSWORD="reader-pass-123!")
-  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-console&username=reader%0Auser&password=reader-pass-123%21'
+  DENY_ENV=(LIVE_E2E_DENY_USERNAME=$'reader\nuser' LIVE_E2E_DENY_PASSWORD="reader-pass-123!" LIVE_E2E_DENY_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
+  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=reader%0Auser&password=reader-pass-123%21'
   run_case "newline-bearing username (embedded)" 0 "M-10 will run" \
     --stdin "$EXPECTED_STDIN_BODY" -- \
     CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-  DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD='reader-pass-123!')
-  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-console&username=reader-user&password=reader-pass-123%21'
+  DENY_ENV=(LIVE_E2E_DENY_USERNAME="reader-user" LIVE_E2E_DENY_PASSWORD='reader-pass-123!' LIVE_E2E_DENY_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
+  EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=reader-user&password=reader-pass-123%21'
 }
 
 # 13. Userinfo (@) in the keycloak URL → its own bad-URL-shape fragment

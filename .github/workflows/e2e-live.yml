@@ -1404,6 +1404,13 @@ jobs:
 
       - name: Preflight the running topology
         id: preflight
+        # #459: the direct-grant client's secret is scoped to THIS step,
+        # not the job (CodeRabbit review: only the deny-persona preflight
+        # needs it; job-level exposure reaches every step incl.
+        # release-triggered runs). e2e dummy pinned in the upstream realm
+        # fixture (test/infrastructure/keycloak-realm-demo.json).
+        env:
+          LIVE_E2E_DENY_CLIENT_SECRET: ${{ vars.LIVE_E2E_DENY_CLIENT_SECRET || 'e2e-apifrontend-secret' }}
         run: |
           set -euo pipefail
           args=(
@@ -1434,8 +1441,9 @@ jobs:
           e2e/live/scripts/kind-verify-deny-persona.sh \
             --hub-kubeconfig "${HUB_KUBECONFIG}" \
             --keycloak-url "${LIVE_E2E_KEYCLOAK_URL}"
-          # (the deny-persona credentials ride the job-level env:
-          # LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD)
+          # (the deny-persona credentials ride the env: the persona pair at
+          # the job level — LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD —
+          # and the step-scoped LIVE_E2E_DENY_CLIENT_SECRET above)
 
       - name: Create fresh live fault fixtures
         id: fixtures
