@@ -189,8 +189,10 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
     expect(screen.getByText("Follow-up exchange ID: ex-42")).toBeVisible();
     // #421 sweep pin: the bound-principal / requested-RR columns are part
     // of the #397 payload contract (AU-3 sanitized-but-complete
-    // attribution, SOC2 CC7.2) — deleting either Field or regressing
-    // followupValue to the || "Unknown" fallback must flip this RED.
+    // attribution, SOC2 CC7.2) — deleting either Field must flip this RED.
+    // The followupValue || "Unknown" regression is caught by the
+    // empty-string arms above (these fixture values are non-empty, so a
+    // fallback would still render them verbatim).
     expect(screen.getByText("Bound principal: operator-b")).toBeVisible();
     expect(screen.getByText("Requested RR ID: rr-42")).toBeVisible();
   });

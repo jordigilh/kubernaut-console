@@ -40,10 +40,12 @@ cannot regress silently.
 ## Discriminating failure
 
 Removing any of the four pinned Fields (`audit-screen.tsx:131-132`,
-`:299-300`) or regressing `followupValue` to the `|| "Unknown"` fallback must
-flip the new assertions RED while the existing suite stays green — the named
-defect each assertion catches is the silent loss of a payload column the
-adapter now preserves (#397 sweep).
+`:299-300`) must flip the new assertions RED while the existing suite stays
+green — the named defect each assertion catches is the silent loss of a
+payload column the adapter now preserves (#397 sweep). The
+`followupValue`-to-`|| "Unknown"` regression is caught by the cell's
+existing empty-string arms, not these pins (the fixture values are
+non-empty; a fallback would still render them verbatim).
 
 ## Residuals
 
