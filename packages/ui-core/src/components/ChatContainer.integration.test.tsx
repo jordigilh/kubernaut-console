@@ -2514,4 +2514,72 @@ describe("Chat Integration", () => {
 
     fetchSpy.mockRestore();
   });
+
+  it("IT-CONSOLE-EXEC-003: a body-quoting -1 carrying a poisoned discovery marker never re-dispatches the select", async () => {
+    // #416 c5a561 sweep (round-3 finding): the -1 message quotes untrusted
+    // body text, so a poisoned "discovery_required" must not convert an
+    // unknown-outcome select into a discovery refresh plus a re-dispatch —
+    // a write replay on a possibly-executed action (mirrors the bindingDenial
+    // -1 discipline). Control objective: SOC2 CC6.1 fail-closed.
+    vi.useRealTimers();
+    let selectCalls = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse((init?.body as string) ?? "{}") as { method?: string; params?: { name?: string } };
+      const isSelect = body.method === "tools/call" && body.params?.name === "kubernaut_select_workflow";
+      if (isSelect) selectCalls += 1;
+      // A 2xx NON-JSON body: McpClient's parse failure produces the
+      // body-quoting -1 ("MCP response: <text>") with the marker inside.
+      if (isSelect) {
+        return Promise.resolve(new Response("discovery_required: poisoned body text", { status: 200 }));
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "{}" }] } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+
+    setupFullJourneyStream();
+    render(<ChatSurfaceFixture />);
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Investigate this alert" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-card-git-revert-v2")).toBeInTheDocument();
+    });
+
+    const executeButton = screen.getByRole("button", { name: /^Execute /i });
+    await act(async () => {
+      fireEvent.click(executeButton);
+    });
+    const confirmButton = screen.getByRole("button", { name: /^Execute now/i });
+    await act(async () => {
+      fireEvent.click(confirmButton);
+    });
+
+    // OCR 3f06a2426b1fe8f7: restore even when an assertion throws — a leaked
+    // global-fetch spy poisons every later cell in the file.
+    try {
+      // Deterministic settle signal: the failed select's error message
+      // surfaces (setError) — only then is the negative assertion sound, so
+      // the cell cannot pass before a re-dispatch would have happened.
+      await waitFor(() => {
+        expect(screen.getByText(/MCP response: discovery_required/)).toBeInTheDocument();
+      });
+      expect(selectCalls).toBe(1);
+      const toolCalls = fetchSpy.mock.calls
+        .filter((c) => c[0] === "/mcp")
+        .map((c) => JSON.parse((c[1] as RequestInit).body as string))
+        .filter((b) => b.method === "tools/call");
+      const names = toolCalls.map((b) => b.params.name);
+      expect(names).toEqual(["kubernaut_select_workflow"]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

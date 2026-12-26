@@ -243,6 +243,15 @@ describe("approval-live read/list error classification (verified markers only)",
     { name: "response size limit", result: errorResult(-1, "MCP response exceeds the configured size limit"), expected: "fenced" },
     { name: "SSE size limit", result: errorResult(-1, "MCP SSE event exceeds the configured size limit"), expected: "fenced" },
     { name: "unclassified", result: errorResult(-1, "boom"), expected: "unavailable" },
+    // #416 c5a561 sweep: body-quoting -1 messages (malformed envelopes)
+    // embed untrusted wire text — a poisoned marker inside them must not
+    // convert the unknown outcome into a definitive fence (SOC2 CC6.1).
+    { name: "poisoned session marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result and error members both present): {"error":{"message":"invalid during session initialization"}}'), expected: "unavailable" },
+    { name: "poisoned transport marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result member on a non-2xx response): {"note":"exceeds the configured size limit"}'), expected: "unavailable" },
+    // The OTHER body-quoting prefix (the 2xx parse-failure shape, mcp-wire's
+    // parseMcpResponse): both documented prefixes of isBodyQuotingMcpError
+    // are pinned here, not just the malformed-envelope one.
+    { name: "poisoned session marker in a 2xx parse failure", result: errorResult(-1, 'MCP response: invalid during session initialization'), expected: "unavailable" },
   ];
 
   for (const { name, result, expected, authLost } of cases) {
@@ -407,6 +416,17 @@ describe("approval-live decide classification and acceptance", () => {
     { name: "write outcome unknown marker", result: errorResult(-32000, "approval decision write outcome is unknown: timeout"), expected: "unknown" },
     { name: "client fence during decide (post-dispatch indistinguishable)", result: errorResult(-1, "MCP client invalidated"), expected: "unknown" },
     { name: "unclassified error", result: errorResult(-32000, "mystery failure"), expected: "unknown" },
+    // #416 c5a561 sweep (round-2 synthesis finding): a poisoned marker
+    // inside a body-quoting -1 must not short-circuit reconciliation —
+    // the -1 contract says the write outcome is unknown and possibly
+    // recorded, so the reread decides (SOC2 CC6.1 fail-closed; mirrors
+    // ChatContainer's bindingDenial -1 discipline).
+    { name: "poisoned stale marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result and error members both present): {"error":{"message":"reviewed content is stale"}}'), expected: "unknown" },
+    { name: "poisoned token-required marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result and error members both present): {"error":{"message":"review_token is required"}}'), expected: "unknown" },
+    { name: "poisoned deadline marker in a malformed envelope", result: errorResult(-1, 'Malformed MCP response (result member on a non-2xx response): {"error":{"message":"approval decision deadline has passed"}}'), expected: "unknown" },
+    // The OTHER body-quoting prefix (2xx parse-failure shape) — both
+    // documented prefixes of isBodyQuotingMcpError are pinned.
+    { name: "poisoned stale marker in a 2xx parse failure", result: errorResult(-1, 'MCP response: reviewed content is stale'), expected: "unknown" },
   ];
 
   for (const { name, result, expected, authLost } of errorCases) {

@@ -10,7 +10,7 @@
 // binding), AC-6 (typed refusal honesty), SI-10 (validation surfacing).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { isFollowupBlockingRejection, McpClient, parseFollowupQueryResult, parseFollowupReuseRejection, type McpResult } from "./mcp-client";
+import { isBodyQuotingMcpError, isFollowupBlockingRejection, McpClient, parseFollowupQueryResult, parseFollowupReuseRejection, type McpResult } from "./mcp-client";
 
 const INITIALIZE_RESULT = {
   protocolVersion: "2025-03-26",
@@ -328,6 +328,97 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "DELETE").length).toBe(1);
   });
 
+  it("#416 c5a561: a contradictory 404 body keeps the -1 unknown outcome — the 404-expiry rewrite must not recode it, and no session reset fires", async () => {
+    // Owner ruling 2026-12-25 (plan §2): the -1 contract (4981715904)
+    // exists so a possibly-recorded action is never treated as a
+    // pre-execution 4xx; the 404 rewrite would defeat it. Control
+    // objectives: SOC2 CC6.1 fail-closed on unclassifiable wire data,
+    // FedRAMP AU-2/AU-3 honest-outcome reporting.
+    fetchMock.mockResolvedValueOnce(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-1"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: 2, result: {}, error: { code: -32602, message: "bad params" },
+      }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/result and error members both present/);
+    expect(result.error?.message).not.toMatch(/^HTTP 404/);
+    // The 404-keyed reset did not fire: the client still holds its session,
+    // so the next call skips initialize and goes straight to tools/call.
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(toolCallResponse("still alive"));
+    const next = await client.callTool("kubernaut_dummy", {});
+    expect(next.result).toBeDefined();
+    const methods = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).method);
+    expect(methods).toEqual(["tools/call"]);
+  });
+
+  it("#416 c5a561 sweep: a poisoned marker inside a body-quoting -1 never triggers the session reset (ChatContainer -1 discipline)", async () => {
+    // The malformed-envelope message quotes untrusted body text; a body
+    // embedding "invalid during session initialization" must not convert
+    // the unknown outcome into a session reset (mirrors ChatContainer.tsx
+    // bindingDenial's code !== -1 discipline). Control objective: SOC2
+    // CC6.1 fail-closed on unclassifiable wire data.
+    fetchMock.mockResolvedValueOnce(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-1"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: 2, result: {}, error: { code: -32602, message: "invalid during session initialization" },
+      }), { status: 503, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/invalid during session initialization/);
+    // The MESSAGE arm did not fire: the session survives, so the next call
+    // skips initialize and goes straight to tools/call.
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(toolCallResponse("still alive"));
+    const next = await client.callTool("kubernaut_dummy", {});
+    expect(next.result).toBeDefined();
+    const methods = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).method);
+    expect(methods).toEqual(["tools/call"]);
+  });
+
+  it("#416 c5a561 sweep: a poisoned marker inside a 2xx parse-failure -1 (MCP response: prefix) never triggers the session reset", async () => {
+    // Fork A/B validation cell (mutation-verified): dropping the
+    // "MCP response: " branch from isBodyQuotingMcpError leaves the whole
+    // suite green — this cell is the pin. A 2xx NON-JSON select body makes
+    // McpClient's parse failure quote the body text; the poisoned marker
+    // must not reach the reset's MESSAGE arm (SOC2 CC6.1 fail-closed).
+    fetchMock.mockResolvedValueOnce(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-1"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response("invalid during session initialization", { status: 200, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/^MCP response: /);
+    // The MESSAGE arm did not fire: the session survives, so the next call
+    // skips initialize and goes straight to tools/call.
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(toolCallResponse("still alive"));
+    const next = await client.callTool("kubernaut_dummy", {});
+    expect(next.result).toBeDefined();
+    const methods = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).method);
+    expect(methods).toEqual(["tools/call"]);
+  });
+
+  it("#416 plan §3: a well-formed typed body error with code -1 on a 404 also keeps -1 (value-keyed conflation, pinned)", async () => {
+    // -1 is not in the JSON-RPC reserved range, so a server may legitimately
+    // define it; the carve-out is value-keyed (plan §3) — rewriting EITHER
+    // the malformed or the typed -1 to 404 would mask it with expiry
+    // semantics. This cell pins the typed branch so a regression there is
+    // not silent.
+    fetchMock.mockResolvedValueOnce(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-1"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: 2, error: { code: -1, message: "server-defined negative sentinel" },
+      }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toBe("server-defined negative sentinel");
+  });
+
   it("OCR 9780e23e: the unified typed-unauthenticated gate fires on the structured -32002 code, not just the message", async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
       jsonrpc: "2.0", id: 1, error: { code: -32002, message: "authentication required" },
@@ -573,6 +664,28 @@ describe("Grounded round-7 probes (F12/F13/F9)", () => {
     // not-Be("sess-a") check would also pass for a missing or unrelated id.
     expect(c5Headers["Mcp-Session-Id"]).toBe("sess-3");
     expect(methods.filter((m) => m === "initialize")).toHaveLength(2);
+  });
+});
+
+// OCR 43f42aaec4b7e9cd: the security-relevant guard gets a direct truth
+// table — the integration cells pin its CONSUMERS; this pins the predicate
+// itself, every boundary in one place (SOC2 CC6.1 fail-closed on
+// unclassifiable wire data).
+describe("#416: isBodyQuotingMcpError — direct truth table (both prefixes, every boundary)", () => {
+  it("true only for -1 messages quoting wire body text, by either documented prefix", () => {
+    expect(isBodyQuotingMcpError({ code: -1, message: "Malformed MCP response (result and error members both present): {}" })).toBe(true);
+    expect(isBodyQuotingMcpError({ code: -1, message: "MCP response: not json at all" })).toBe(true);
+    // The prefix without the -1 code: a typed server error quoting the
+    // phrasing is server-authored, not a client parse failure.
+    expect(isBodyQuotingMcpError({ code: -32000, message: "MCP response: server echoes its own text" })).toBe(false);
+    expect(isBodyQuotingMcpError({ code: 404, message: "Malformed MCP response (never on this code)" })).toBe(false);
+    // Client-internal -1 fences are authored fixed strings, never quoted.
+    expect(isBodyQuotingMcpError({ code: -1, message: "MCP client invalidated" })).toBe(false);
+    expect(isBodyQuotingMcpError({ code: -1, message: "MCP response exceeds the configured size limit" })).toBe(false);
+    // Near-miss prefixes: the shape check is anchored, not substring.
+    expect(isBodyQuotingMcpError({ code: -1, message: "malformed mcp response (lowercased): x" })).toBe(false);
+    expect(isBodyQuotingMcpError({ code: -1, message: "XMCP response: not the prefix" })).toBe(false);
+    expect(isBodyQuotingMcpError({ code: -1, message: "boom" })).toBe(false);
   });
 });
 
