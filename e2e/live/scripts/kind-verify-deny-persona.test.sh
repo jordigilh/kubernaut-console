@@ -687,10 +687,11 @@ run_case "whoami empty slash prefix rejected" 1 "not positively attributable to 
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
-# 7c. run_case option order: --stdin may follow --not (the option loop
-#     takes both in any order; pre-fix the --not clause was silently
-#     skipped in that order). Empty --stdin fragment: no stdin assert.
-run_case "run_case option order (--stdin after --not)" 2 "M-10" \
+# 7c. run_case option order: --not AFTER --stdin (the discriminating
+#     order — pre-fix the --not clause was silently skipped when it
+#     followed --stdin; the option loop now takes both in any order).
+#     Empty --stdin fragment: no stdin assert.
+run_case "run_case option order (--not after --stdin)" 2 "M-10" \
   --stdin "" --not "zzz-never-in-output" -- -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
@@ -801,8 +802,15 @@ self_check "whoami without --token" 3 "without a non-empty --token" \
   env KUBECONFIG="$BEARER_OK_KC" kubectl auth whoami -o json
 printf '%s' '{"users":[{"name":"deny-persona","user":{}}]}' > "$WORK/unreadable-bearer.json"
 chmod 000 "$WORK/unreadable-bearer.json"
-self_check "can-i with unreadable kubeconfig" 3 "cannot inspect the bearer-only kubeconfig" \
-  env KUBECONFIG="$WORK/unreadable-bearer.json" kubectl "${CANI_ARGS[@]}" --token="wiring-pin-token"
+# The chmod-000 probe needs a non-root runner: root bypasses file
+# permissions, so the grep would read the file and the stub would answer
+# the probe instead of failing the inspection. Named skip under root.
+if [[ "$(id -u)" -ne 0 ]]; then
+  self_check "can-i with unreadable kubeconfig" 3 "cannot inspect the bearer-only kubeconfig" \
+    env KUBECONFIG="$WORK/unreadable-bearer.json" kubectl "${CANI_ARGS[@]}" --token="wiring-pin-token"
+else
+  echo "SKIP (root runner): unreadable-kubeconfig self-test — root bypasses file permissions"
+fi
 
 # 18. Harness self-test (F2): the stdin-transport assertion compares byte for
 # byte — a stdin log carrying the expected body PLUS trailing garbage fails
