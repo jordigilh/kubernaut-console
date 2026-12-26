@@ -2,7 +2,7 @@ import { Component, createContext, useContext, useEffect, useLayoutEffect, useRe
 import { createPortal } from "react-dom";
 import { FRESH_CONTEXT_ERROR, isSettledMergingOutcome, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
-import { callMcpTool, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
+import { callMcpTool, isBodyQuotingMcpError, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
@@ -1259,12 +1259,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // Round 6 (r4939583120): the rrId fence — a late response for this
       // investigation must not mutate a newer one (see isSameInvestigation).
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(dispatchedRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
-      // #416 c5a561 sweep (round-3): the marker test never runs on a -1 —
-      // body-quoting -1 messages embed untrusted wire text, and a poisoned
-      // marker must not convert an unknown-outcome select into a discovery
-      // refresh plus a re-dispatch (mirrors the bindingDenial -1 discipline
-      // below).
-      if (res.error && res.error.code !== -1 && discoveryRequired(res.error.message)) {
+      // #416 c5a561 sweep (round-3): the marker test never runs on a
+      // body-quoting -1 — its message embeds untrusted wire text, and a
+      // poisoned marker must not convert an unknown-outcome select into a
+      // discovery refresh plus a re-dispatch (mirrors the bindingDenial -1
+      // discipline below; the exported predicate is the shared name for it).
+      if (res.error && !isBodyQuotingMcpError(res.error) && discoveryRequired(res.error.message)) {
         // The session had no usable discovery result (presentation
         // recovery): refresh discovery once and retry the select.
         const discovery = await callMcpTool("kubernaut_discover_workflows", { rr_id: dispatchedRrId }, mcpOptions);
