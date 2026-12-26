@@ -2400,22 +2400,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const markerId = projectedIds[projectedIds.length - 1]!;
         const markerTimestamp = Date.now();
         setMessages((prev) => {
-          // kubernaut#2908 amendment 3aeb1a76b (receipt
-          // IT-AF-2903-OWNER-007): dropped-head offset counting makes a
-          // truncated page's message_ids STABLE across reads with different
-          // tail sizes — keys on truncated pages are genuine identities, so
-          // truncated pages stitch by exact key exactly like complete pages
-          // (#425). The cut events are the incomplete note's own: retained
-          // stamps advance the next mount's floor past them (the
-          // owner-dispositioned residual — backward paging is the eventual
-          // recovery).
+          // A truncated page's message_ids are genuine identities (stable
+          // across reads with different tail sizes — kubernaut#2908
+          // amendment 3aeb1a76b): truncated pages stitch by exact key
+          // exactly like complete pages. The cut events are the incomplete
+          // note's own — retained stamps advance the next mount's floor
+          // past them until backward paging exists (owner-dispositioned:
+          // kubernaut#2950 → #466).
           // Exact mode: skip events whose key the snapshot already holds
           // (stream > snapshot > tail — the snapshot's copy was
           // stream-received and wins). Pre-change mode holds NO keys (the
           // load-side cross-check rejects an unstamped snapshot carrying
           // ids), so there is nothing to skip — the whole tail appends
           // (labeled recorded append). The skip domain is ALL previous
-          // messages DELIBERATELY (gate round): an id already carried by ANY
+          // messages DELIBERATELY: an id already carried by ANY
           // entry — restored OR live-stamped by the stream — means that
           // event's content is already rendered, whichever path recorded it;
           // skipping on both paths is what makes the merge idempotent.
@@ -2424,13 +2422,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             : undefined;
           const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
           if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
-          // #425 (CodeRabbit minor on #467): when the guard WITHHELD the
-          // oldest tail events LOCALLY, the kept events' stamps must not
-          // advance the next mount's floor past them — strip the pair
-          // (both halves: pair-atomicity) so the floor stays at the
-          // restored max and a re-read reaches the withheld events again.
-          // Known keys skip on that re-read (exact mode dedupes); the
-          // owner-ratified R2 tradeoff covers SERVER-cut events only.
+          // When the guard WITHHELD the oldest tail events locally, the
+          // kept events' pair must not advance the next mount's floor past
+          // them: strip it (both halves — pair-atomicity) so the floor
+          // stays at the restored max and a re-read reaches the withheld
+          // events again; known keys skip on that re-read. The floor may
+          // advance past server-CUT events (the owner-dispositioned
+          // residual) — never past locally-withheld ones.
           const withheldLocally = unknown.length > appendBudget;
           // The eviction guard's in-updater half: cap the append against the
           // budget computed from the restored snapshot (the fences make
