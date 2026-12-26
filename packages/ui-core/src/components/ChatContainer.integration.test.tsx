@@ -2559,20 +2559,24 @@ describe("Chat Integration", () => {
       fireEvent.click(confirmButton);
     });
 
-    // Deterministic settle signal: the failed select's error message
-    // surfaces (setError) — only then is the negative assertion sound, so
-    // the cell cannot pass before a re-dispatch would have happened.
-    await waitFor(() => {
-      expect(screen.getByText(/MCP response: discovery_required/)).toBeInTheDocument();
-    });
-    expect(selectCalls).toBe(1);
-    const toolCalls = fetchSpy.mock.calls
-      .filter((c) => c[0] === "/mcp")
-      .map((c) => JSON.parse((c[1] as RequestInit).body as string))
-      .filter((b) => b.method === "tools/call");
-    const names = toolCalls.map((b) => b.params.name);
-    expect(names).toEqual(["kubernaut_select_workflow"]);
-
-    fetchSpy.mockRestore();
+    // OCR 3f06a2426b1fe8f7: restore even when an assertion throws — a leaked
+    // global-fetch spy poisons every later cell in the file.
+    try {
+      // Deterministic settle signal: the failed select's error message
+      // surfaces (setError) — only then is the negative assertion sound, so
+      // the cell cannot pass before a re-dispatch would have happened.
+      await waitFor(() => {
+        expect(screen.getByText(/MCP response: discovery_required/)).toBeInTheDocument();
+      });
+      expect(selectCalls).toBe(1);
+      const toolCalls = fetchSpy.mock.calls
+        .filter((c) => c[0] === "/mcp")
+        .map((c) => JSON.parse((c[1] as RequestInit).body as string))
+        .filter((b) => b.method === "tools/call");
+      const names = toolCalls.map((b) => b.params.name);
+      expect(names).toEqual(["kubernaut_select_workflow"]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

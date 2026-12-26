@@ -10,7 +10,7 @@
 // binding), AC-6 (typed refusal honesty), SI-10 (validation surfacing).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { isFollowupBlockingRejection, McpClient, parseFollowupQueryResult, parseFollowupReuseRejection, type McpResult } from "./mcp-client";
+import { isBodyQuotingMcpError, isFollowupBlockingRejection, McpClient, parseFollowupQueryResult, parseFollowupReuseRejection, type McpResult } from "./mcp-client";
 
 const INITIALIZE_RESULT = {
   protocolVersion: "2025-03-26",
@@ -659,6 +659,28 @@ describe("Grounded round-7 probes (F12/F13/F9)", () => {
     // not-Be("sess-a") check would also pass for a missing or unrelated id.
     expect(c5Headers["Mcp-Session-Id"]).toBe("sess-3");
     expect(methods.filter((m) => m === "initialize")).toHaveLength(2);
+  });
+});
+
+// OCR 43f42aaec4b7e9cd: the security-relevant guard gets a direct truth
+// table — the integration cells pin its CONSUMERS; this pins the predicate
+// itself, every boundary in one place (SOC2 CC6.1 fail-closed on
+// unclassifiable wire data).
+describe("#416: isBodyQuotingMcpError — direct truth table (both prefixes, every boundary)", () => {
+  it("true only for -1 messages quoting wire body text, by either documented prefix", () => {
+    expect(isBodyQuotingMcpError({ code: -1, message: "Malformed MCP response (result and error members both present): {}" })).toBe(true);
+    expect(isBodyQuotingMcpError({ code: -1, message: "MCP response: not json at all" })).toBe(true);
+    // The prefix without the -1 code: a typed server error quoting the
+    // phrasing is server-authored, not a client parse failure.
+    expect(isBodyQuotingMcpError({ code: -32000, message: "MCP response: server echoes its own text" })).toBe(false);
+    expect(isBodyQuotingMcpError({ code: 404, message: "Malformed MCP response (never on this code)" })).toBe(false);
+    // Client-internal -1 fences are authored fixed strings, never quoted.
+    expect(isBodyQuotingMcpError({ code: -1, message: "MCP client invalidated" })).toBe(false);
+    expect(isBodyQuotingMcpError({ code: -1, message: "MCP response exceeds the configured size limit" })).toBe(false);
+    // Near-miss prefixes: the shape check is anchored, not substring.
+    expect(isBodyQuotingMcpError({ code: -1, message: "malformed mcp response (lowercased): x" })).toBe(false);
+    expect(isBodyQuotingMcpError({ code: -1, message: "XMCP response: not the prefix" })).toBe(false);
+    expect(isBodyQuotingMcpError({ code: -1, message: "boom" })).toBe(false);
   });
 });
 
