@@ -324,11 +324,14 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   // belong at rest, not just on restore.
   if (message.rca !== undefined) out.rca = projectRca(message.rca);
   // #406: persist the approval reference marker (durable lightweight
-  // reference — the transcript's only approval surface). Explicit {ref,
-  // source} projection (D7, mirrors the projectRca precedent above):
-  // runtime objects can carry extra properties past the validated shape;
-  // only approved fields belong at rest.
-  if (message.approvalRef !== undefined) out.approvalRef = { ref: message.approvalRef.ref, source: message.approvalRef.source };
+  // reference — the transcript's only approval surface). Gated by
+  // isApprovalRefMarker like the restore side: a runtime marker that fails
+  // validation is DROPPED here, never persisted — an unvalidatable marker
+  // at rest would reject the whole snapshot at load. Valid markers get the
+  // explicit {ref, source} projection (D7, mirrors the projectRca
+  // precedent above): runtime objects can carry extra properties past the
+  // validated shape; only approved fields belong at rest.
+  if (message.approvalRef !== undefined && isApprovalRefMarker(message.approvalRef)) out.approvalRef = { ref: message.approvalRef.ref, source: message.approvalRef.source };
   return out;
 }
 

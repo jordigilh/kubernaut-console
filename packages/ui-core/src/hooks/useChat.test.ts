@@ -2566,6 +2566,76 @@ describe("useChat", () => {
         expect(markerMsg.approvalResolution?.decision).toBe("Approved");
       });
     });
+
+    it("UT-CONSOLE-406-043: a re-armed same-name RAR gets a FRESH marker on the current turn — the earlier turn's marker never suppresses it (#406 re-armed RAR)", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+      let sendCount = 0;
+
+      const approvalArtifact = () => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+            name: "rar-rearm",
+            confidence: 0.9,
+            confidenceLevel: "High",
+            reason: "Re-armed same-name RAR",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          }) }] },
+        },
+        metadata: { type: "approval_request" },
+      });
+
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        sendCount += 1;
+        if (sendCount === 1) {
+          // Turn 1: the RAR is requested and DECIDED on this turn.
+          opts.onEvent?.(approvalArtifact());
+          opts.onEvent?.({
+            kind: "status-update",
+            taskId: "t1",
+            contextId: "ctx-1",
+            status: {
+              state: "working",
+              message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+                name: "rar-rearm",
+                decision: "Approved",
+                decidedBy: "reviewer@acme.com",
+              }) }] },
+            },
+            metadata: { type: "approval_request_resolved" },
+          });
+          opts.onComplete?.();
+          return;
+        }
+        // Turn 2: the SAME RAR re-arms — a fresh approval_request on a new turn.
+        opts.onEvent?.(approvalArtifact());
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("first"); });
+      await waitFor(() => {
+        expect(result.current.messages.some(m => m.approvalRef?.ref === "rar-rearm" && m.approvalResolution?.decision === "Approved")).toBe(true);
+      });
+      // The send-lock settle window (same as UT-CONSOLE-406-041's pattern).
+      await new Promise((r) => setTimeout(r, 600));
+      await act(async () => { await result.current.sendMessage("second"); });
+
+      const lastAgent = result.current.messages.filter(m => m.role === "agent").at(-1)!;
+      // The current turn's agent message carries a FRESH pending marker for
+      // the re-armed RAR (the earlier turn's marker must not suppress it).
+      expect(lastAgent.approvalRef?.ref).toBe("rar-rearm");
+      // Turn 1's decision never crosses the re-arm: the fresh marker is PENDING.
+      expect(lastAgent.approvalResolution).toBeUndefined();
+    });
   });
 
   // kubernaut-console#90 (F-12): shape-validation guards for

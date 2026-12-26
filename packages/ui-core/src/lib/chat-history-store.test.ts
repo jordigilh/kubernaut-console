@@ -860,6 +860,25 @@ describe("restore-side projection (D7)", () => {
     expect(restored!.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
   });
 
+  it("UT-CONSOLE-406-046: the save-side projection drops a malformed approvalRef — the snapshot loads with the marker absent, never rejects the whole transcript", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // A runtime message whose marker fails isApprovalRefMarker (no ref) —
+    // the save side must drop the MARKER, never persist an unvalidatable one.
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [
+        message({ id: "m-kept", text: "kept" }),
+        message({ id: "m-bad", approvalRef: { source: "live-rar" } as unknown as ChatMessage["approvalRef"] }),
+      ],
+      draft: "", phase: undefined,
+    });
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages).toHaveLength(2);
+    expect(restored!.messages.find(m => m.id === "m-kept")!.text).toBe("kept");
+    expect(restored!.messages.find(m => m.id === "m-bad")!.approvalRef).toBeUndefined();
+  });
+
   it("truncates a single oversized message instead of dropping the save", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const huge = message({ text: "y".repeat(CHAT_HISTORY_MAX_BYTES) });

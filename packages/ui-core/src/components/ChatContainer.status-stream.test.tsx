@@ -1909,6 +1909,144 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
+  // #406 (re-armed RAR): the side card's resolution must pair with the
+  // NEWEST marker for the RAR. A re-armed same-name RAR re-fires the
+  // fetch, and the fresh pending card must stay decidable — turn 1's
+  // resolution (stamped on turn 1's marker) must not disable turn 2's
+  // Approve/Decline.
+  it("UT-CONSOLE-406-044: a re-armed RAR's fresh pending card pairs with the NEWEST marker — the earlier turn's resolution never disables Approve/Decline", async () => {
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    const rrUpdate = (turn: number) => ({
+      kind: "status-update",
+      taskId: `task-${turn}`,
+      contextId: `ctx-${turn}`,
+      status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+      metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
+    });
+    const approvalArtifact = (turn: number) => ({
+      kind: "status-update",
+      taskId: `task-${turn}`,
+      contextId: `ctx-${turn}`,
+      status: {
+        state: "working",
+        message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-binding",
+          confidence: 0.95,
+          confidenceLevel: "High",
+          reason: "Re-armed same-name RAR",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] },
+      },
+      metadata: { type: "approval_request" },
+    });
+    const resolutionArtifact = (turn: number) => ({
+      kind: "status-update",
+      taskId: `task-${turn}`,
+      contextId: `ctx-${turn}`,
+      status: {
+        state: "working",
+        message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-binding",
+          decision: "Approved",
+          decidedBy: "reviewer@acme.com",
+        }) }] },
+      },
+      metadata: { type: "approval_request_resolved" },
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      const turn = streams.length + 1;
+      streams.push(opts);
+      opts.onEvent?.(rrUpdate(turn));
+      if (turn === 1) {
+        // Turn 1: the RAR is requested and DECIDED on this turn.
+        opts.onEvent?.(approvalArtifact(turn));
+        opts.onEvent?.(resolutionArtifact(turn));
+      } else {
+        // Turn 2: the SAME RAR re-arms — a fresh approval_request.
+        opts.onEvent?.(approvalArtifact(turn));
+      }
+      opts.onComplete?.();
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // Turn 1's card renders from the status-driven read.
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    // Re-arm: turn 2 carries a fresh approval_request for the same RAR.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    await waitFor(() => {
+      // The FRESH pending card stays decidable: turn 1's resolution never
+      // carries across the re-arm.
+      expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    });
+  });
+
+  // #406 (re-armed RAR): the approval-fetch latch is released when the RR
+  // leaves AwaitingApproval, so a re-entered AwaitingApproval (the re-arm)
+  // re-fetches and the card reflects the CURRENT review_token.
+  it("UT-CONSOLE-406-045: leaving AwaitingApproval releases the fetch latch — a re-entered AwaitingApproval re-fetches the RAR (fresh review_token)", async () => {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    const reads = () => mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
+    expect(reads()).toBe(1);
+
+    // The RR leaves AwaitingApproval (executing the re-arm cycle)…
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    // …and re-arms into AwaitingApproval with the SAME RAR: the latch must
+    // have been released, so the read re-fires and the card re-binds to the
+    // current review_token.
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(reads()).toBe(2));
+  });
+
   // #295 (e2e-live run 48421450723, attempts 2 AND 3 — a real, reproducible
   // race, not a flake): the autonomous kubernaut_remediate chat turn ends
   // ~300ms after the RR's AwaitingApproval transition; if the /a2a/status

@@ -1240,7 +1240,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // artifact must not stamp a SECOND one.
           if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
           setMessages((prev) => {
-            if (prev.some((m) => m.approvalRef?.ref === parsed.name)) return prev;
+            // The dedup is TURN-SCOPED (the hasRenderedApprovalMarker boundary
+            // model: the current turn is at/after the last user message): only
+            // a marker the CURRENT turn already set suppresses this write — a
+            // re-armed same-name RAR on a later turn gets a fresh marker.
+            let lastUserIdx = -1;
+            for (let i = prev.length - 1; i >= 0; i--) {
+              if (prev[i].role === "user") { lastUserIdx = i; break; }
+            }
+            if (prev.some((m, i) => i >= lastUserIdx && m.approvalRef?.ref === parsed.name)) return prev;
             return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" } } : m));
           });
         } catch {

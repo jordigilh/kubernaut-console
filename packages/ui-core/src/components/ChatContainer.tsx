@@ -557,6 +557,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
   useEffect(() => {
     if (statusPhase !== "AwaitingApproval") {
+      // #406 (re-armed RAR): leaving AwaitingApproval ends this fetch's
+      // latch ownership — a re-entered AwaitingApproval (the re-arm) must
+      // re-fetch and re-bind the card to the CURRENT review_token.
+      if (approvalFetchedRef.current !== null) approvalFetchedRef.current = null;
       return;
     }
     // During clearHistory(), useRRStatus may still expose the previous phase
@@ -637,7 +641,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // one (findApprovalMessageIndex, console#115 race).
         const idx = findApprovalMessageIndex(prev, effectiveRrId, approvalData.name);
         if (idx !== -1) {
-          if (prev[idx].approvalRef) return prev; // marker already set by either path
+          // Only THIS RAR's marker suppresses the write (name-matched): a
+          // re-armed RAR overwrites a stale marker on the same message, and
+          // the console#115 either-order convergence (this RAR's marker
+          // stamped by either path) still skips.
+          if (prev[idx].approvalRef?.ref === approvalData.name) return prev;
           const updated = [...prev];
           updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: { ref: approvalData.name, source: "live-rar" } };
           return updated;
@@ -1802,9 +1810,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // resolved.
   const sideCardResolution = useMemo(() => {
     if (sideCardApproval === null) return undefined;
-    return messages.findLast((m) =>
-      m.approvalRef?.ref === sideCardApproval.name && m.approvalResolution?.name === sideCardApproval.name,
-    )?.approvalResolution;
+    // Pair with the NEWEST marker only: a re-armed same-name RAR's fresh
+    // marker is pending, and the earlier turn's resolution must not decide
+    // it. The name must ALSO match so a marker can never surface another
+    // RAR's resolution.
+    const newestMarker = messages.findLast((m) => m.approvalRef?.ref === sideCardApproval.name);
+    return newestMarker?.approvalResolution?.name === sideCardApproval.name ? newestMarker.approvalResolution : undefined;
   }, [messages, sideCardApproval]);
 
   const handleSignOut = useCallback((event: MouseEvent<HTMLAnchorElement>) => {
