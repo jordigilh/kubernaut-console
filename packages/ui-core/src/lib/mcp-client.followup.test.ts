@@ -323,6 +323,32 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "DELETE").length).toBe(1);
   });
 
+  it("#416 c5a561: a contradictory 404 body keeps the -1 unknown outcome — the 404-expiry rewrite must not recode it, and no session reset fires", async () => {
+    // Owner ruling 2026-12-25 (plan §2): the -1 contract (4981715904)
+    // exists so a possibly-recorded action is never treated as a
+    // pre-execution 4xx; the 404 rewrite would defeat it. Control
+    // objectives: SOC2 CC6.1 fail-closed on unclassifiable wire data,
+    // FedRAMP AU-2/AU-3 honest-outcome reporting.
+    fetchMock.mockResolvedValueOnce(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-1"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: 2, result: {}, error: { code: -32602, message: "bad params" },
+      }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/result and error members both present/);
+    expect(result.error?.message).not.toMatch(/^HTTP 404/);
+    // The 404-keyed reset did not fire: the client still holds its session,
+    // so the next call skips initialize and goes straight to tools/call.
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(toolCallResponse("still alive"));
+    const next = await client.callTool("kubernaut_dummy", {});
+    expect(next.result).toBeDefined();
+    const methods = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).method);
+    expect(methods).toEqual(["tools/call"]);
+  });
+
   it("OCR 9780e23e: the unified typed-unauthenticated gate fires on the structured -32002 code, not just the message", async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
       jsonrpc: "2.0", id: 1, error: { code: -32002, message: "authentication required" },

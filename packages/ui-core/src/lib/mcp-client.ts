@@ -274,7 +274,12 @@ export function normalizeNonOkMcpResult(
     const gateError = parsed.error ?? { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` };
     return fences.authenticationRequired(gateError);
   }
-  if (response.status === 404 && parsed.error?.code !== 404) {
+  // #416 c5a561 (owner ruling 2026-12-25): the -1 unknown outcome survives
+  // the 404 rewrite — a 4xx code is what the approval path treats as
+  // pre-execution (4981715904), so a malformed/unclassifiable body must
+  // never masquerade as the expiry signal. The carve-out is value-keyed:
+  // a typed wire-body -1 also keeps -1 (plan §3).
+  if (response.status === 404 && parsed.error?.code !== 404 && parsed.error?.code !== -1) {
     return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
   }
   return parsed;

@@ -108,6 +108,37 @@ describe("UT-CONSOLE-397-006: scoped client parity — initializeMeta + non-2xx 
     expect(result.error?.message).toBe("session expired mid-flight");
   });
 
+  it("parity #416 c5a561: a contradictory 404 body keeps the -1 unknown outcome — no expiry rewrite, no session clear", async () => {
+    // Owner ruling 2026-12-25 (docs/tests/416 plan §2): the -1 contract
+    // (4981715904) must survive the 404-expiry normalization on this seam
+    // too (SOC2 CC6.1 fail-closed on unclassifiable wire data).
+    const methods: string[] = [];
+    let toolCalls = 0;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = capture(input, init);
+      methods.push(request.body.method);
+      if (request.body.method === "initialize") return Promise.resolve(success(INITIALIZE_RESULT, request.body.id));
+      if (request.body.method === "notifications/initialized") return Promise.resolve(new Response("{}", { status: 200 }));
+      toolCalls += 1;
+      if (toolCalls > 1) return Promise.resolve(success({ value: "ok" }, request.body.id));
+      return Promise.resolve(new Response(JSON.stringify({
+        jsonrpc: "2.0", id: request.body.id, result: {}, error: { code: -32602, message: "bad params" },
+      }), { status: 404, headers: { "Content-Type": "application/json" } }));
+    }));
+    const client = createScopedMcpClient({ authMode: "bearer", getToken: async () => "token" });
+    const result = await client.call("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/result and error members both present/);
+    expect(result.error?.message).not.toMatch(/^HTTP 404/);
+    // The expiry-keyed reset (isExpiredSession) did not fire: the session
+    // survives, so the next call skips initialize and goes straight to
+    // tools/call.
+    const next = await client.call("kubernaut_dummy", {});
+    expect(next.result).toBeDefined();
+    expect(methods.filter((method) => method === "initialize")).toHaveLength(1);
+    expect(methods[methods.length - 1]).toBe("tools/call");
+  });
+
   it("parity: the typed unauthenticated gate surfaces authenticationRequired (structured -32002 AND plain-text 401)", async () => {
     const respond = (status: number, body: string) =>
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
