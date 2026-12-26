@@ -1259,7 +1259,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // Round 6 (r4939583120): the rrId fence — a late response for this
       // investigation must not mutate a newer one (see isSameInvestigation).
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration) || !isSameInvestigation(dispatchedRrId) || getStreamEpoch() !== dispatchedStreamEpoch) return;
-      if (res.error && discoveryRequired(res.error.message)) {
+      // #416 c5a561 sweep (round-3): the marker test never runs on a -1 —
+      // body-quoting -1 messages embed untrusted wire text, and a poisoned
+      // marker must not convert an unknown-outcome select into a discovery
+      // refresh plus a re-dispatch (mirrors the bindingDenial -1 discipline
+      // below).
+      if (res.error && res.error.code !== -1 && discoveryRequired(res.error.message)) {
         // The session had no usable discovery result (presentation
         // recovery): refresh discovery once and retry the select.
         const discovery = await callMcpTool("kubernaut_discover_workflows", { rr_id: dispatchedRrId }, mcpOptions);

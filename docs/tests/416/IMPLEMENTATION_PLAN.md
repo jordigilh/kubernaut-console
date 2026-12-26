@@ -87,12 +87,18 @@ bindingDenial -1 discipline, lens-3 hazard-class sweep):
   invalidated", "MCP session superseded", the size-limit messages) are
   authored, not quoted, and MUST keep fencing (pinned by approval-live.test.ts's
   classification table).
-- `isReviewBindingDenial` needed no guard: its only consumer
-  (ChatContainer.tsx:1483) already excludes -1.
+- `isReviewBindingDenial` and ChatContainer's `discoveryRequired`
+  (select_workflow's discover+retry gate, round-3 finding): the former's
+  only consumer (ChatContainer.tsx) already excluded -1; the latter now
+  carries its own `code !== -1` guard — a poisoned discovery marker inside
+  a body-quoting -1 must not trigger the discovery refresh plus select
+  re-dispatch (a write replay on a possibly-executed action).
 
 RED receipts for the decide-path sweep (pre-guard, quoted): "expected
 'stale' to be 'unknown'" and "expected 'expired' to be 'unknown'" — the
 poisoned markers classified definitively and skipped reconciliation.
+RED receipt for the discovery gate (pre-guard, quoted): "expected 2 to be
+1" — the poisoned marker re-dispatched the select.
 
 RED receipts (quoted from the pre-guard run): McpClient sweep cell
 "expected undefined to be defined" (reset fired); scoped sweep cell
@@ -159,15 +165,18 @@ RED pre-fix (both must fail on 79bb8cd, pass after):
    same contradictory-envelope 404 through the scoped seam surfaces
    `code: -1` (parity with cell 1) and does not clear the session
    (`sessionAtDispatch`-keyed reset must not fire). Plus the §2a sweep
-   twin (poisoned marker, session survives).
+   twin (poisoned marker, session survives) and the §3 typed-wire -1
+   pinning cell.
 3. `packages/ui-core/src/lib/approval-live.test.ts` — §2a table cases: a
    poisoned session marker and a poisoned transport marker inside a
    malformed-envelope -1 classify `unavailable`, while the table's
    client-internal -1 marker rows keep classifying `fenced`; three
    decide-path cases pin that poisoned stale/token-required/deadline
-   markers classify `unknown` and reconcile (never short-circuit); and the
-   §3 typed-wire -1 carve-out is pinned on both clients
-   (a well-formed typed `{"error":{"code":-1,...}}` on a 404 keeps -1).
+   markers classify `unknown` and reconcile (never short-circuit).
+4. `packages/ui-core/src/components/ChatContainer.integration.test.tsx` —
+   the round-3 pinning cell: a body-quoting -1 (2xx non-JSON select body)
+   carrying a poisoned discovery marker never triggers the
+   discover+retry re-dispatch.
 
 Existing parity cells stay green unchanged (they pin the surrounding
 contract):
