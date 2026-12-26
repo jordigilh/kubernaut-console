@@ -175,9 +175,9 @@ make_jwt() {
     "stub-signature"
 }
 JWT_HEADER="$(b64url '{"alg":"RS256","typ":"JWT"}')"
-JWT_OK="$(make_jwt '{"groups":["/console-remediation-reader"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
+JWT_OK="$(make_jwt '{"groups":["console-remediation-reader"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_NOGROUP="$(make_jwt '{"groups":["/some-other-group"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
-JWT_STRING_GROUP="$(make_jwt '{"groups":"/console-remediation-reader","iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
+JWT_STRING_GROUP="$(make_jwt '{"groups":"console-remediation-reader","iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_TAMPERED="${JWT_HEADER}.$(b64url 'this-is-not-json').stub-signature"
 # Valid base64url of valid JSON that is NOT an object — hits the decode
 # branch's error("payload is not an object") path, distinct from garbage.
@@ -351,7 +351,7 @@ run_case "JWT payload is not base64url" 1 "not realm drift" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_BAD_B64")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 7. Token without the reader group → missing-group failure (distinct message).
-run_case "missing reader group" 1 "no /console-remediation-reader group" -- \
+run_case "missing reader group" 1 "no console-remediation-reader group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_NOGROUP")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 8. can-i answers yes → the persona must be reader-ONLY; preflight fails.
@@ -425,7 +425,7 @@ run_case "no host in keycloak URL" 1 "carries no host" -- \
 
 # 14. String-typed groups claim (not an array) fails the group check —
 # a scalar claim must never satisfy the array contract.
-run_case "string-typed groups claim" 1 "no /console-remediation-reader group" -- \
+run_case "string-typed groups claim" 1 "no console-remediation-reader group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_STRING_GROUP")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
 # 15. Stub self-test (F3/F11): can-i invoked without a non-empty --token must
