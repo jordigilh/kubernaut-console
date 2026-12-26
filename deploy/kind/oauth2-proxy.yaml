@@ -18,7 +18,10 @@ type: Opaque
 stringData:
   client-id: kubernaut-apifrontend
   client-secret: e2e-client-secret
-  cookie-secret: "a2JybmF1dC1kZW1vLWNvbnNvbGUtc2VjcmV0" # pre-commit:allow-sensitive (dummy dev value)
+  # 32-byte AES dummy (base64); oauth2-proxy requires the decoded size to be
+  # 16, 24 or 32 bytes (#448). The prior value (36 raw chars, 27 bytes decoded)
+  # crashlooped the proxy at startup on every apply.
+  cookie-secret: "a3ViZXJuYXV0LWRlbW8tY29uc29sZS1zZWNyZXQtMDE=" # pre-commit:allow-sensitive (dummy dev value)
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -254,7 +257,14 @@ spec:
             - --cookie-secure=false
             - --cookie-samesite=lax
             - --email-domain=*
-            - --scope=openid email profile groups
+            # #448: no refresh path existed — the session's ExpiresOn follows
+            # the IDP token, so long suites hard-expired mid-run. offline_access
+            # makes Dex issue a refresh token; cookie-refresh refreshes a live
+            # session well inside token expiry; cookie-expire is the explicit
+            # suite-budget sizing (was the 168h default).
+            - --scope=openid email profile groups offline_access
+            - --cookie-refresh=30m
+            - --cookie-expire=4h
             - --skip-jwt-bearer-tokens=true
           env:
             - name: OAUTH2_PROXY_CLIENT_ID
