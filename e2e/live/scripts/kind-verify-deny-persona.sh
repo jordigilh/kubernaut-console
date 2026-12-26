@@ -175,9 +175,12 @@ upstream_gap_error() {
   exit 1
 }
 
-# kubectl emits "(Unauthorized)" for a token it cannot authenticate —
-# distinct from a tool error (connection refused, garbage stdout).
-is_unauthorized_shaped() { grep -q 'Unauthorized' <<<"$1"; }
+# kubectl wraps authentication failures as "(Unauthorized)" (v1.36.1:
+# 'error: You must be logged in to the server (Unauthorized)' /
+# 'Error from server (Unauthorized): ...' — #459 probe receipts). The
+# parenthesized shape is the discriminator: an unrelated error merely
+# CONTAINING the word must not claim the OIDC upstream-gap cause.
+is_unauthorized_shaped() { grep -q '(Unauthorized)' <<<"$1"; }
 
 # Build the bearer-only kubeconfig from the hub kubeconfig: keep
 # server + CA, drop every user credential. ."current-context" is quoted —

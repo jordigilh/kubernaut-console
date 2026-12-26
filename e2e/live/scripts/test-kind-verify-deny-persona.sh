@@ -160,7 +160,7 @@ if [[ "\$sub" == "cani" ]]; then
   case "\$ans" in
     yes) echo yes; exit 0 ;;
     no) echo no; exit 1 ;;
-    unauth) echo "Error from server (Unauthorized)" >&2; exit 1 ;;
+    unauth) echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1 ;;
     *) echo "stub kubectl: no answer file" >&2; exit 2 ;;
   esac
 fi
@@ -188,7 +188,7 @@ case "\$mode" in
       printf '{"status":{"userInfo":{"username":%s}}}' "\$u_json"
     fi
     exit 0 ;;
-  unauth) echo "Error from server (Unauthorized)" >&2; exit 1 ;;
+  unauth) echo "Error from server (Unauthorized): the server has asked for the client to provide credentials" >&2; exit 1 ;;
   *) echo "stub kubectl: unknown whoami mode: \$mode" >&2; exit 3 ;;
 esac
 EOF

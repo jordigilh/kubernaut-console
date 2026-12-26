@@ -145,6 +145,7 @@ if [[ "$MODE_SUB" == "cfgview" ]]; then
   case "${KCTL_CFGVIEW:-serve}" in
     serve) cat "${KCTL_HUB_VIEW:-/dev/null}" ;;
     fail) echo "stub kubectl: config view failed (simulated)" >&2; exit 1 ;;
+    jqfail) printf "this is not json" ;;
     nocluster)
       printf "%s" "{\"apiVersion\":\"v1\",\"kind\":\"Config\",\"clusters\":[],\"contexts\":[{\"name\":\"admin@kubernaut-hub\",\"context\":{\"cluster\":\"kubernaut-hub\",\"user\":\"kubernetes-admin\"}}],\"current-context\":\"admin@kubernaut-hub\",\"users\":[]}" ;;
     *) echo "stub kubectl: unknown KCTL_CFGVIEW" >&2; exit 3 ;;
@@ -211,7 +212,8 @@ if [[ "$MODE_SUB" == "cani" ]]; then
     yes)   echo "yes"; exit 0 ;;
     err)   echo "connection refused" >&2; exit 2 ;;
     empty) exit 2 ;;
-    unauth) echo "Error from server (Unauthorized): the server has asked for the client to provide credentials" >&2; exit 1 ;;
+    unauth) echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1 ;;
+    errcapsword) echo "Error from server (Forbidden): a webhook message mentioning Unauthorized but not an auth failure" >&2; exit 2 ;;
     *) echo "stub kubectl: unknown KCTL_CANI" >&2; exit 3 ;;
   esac
 fi
@@ -241,7 +243,7 @@ case "${KCTL_WHOAMI:-ok}" in
     exit 0 ;;
   emptyusername) printf "{\"status\":{\"userInfo\":{\"username\":\"\"}}}"; exit 0 ;;
   nousername) printf "{\"status\":{\"notUserInfo\":{}}}"; exit 0 ;;
-  fail) echo "Error from server (Unauthorized)" >&2; exit 1 ;;
+  fail) echo "Error from server (Unauthorized): the server has asked for the client to provide credentials" >&2; exit 1 ;;
   err) echo "connection refused" >&2; exit 2 ;;
   *) echo "stub kubectl: unknown KCTL_WHOAMI" >&2; exit 3 ;;
 esac
@@ -342,6 +344,7 @@ EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_
 PASS=0
 FAIL=0
 FAILED_NAMES=()
+RUN_CASE_OK=0
 
 # stdin_log_matches <log-path> <expected-body> — the stdin-transport
 # assertion. The script sends the credential body via a here-string, so the
@@ -389,6 +392,7 @@ run_case() {
   if [[ -n "$stdin_fragment" ]]; then
     stdin_log_matches "$STDIN_LOG" "$stdin_fragment" || ok=0
   fi
+  RUN_CASE_OK=$ok
   if [[ $ok -eq 1 ]]; then
     PASS=$((PASS+1))
     echo "PASS: $name (exit $code)"
@@ -596,22 +600,22 @@ run_case "string-typed groups claim" 1 "no console-remediation-reader group" -- 
 #     case's own named assertion, not adjacency.
 run_case "can-i unauthorized (upstream gap)" 1 "cannot authenticate the deny persona" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=unauth KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-if [[ ! -e "$KCTL_WHOAMI_LOG" ]]; then
+if [[ $RUN_CASE_OK -eq 1 && ! -e "$KCTL_WHOAMI_LOG" ]]; then
   PASS=$((PASS+1)); echo "PASS: can-i unauthorized: whoami never invoked"
 else
   FAIL=$((FAIL+1)); FAILED_NAMES+=("can-i unauthorized: whoami never invoked")
-  echo "FAIL: can-i unauthorized: whoami never invoked — whoami log: $(cat "$KCTL_WHOAMI_LOG" 2>/dev/null)"
+  echo "FAIL: can-i unauthorized: whoami never invoked — case ok=${RUN_CASE_OK}, whoami log: $(cat "$KCTL_WHOAMI_LOG" 2>/dev/null)"
 fi
 
 # 8c. whoami Unauthorized: the SAME option-B message, from the whoami branch
 #     — positively asserted: whoami WAS reached (cell 8b pins the negative).
 run_case "whoami unauthorized (upstream gap)" 1 "cannot authenticate the deny persona" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=fail KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-if [[ -e "$KCTL_WHOAMI_LOG" ]]; then
+if [[ $RUN_CASE_OK -eq 1 && -e "$KCTL_WHOAMI_LOG" ]]; then
   PASS=$((PASS+1)); echo "PASS: whoami unauthorized: whoami was reached"
 else
   FAIL=$((FAIL+1)); FAILED_NAMES+=("whoami unauthorized: whoami was reached")
-  echo "FAIL: whoami unauthorized: whoami was reached — whoami log absent (the can-i branch fired instead)"
+  echo "FAIL: whoami unauthorized: whoami was reached — case ok=${RUN_CASE_OK}, whoami log absent (the can-i branch fired instead)"
 fi
 
 # 8d. whoami tool error (non-auth): fail-closed, and must NOT claim the OIDC
@@ -676,6 +680,24 @@ run_case "whoami empty slash prefix rejected" 1 "not positively attributable to 
   KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="/reader-user" \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8b2. A non-auth tool error whose stderr MENTIONS the word
+#      "Unauthorized" without kubectl's parenthesized shape must fall to
+#      the tool-error branch, NOT the OIDC upstream-gap cause.
+run_case "can-i error mentioning Unauthorized (not auth-shaped)" 1 "can-i writer probe errored" \
+  --not "cannot authenticate the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=errcapsword \
+  KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 9d. jq-stage build failure: config view exits 0 but serves invalid
+#     JSON — the jq half of the pipeline error branch, same message,
+#     with jq's own parse error in the captured stderr.
+run_case "bearer build jq error" 1 "cannot build the bearer-only kubeconfig" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=jqfail \
+  KCTL_CANI=no -- "${ARGS[@]}"
+run_case "bearer build jq error surfaces parse error" 1 "parse error" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=jqfail \
+  KCTL_CANI=no -- "${ARGS[@]}"
 
 # 8h. whoami payload without a username: fail-closed, never assumed.
 run_case "whoami no username" 1 "carries no username" -- \
