@@ -283,7 +283,8 @@ it("IT-CONSOLE-167-008: operational handlers refuse in the restored state and st
 });
 
 // ASVS V5.1: tampered decision-critical content is rejected at restore.
-it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
+it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionable", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
   if (!derived) throw new Error("key derivation unavailable");
   localStorage.setItem(derived.snapshot, JSON.stringify({
     version: 1, conversationId: CONVERSATION, savedAt: Date.now(),

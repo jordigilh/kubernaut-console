@@ -1348,9 +1348,10 @@
 /* #406: the transcript's ONLY approval surface — a durable lightweight
    REFERENCE MARKER. Inert by construction: no actions, no links; the
    candidate ref is verified against the authoritative approvals read
-   before any action surface (the side card) appears. */
-.kn-approval-ref-marker {
-  margin-top: 0.5rem;
+   before any action surface (the side card) appears. Scoped under .kn-chat
+   like its sibling rules; no margin-top — .kn-agent-content > * + * already
+   supplies it (stacking here would double it). */
+.kn-chat .kn-approval-ref-marker {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--kn-border);
   border-left: 3px solid var(--kn-chat-accent-strong, var(--kn-border));
@@ -1359,17 +1360,17 @@
   font-size: 0.875rem;
 }
 
-.kn-approval-ref-marker p {
+.kn-chat .kn-approval-ref-marker p {
   margin: 0.25rem 0 0;
 }
 
-.kn-approval-ref-marker code {
+.kn-chat .kn-approval-ref-marker code {
   font-family: inherit;
   font-size: 0.8125rem;
   word-break: break-all;
 }
 
-.kn-approval-ref-resolution {
+.kn-chat .kn-approval-ref-resolution {
   color: var(--kn-text-muted, inherit);
 }
 

@@ -849,7 +849,8 @@ describe("Chat Integration", () => {
     // Default: a success envelope for every other /mcp call (handshake,
     // kubernaut_approve, notifications).
     otherCall?: (body: { method?: string; params?: { name?: string }; id?: number }) => Response;
-  }) {    mockStreamA2A.mockImplementationOnce(async (_req: unknown, o: {
+  }) {
+    mockStreamA2A.mockImplementationOnce(async (_req: unknown, o: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
     }) => {
