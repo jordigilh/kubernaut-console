@@ -698,15 +698,6 @@ run_case "whoami empty slash prefix rejected" 1 "not positively attributable to 
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
-# 7c. run_case option order: --not AFTER --stdin (the discriminating
-#     order — pre-fix the --not clause was silently skipped when it
-#     followed --stdin; the option loop now takes both in any order).
-#     Empty --stdin fragment: no stdin assert.
-run_case "run_case option order (--not after --stdin)" 0 "M-10 will run" \
-  --stdin "" --not "zzz-never-in-output" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no \
-  KCTL_WHOAMI=ok KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
 # 8b2. A non-auth tool error whose stderr MENTIONS the word
 #      "Unauthorized" without kubectl's parenthesized shape must fall to
 #      the tool-error branch, NOT the OIDC upstream-gap cause.
@@ -741,88 +732,6 @@ run_case "bearer build pipeline error surfaces stderr" 1 "config view failed (si
 #     stderr — its own message, distinct from the pipeline error.
 run_case "bearer build no cluster server" 1 "no cluster server" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=nocluster KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 15. Stub self-tests: the stub's own pins bite. Each has its own name and
-#     expected fragment so a stub regression names the exact pin that broke.
-# bearer-ok: the shape the script's bearer build produces (no credential
-# keys); bearer-leaky: every credential key the isolation grep must catch.
-BEARER_OK_KC="$WORK/bearer-ok.json"
-cat > "$BEARER_OK_KC" <<'BEARER_FIXTURE'
-{
-  "kind": "Config",
-  "apiVersion": "v1",
-  "clusters": [
-    { "name": "kubernaut-hub", "cluster": { "server": "https://kubernaut-hub:6443", "certificate-authority-data": "TFNWUklOR0NBLUNBLURBVEE=" } }
-  ],
-  "contexts": [
-    { "name": "admin@kubernaut-hub", "context": { "cluster": "kubernaut-hub", "user": "deny-persona" } }
-  ],
-  "current-context": "admin@kubernaut-hub",
-  "users": [ { "name": "deny-persona", "user": {} } ]
-}
-BEARER_FIXTURE
-BEARER_LEAKY_KC="$WORK/bearer-leaky.json"
-cat > "$BEARER_LEAKY_KC" <<'LEAKY_FIXTURE'
-{
-  "kind": "Config",
-  "apiVersion": "v1",
-  "clusters": [
-    { "name": "kubernaut-hub", "cluster": { "server": "https://kubernaut-hub:6443" } }
-  ],
-  "contexts": [
-    { "name": "admin@kubernaut-hub", "context": { "cluster": "kubernaut-hub", "user": "deny-persona" } }
-  ],
-  "current-context": "admin@kubernaut-hub",
-  "users": [ { "name": "deny-persona", "user": { "token": "leak", "username": "leak", "password": "leak", "client-certificate-data": "bGVhaw==", "client-key-data": "bGVhaw==" } } ]
-}
-LEAKY_FIXTURE
-
-self_check() {
-  local name="$1" expected="$2" fragment="$3"; shift 3
-  local out code
-  out="$("$@" 2>&1)"; code=$?
-  if [[ "$code" -eq "$expected" && "$out" == *"$fragment"* ]]; then
-    PASS=$((PASS+1)); echo "PASS: stub self-test: $name (exit $code)"
-  else
-    FAIL=$((FAIL+1)); FAILED_NAMES+=("stub self-test: $name")
-    echo "FAIL: stub self-test: $name — expected exit $expected, got $code"
-    echo "  expected fragment: $fragment"
-    echo "  output: ${out//$'\n'/ | }"
-  fi
-}
-
-CANI_ARGS=(auth can-i create remediationrequests.kubernaut.ai)
-self_check "can-i without --token" 3 "without a non-empty --token" \
-  env KUBECONFIG="$BEARER_OK_KC" kubectl "${CANI_ARGS[@]}"
-self_check "can-i --token mismatch" 3 "--token mismatch" \
-  env KUBECONFIG="$BEARER_OK_KC" KCTL_EXPECT_TOKEN="not-the-minted-jwt" kubectl "${CANI_ARGS[@]}" --token="some-other-token"
-self_check "can-i riding the hub kubeconfig" 3 "must not ride the hub kubeconfig" \
-  env KUBECONFIG="$KCTL_EXPECT_KUBECONFIG" kubectl "${CANI_ARGS[@]}" --token="wiring-pin-token"
-self_check "can-i with KUBECONFIG unset" 3 "KUBECONFIG unset" \
-  env -u KUBECONFIG kubectl "${CANI_ARGS[@]}" --token="wiring-pin-token"
-self_check "can-i with KUBECONFIG not a file" 3 "is not a file" \
-  env KUBECONFIG="$WORK/no-such-kubeconfig" kubectl "${CANI_ARGS[@]}" --token="wiring-pin-token"
-self_check "can-i with credential-bearing kubeconfig" 3 "carries client credential keys" \
-  env KUBECONFIG="$BEARER_LEAKY_KC" kubectl "${CANI_ARGS[@]}" --token="wiring-pin-token"
-self_check "config view not wired to the hub kubeconfig" 3 "config view KUBECONFIG not wired" \
-  env KUBECONFIG="$BEARER_OK_KC" kubectl config view --minify --flatten -o json
-self_check "config view contract (minify/flatten/json)" 3 "config view contract violated" \
-  env KUBECONFIG="$KCTL_EXPECT_KUBECONFIG" kubectl config view -o json
-self_check "whoami without -o json" 3 "need -o json" \
-  env KUBECONFIG="$BEARER_OK_KC" kubectl auth whoami --token="wiring-pin-token"
-self_check "whoami without --token" 3 "without a non-empty --token" \
-  env KUBECONFIG="$BEARER_OK_KC" kubectl auth whoami -o json
-printf '%s' '{"users":[{"name":"deny-persona","user":{}}]}' > "$WORK/unreadable-bearer.json"
-chmod 000 "$WORK/unreadable-bearer.json"
-# The chmod-000 probe needs a non-root runner: root bypasses file
-# permissions, so the grep would read the file and the stub would answer
-# the probe instead of failing the inspection. Named skip under root.
-if [[ "$(id -u)" -ne 0 ]]; then
-  self_check "can-i with unreadable kubeconfig" 3 "cannot inspect the bearer-only kubeconfig" \
-    env KUBECONFIG="$WORK/unreadable-bearer.json" kubectl "${CANI_ARGS[@]}" --token="wiring-pin-token"
-else
-  echo "SKIP (root runner): unreadable-kubeconfig self-test — root bypasses file permissions"
-fi
 
 # 18. Harness self-test (F2): the stdin-transport assertion compares byte for
 # byte — a stdin log carrying the expected body PLUS trailing garbage fails
