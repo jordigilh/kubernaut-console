@@ -1244,10 +1244,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // model: the current turn is at/after the last user message): only
             // a marker the CURRENT turn already set suppresses this write — a
             // re-armed same-name RAR on a later turn gets a fresh marker.
-            let lastUserIdx = -1;
-            for (let i = prev.length - 1; i >= 0; i--) {
-              if (prev[i].role === "user") { lastUserIdx = i; break; }
-            }
+            const lastUserIdx = prev.findLastIndex((m) => m.role === "user");
             if (prev.some((m, i) => i >= lastUserIdx && m.approvalRef?.ref === parsed.name)) return prev;
             return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" } } : m));
           });

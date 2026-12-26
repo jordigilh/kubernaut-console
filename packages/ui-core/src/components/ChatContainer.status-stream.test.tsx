@@ -1982,8 +1982,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       vi.advanceTimersByTime(100);
     });
-    // Turn 1's card renders from the status-driven read.
+    // Turn 1's card renders from the status-driven read and shows the
+    // resolution turn 1's SSE stream stamped — pin BOTH halves of the
+    // pairing contract: resolved now (disabled)…
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+    });
 
     // Re-arm: turn 2 carries a fresh approval_request for the same RAR.
     await act(async () => {
@@ -1994,8 +2000,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(streams).toHaveLength(2));
     await waitFor(() => {
-      // The FRESH pending card stays decidable: turn 1's resolution never
-      // carries across the re-arm.
+      // …and decidable after the re-arm: the FRESH pending card pairs with
+      // the newest (pending) marker — turn 1's resolution never carries
+      // across the re-arm.
       expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
       expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
     });
