@@ -57,6 +57,15 @@ describe("findApprovalMessageIndex", () => {
     ];
     expect(findApprovalMessageIndex(messages, "rr-1", "rar-1")).toBe(2);
   });
+
+  it("UT-CONSOLE-406-008: name fallback with a re-armed RAR name (two turns, different rrIds) -> converges onto the newest marker, matching the rrId path's direction", () => {
+    const messages = [
+      agentMessage({ id: "turn-1", approvalRef: { ref: "rar-shared", source: "live-rar" } }),
+      { id: "user-1", role: "user" as const, text: "fix it", timestamp: 1 },
+      agentMessage({ id: "turn-2", approvalRef: { ref: "rar-shared", source: "live-rar" } }),
+    ];
+    expect(findApprovalMessageIndex(messages, undefined, "rar-shared")).toBe(2);
+  });
 });
 
 describe("hasRenderedApprovalMarker (#295 watchdog-disarm predicate, #406 rekey)", () => {

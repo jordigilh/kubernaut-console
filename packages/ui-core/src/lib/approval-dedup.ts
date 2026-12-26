@@ -45,7 +45,8 @@ export function findApprovalMessageIndex(
     const byRrId = messages.findLastIndex((m) => m.role === "agent" && m.rrId === rrId);
     if (byRrId !== -1) return byRrId;
   }
-  return messages.findIndex((m) => m.approvalRef?.ref === rarName);
+  // findLastIndex (newest) matches the rrId path: a re-armed RAR converges onto the current turn's marker.
+  return messages.findLastIndex((m) => m.approvalRef?.ref === rarName);
 }
 
 /**
