@@ -194,7 +194,8 @@ describe("UT-CONSOLE-419-002: resubmitting the query after a drift stop restarts
     const freshPage3 = [
       // Fresh identities lead the resubmit page — a stale-kept trail would
       // still lead with page-1 ids (CodeRabbit 5058970019).
-      ...Array.from({ length: 199 }, (_, i) => event(`evt-p3-${i}`)),
+      // #420: (AUDIT_PAGE_SIZE - 1) + the re-served id = exactly one full page.
+      ...Array.from({ length: AUDIT_PAGE_SIZE - 1 }, (_, i) => event(`evt-p3-${i}`)),
       // The re-served page-1 id exercises the dedup reset: retained once.
       event("evt-1-0"),
     ];

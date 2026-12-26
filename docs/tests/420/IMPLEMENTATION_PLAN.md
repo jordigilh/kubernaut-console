@@ -55,7 +55,7 @@ per-file; the sibling carries the existing describe's ID).
 | Chat integration rate-limit cell | unchanged — already observable-behavior pinning; only its comment becomes empirical |
 | UT-CONSOLE-397-002 expiry half | a 404 normalization that loses the code OR the HTTP-derived message (e.g. surfacing a typed body member that the bodiless `{}` cannot carry, or a `-1` malformed wrap) |
 | UT-CONSOLE-397-032b trail sibling | drift ordering regression: the short-page stop firing before the drift check would render the short-page note and append nothing but claim a clean stop — the drift error (the honest failure) would be silently swallowed; also fails if the drifted page is appended |
-| audit paging cells (F7) | page-size drift between test assertions and the production constant — a change to `AUDIT_PAGE_SIZE` must break these cells, not silently pass against a stale literal |
+| audit paging cells (F7) | page-size drift between test fixtures/assertions and the production constant — post-sweep, every page-size meaning references the constant by name, so a constant change propagates coherently to both sides (no stale-literal desync; CodeRabbit 341ef20ee2628bbdc9aa2175 verified) |
 
 All are GREEN pins of existing main behavior (no RED defect exists — the issue
 is test-strength hygiene, not a production bug). RED-first does not apply; each
@@ -73,10 +73,17 @@ after):
   fallback already carries `code: 404`); mutating that fallback message
   reddens the expiry cell (plus the two sibling cells pinning the same
   source — the 503 generic arm and the F13a bounded-body arm).
-- **M3 (AUDIT_PAGE_SIZE pins):** shrinking the constant to 150 reddens the
-  read-argument cells (the page-size drift the sweep exists to catch); the
-  paging.test cells pin the RELATION (`String(AUDIT_PAGE_SIZE)`) and
-  legitimately track the constant.
+- **M3 (AUDIT_PAGE_SIZE pins):** shrinking the constant to 150 reddened
+  cells whose fixtures still hardcoded 200-family literals — the desync the
+  sweep closes (observed at the pre-sweep commit: the paging fixture's
+  literal 199+1 events vs its `String(AUDIT_PAGE_SIZE)` assertion; the
+  audit-live read-argument cells already tracked the constant on both sides
+  and correctly kept passing — CodeRabbit 341ef20ee2628bbdc9aa2175).
+  After the sweep every page-size meaning references the constants, so a
+  constant change propagates coherently to fixtures AND assertions: zero
+  cells fail on a mere constant change (re-verified on final HEAD) — the
+  sweep's design goal. The remaining literals (drift totals 201/202,
+  short-page sizes 50/10) are deliberately arbitrary.
 
 ## 3. Gates
 
