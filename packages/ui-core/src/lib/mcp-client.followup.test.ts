@@ -374,6 +374,29 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     expect(methods).toEqual(["tools/call"]);
   });
 
+  it("#416 c5a561 sweep: a poisoned marker inside a 2xx parse-failure -1 (MCP response: prefix) never triggers the session reset", async () => {
+    // Fork A/B validation cell (mutation-verified): dropping the
+    // "MCP response: " branch from isBodyQuotingMcpError leaves the whole
+    // suite green — this cell is the pin. A 2xx NON-JSON select body makes
+    // McpClient's parse failure quote the body text; the poisoned marker
+    // must not reach the reset's MESSAGE arm (SOC2 CC6.1 fail-closed).
+    fetchMock.mockResolvedValueOnce(successResponse({ jsonrpc: "2.0", id: 1, result: INITIALIZE_RESULT }, "sess-1"))
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response("invalid during session initialization", { status: 200, headers: { "Content-Type": "application/json" } }));
+    const client = new McpClient();
+    const result = await client.callTool("kubernaut_dummy", {});
+    expect(result.error?.code).toBe(-1);
+    expect(result.error?.message).toMatch(/^MCP response: /);
+    // The MESSAGE arm did not fire: the session survives, so the next call
+    // skips initialize and goes straight to tools/call.
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(toolCallResponse("still alive"));
+    const next = await client.callTool("kubernaut_dummy", {});
+    expect(next.result).toBeDefined();
+    const methods = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).method);
+    expect(methods).toEqual(["tools/call"]);
+  });
+
   it("#416 plan §3: a well-formed typed body error with code -1 on a 404 also keeps -1 (value-keyed conflation, pinned)", async () => {
     // -1 is not in the JSON-RPC reserved range, so a server may legitimately
     // define it; the carve-out is value-keyed (plan §3) — rewriting EITHER
