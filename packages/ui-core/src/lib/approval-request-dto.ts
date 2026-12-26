@@ -57,5 +57,9 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     policyEvaluation: (data.policyEvaluation ?? data.policy_evaluation) as ApprovalRequest["policyEvaluation"],
     requiredBy: (data.requiredBy as string) ?? (data.required_by as string) ?? new Date(Date.now() + 300_000).toISOString(),
     reviewToken: (data.review_token as string) ?? (data.reviewToken as string) ?? undefined,
+    // Empty string is the CRD's stored "no decision" value (the tool DTO
+    // maps it to "Pending"); normalize both spellings to undefined.
+    decision: ((data.decision as string) || undefined),
+    decidedBy: ((data.decided_by as string) || undefined),
   };
 }

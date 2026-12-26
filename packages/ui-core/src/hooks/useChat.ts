@@ -127,6 +127,17 @@ export interface ApprovalRequest {
    * side card's token comes from that read — the SSE artifact's copy is
    * discarded at the marker write.) */
   reviewToken?: string;
+  /** The read's own decision record, verbatim from the
+   * kubernaut_get_approval_request DTO: "Pending" while no decision is
+   * recorded, the decision value ("Approved" | "Rejected" | "Expired" |
+   * "Cancelled") once one is. The server is the authority for whether the
+   * request is decidable (AC-12/CC6.1/ASVS V5.1) — the card's offer state
+   * follows THIS field, never a derived heuristic. */
+  decision?: string;
+  /** The deciding principal the read recorded (wire `decided_by`); empty
+   * while pending. Rendered as the resolved card's attribution (AU-3:
+   * attribution is the server's record). */
+  decidedBy?: string;
 }
 
 export interface ApprovalResolution {

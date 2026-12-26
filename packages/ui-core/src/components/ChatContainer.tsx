@@ -1,6 +1,6 @@
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FRESH_CONTEXT_ERROR, useChatWithSession, type ApprovalRequest, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
+import { FRESH_CONTEXT_ERROR, useChatWithSession, type ApprovalRequest, type ApprovalResolution, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
@@ -81,6 +81,12 @@ export interface ChatOwnerHistory {
 
 const RESTORED_READ_ONLY_ERROR = "This conversation was restored from this browser and is read-only. Send a message to reconnect first.";
 
+// Wire `decision` values that map onto the card's resolution view; other
+// decided values keep the marker-pairing behavior.
+function toResolutionDecision(decision: string): ApprovalResolution["decision"] | undefined {
+  return decision === "Approved" || decision === "Rejected" || decision === "Expired" ? decision : undefined;
+}
+
 // #295 (autonomous approval-pickup race, e2e-live run 48421450723): the
 // autonomous kubernaut_remediate chat turn ends ~300ms after the RR's
 // AwaitingApproval transition — the confirmation reply that carries the rr_id
@@ -143,6 +149,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // guard; a passive effect left the ref one commit behind. Same-RR
   // watchdog retries still pass.
   useLayoutEffect(() => { effectiveRrIdRef.current = effectiveRrId; });
+  // #406 (fresh-read precedence): same idiom — the async read-landing
+  // continuations below must observe the COMMITTED transcript when they
+  // freeze the marker resolution a read supersedes (sideCardResolution).
+  const messagesRef = useRef(messages);
+  useLayoutEffect(() => { messagesRef.current = messages; });
   const isSameInvestigation = useCallback(
     (dispatchedRrId: string | undefined) => effectiveRrIdRef.current === dispatchedRrId,
     [],
@@ -524,6 +535,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // kubernaut_approve decision must name the reviewed instance and
   // content, so keep the token next to the fetch that read it.
   const approvalReviewTokensRef = useRef<Record<string, string>>({});
+  // #406 (fresh-read precedence): the same-name marker resolution the
+  // card's read observed at landing, frozen at that moment — the ordering
+  // fact sideCardResolution compares against. A read REPORTING the request
+  // PENDING supersedes only the resolution that already existed when the
+  // read landed; a resolution stamped after it (this session's decision,
+  // or a live approval_request_resolved event) is newer and still decides
+  // the card.
+  const [sideCardReadObservedResolution, setSideCardReadObservedResolution] = useState<{ name: string; resolution: ApprovalResolution | undefined } | null>(null);
   const clearConversation = useCallback(() => {
     // Cancel any pending debounced draft save before clearing: its callback
     // would otherwise write the old transcript under the new conversation id.
@@ -625,6 +644,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
       const parsed = parseApprovalToolResult(res.result);
       const approvalData = toApprovalRequest(parsed, rarName);
+      // #406 (fresh-read precedence): freeze the same-name marker
+      // resolution THIS read observed at landing — sideCardResolution
+      // compares against it to know the read postdates the resolution.
+      setSideCardReadObservedResolution({
+        name: approvalData.name,
+        resolution: messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.approvalResolution,
+      });
       // CodeRabbit full review: a recovered fetch clears exactly the error
       // its own previous failed attempt set — a functional update preserves
       // any newer operation's different error.
@@ -1332,6 +1358,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // Key the cache on the read's canonical name: the decision handler
       // receives the card's name, which is the name this read returned.
       approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+      // #406 (fresh-read precedence): the refresh is a read landing too —
+      // freeze the marker resolution it supersedes.
+      setSideCardReadObservedResolution({
+        name: approvalData.name,
+        resolution: messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.approvalResolution,
+      });
       // #406: the refresh replaces the SIDE CARD content (the reviewer must
       // re-see current content before deciding); the transcript's marker is
       // name-stable and needs no rewrite.
@@ -1802,19 +1834,42 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }
   }, [clearConversation, setError]);
 
-  // #406: the side card's resolution — derived from the transcript's marker
-  // (the single source: the live `approval_request_resolved` event and the
-  // decision handlers both write `approvalResolution` onto the marker
-  // message). The name must ALSO match so a marker can never surface
-  // another RAR's resolution. The side card stops offering decisions once
-  // resolved.
+  // #406: the side card's resolution — the card's OFFER state derives from
+  // the verified fresh read (the server is the authority, AC-12/CC6.1/ASVS
+  // V5.1); the transcript marker's stamped resolution supplies the audit
+  // content. The name must match so a marker can never surface another
+  // RAR's resolution.
   const sideCardResolution = useMemo(() => {
     if (sideCardApproval === null) return undefined;
-    // Pair with the NEWEST marker only: a re-armed same-name RAR's fresh
-    // marker is pending, and the earlier turn's resolution must not decide it.
     const newestMarker = messages.findLast((m) => m.approvalRef?.ref === sideCardApproval.name);
-    return newestMarker?.approvalResolution?.name === sideCardApproval.name ? newestMarker.approvalResolution : undefined;
-  }, [messages, sideCardApproval]);
+    const markerResolution = newestMarker?.approvalResolution?.name === sideCardApproval.name
+      ? newestMarker.approvalResolution
+      : undefined;
+    // Fresh-read precedence (#406 same-turn re-arm): a read REPORTING the
+    // request PENDING keeps the card decidable even when the same-name
+    // marker still carries the prior round's resolution (a same-turn
+    // re-arm writes no new marker) — unless a resolution stamped AFTER the
+    // read (identity differs from the one the read observed) is the newer
+    // fact. A payload with NO decision field (legacy backend DTO) reports
+    // nothing about decided-ness: the marker's resolution governs.
+    const readDecision = sideCardApproval.decision;
+    if (readDecision !== undefined && readDecision !== "Pending") {
+      // A DECIDED read renders resolved: the marker's resolution when one
+      // matches, else the read's own server record (decided elsewhere —
+      // the marker carries no resolution of its own).
+      if (markerResolution !== undefined) return markerResolution;
+      const decision = toResolutionDecision(readDecision);
+      return decision === undefined
+        ? undefined
+        : { name: sideCardApproval.name, decision, decidedBy: sideCardApproval.decidedBy };
+    }
+    if (readDecision === "Pending") {
+      if (markerResolution !== undefined && sideCardReadObservedResolution?.name === sideCardApproval.name && sideCardReadObservedResolution.resolution === markerResolution) {
+        return undefined;
+      }
+    }
+    return markerResolution;
+  }, [messages, sideCardApproval, sideCardReadObservedResolution]);
 
   const handleSignOut = useCallback((event: MouseEvent<HTMLAnchorElement>) => {
     cancelStream();
@@ -2418,7 +2473,11 @@ export function ChatPresenter() {
       {sideCardApproval !== null && surfaceMode !== "popover" && (
         <aside className="kn-approval-side-card" aria-label="Pending approval request" data-testid="approval-side-card">
           <ApprovalCard
-            key={sideCardApproval.name}
+            // #406 (fresh-read precedence): keyed by RAR AND the read's
+            // review_token — a fresh read is a fresh decision round, so the
+            // card re-instantiates and the prior round's local submitted
+            // latch/reason never block the re-armed round.
+            key={`${sideCardApproval.name}:${sideCardApproval.reviewToken ?? ""}`}
             request={sideCardApproval}
             resolution={sideCardResolution}
             onApprove={(reason) => handleApprove(sideCardApproval.name, reason)}

@@ -2075,6 +2075,173 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(approveCalls[0][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
   });
 
+  // #406 (same-turn re-arm): the status path can re-enter AwaitingApproval
+  // for the SAME RAR within one chat turn — the operator decides, the RR
+  // executes, and the server re-arms the same RAR for a fresh decision
+  // round. The re-fetch's fresh read reports the request PENDING, but the
+  // transcript marker still carries the prior round's stamped resolution
+  // and no new turn exists to mint a new marker. The card's offer state
+  // follows the fresh read (AC-12: a pending request must stay decidable;
+  // the read is the authority, the marker is history).
+  it("UT-CONSOLE-406-047: same-turn re-arm — a fresh PENDING read re-opens the card the prior round's resolution closed", async () => {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let readSeq = 0;
+    // Flat wire shape (the pinned kubernaut_get_approval_request DTO): the
+    // request's decision state travels in the top-level `decision` field.
+    const pendingRead = (token: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          name: "rar-binding",
+          namespace: "kubernaut-system",
+          review_token: token,
+          reason: "Production approval required",
+          confidence: 0.95,
+          confidence_level: "High",
+          required_by: new Date(Date.now() + 300_000).toISOString(),
+          decision: "Pending",
+          decided_by: "",
+        }) }],
+      },
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        // Each round returns its OWN token: the re-opened card's decision
+        // must bind to the CURRENT round's read, never the stale one.
+        return Promise.resolve(pendingRead(`v${readSeq}:` + "aa".repeat(32)));
+      }
+      if (toolName === "kubernaut_approve") return Promise.resolve({ result: { status: "approved" } });
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(readSeq).toBe(1);
+
+    // Round 1: the operator decides the request and the card closes.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+
+    // The RR executes and re-arms into AwaitingApproval for the SAME RAR…
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readSeq).toBe(2));
+
+    // …the fresh read reports PENDING: the card must offer decisions again.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+
+    // Decision possible: the re-opened card decides the FRESH round and
+    // forwards the CURRENT review_token.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+    await waitFor(() => expect(approveCalls).toHaveLength(2));
+    expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
+  });
+
+  // #406 (fresh-read precedence, the decided direction): the precedence
+  // only re-opens a card whose fresh read reports PENDING. A fresh read
+  // confirming the request DECIDED (decided elsewhere during the
+  // executing window — the marker carries no resolution) must render the
+  // card resolved from the read's own server record, never re-open it.
+  it("UT-CONSOLE-406-048: a fresh read confirming the request DECIDED keeps the card resolved", async () => {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let readSeq = 0;
+    const read = (decision: string, decidedBy: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          name: "rar-binding",
+          namespace: "kubernaut-system",
+          review_token: `v${readSeq}:` + "aa".repeat(32),
+          reason: "Production approval required",
+          confidence: 0.95,
+          confidence_level: "High",
+          required_by: new Date(Date.now() + 300_000).toISOString(),
+          decision,
+          decided_by: decidedBy,
+        }) }],
+      },
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        return Promise.resolve(readSeq === 1 ? read("Pending", "") : read("Approved", "reviewer@acme.com"));
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(readSeq).toBe(1);
+
+    // No local decision: the RR executes with the request decided
+    // elsewhere, then re-enters AwaitingApproval — the fresh read reports
+    // the server's record.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readSeq).toBe(2));
+
+    // The card renders resolved from the read's own attribution record.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    await waitFor(() => {
+      expect(screen.getByText((_, element) =>
+        element?.tagName === "SMALL" && element.textContent === "Approved by reviewer@acme.com",
+      )).toBeInTheDocument();
+    });
+  });
+
   // #295 (e2e-live run 48421450723, attempts 2 AND 3 — a real, reproducible
   // race, not a flake): the autonomous kubernaut_remediate chat turn ends
   // ~300ms after the RR's AwaitingApproval transition; if the /a2a/status
