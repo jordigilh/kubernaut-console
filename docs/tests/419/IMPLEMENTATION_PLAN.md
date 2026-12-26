@@ -1,145 +1,180 @@
-# #419 — audit-live paging semantics: continuation shape, bound edge, failure-mode staleness
+# Implementation Plan — Issue #419: audit-live paging semantics (continuation shape, bound edge, failure-mode staleness)
 
-Status: ephemeral plan, revision 1 — pre-implementation. Base: `origin/main` @ `79bb8cd`
-(baseline receipt: `audit-live.test.tsx` + `audit-live.paging.test.tsx` 43/43 green on a clean
-worktree at that commit). Branch: `fix/419-audit-live-paging`.
+Status: PROPOSED — awaiting owner ratification on #419
+Branch: `fix/419-audit-live-paging` (based on origin/main 79bb8cd — the surface is clear of the #406 session's work)
 
-## 0. Preflight — the issue's five findings against current origin/main
+## 0. Preflight verdict (receipts against current origin/main)
 
-The findings were authored against the #407 review tail; later grounded-round commits in that
-same PR landed fixes for several of them. Triage at `79bb8cd` (`packages/ui-core/src/console/audit-live.tsx`):
+The five findings were recorded at the #407 review tail (OCR round #4). The
+fixes for most of them landed INSIDE #407's own grounded rounds (rounds 5–11;
+the in-code receipts cite them) and are on current main. Every verdict below is
+empirical: run against 79bb8cd via a throwaway probe suite (5 probe cells +
+1 suspect-shape confirmation cell, all passing on main, deleted after the run)
+plus the existing 43 audit-live cells (all green).
 
-| # | Finding (sig) | Current state |
+| # | Finding (issue) | Verdict on main | Receipt |
+|---|---|---|---|
+| F1 | :221 rejected-shape gap — trail reports complete on `hasMore:true` without cursor | **Fixed** (grounded round-5): honest note at audit-live.tsx:153-155, `trailIncomplete` true (:263), Load-more hidden (:274) | probe A of the shape family green; existing cells audit-live.test.tsx:396-414, audit-live.paging.test.tsx:55-97 |
+| F2 | :304 event-found path coerces partial on raw `hasMore` | **Fixed** (:329 uses `offersContinuation`; `stale` kept) | probe green (event found on rejected-shape page → status `ready`, no Partial); the combo is **unpinned** → pin cell 419-005 |
+| F3 | :135-138 bound near-miss — silent at edge combinations | **Fixed** (:145 bound requires `offersContinuation`; every bound-edge combination renders an honest note or is genuinely complete) | probes green: short 100th page + continuation → short-page note wins, bound copy absent, 100 reads exactly; **unpinned** → pin cells 419-007/008 |
+| F4 | :92-97 stale disciplines after authoritative continuation failure | **Fixed for forbidden/missing** (:101-110 replace the read; events cleared; affordance retired; `trailIncomplete` false; no stale note possible — every note-setting site retires the button) and **the retryable default is correct for unavailable/transport** (transient; permanent subclass = D2-residual, §1) | probes green; **unpinned** → pin cells 419-003/004. **One genuine defect is RED — see §2** |
+| F5 | :322 scan loop does not stop on `hasMore:true` without cursor | **Fixed** (:346-349 fails closed to unavailable before the short-page stop) | existing cells audit-live.test.tsx:469-499 |
+| — | Mirror shape (usable cursor, `hasMore` absent) — preflight-discovered | **Correct by contract** (terminal; `has_more` is the sole authority per the #214 plan: "Load-more present exactly when the wire says `has_more`") | probe green; **unpinned** → pin cell 419-006 |
+
+## 1. The written contract (§ owner decisions — the issue's second owner decision of the batch)
+
+These record the semantics ALREADY implemented on main (ratifying the in-loop
+decisions as the written contract) plus the one decision the fix requires.
+
+**D1 — Continuation shape (what `hasMore`/`nextCursor` mean).** `has_more` is
+the sole authority for "more records exist". `next_cursor` is read only when
+`has_more` is true. The four shapes:
+
+| Wire shape | Meaning | Trail loop | Event scan loop |
+|---|---|---|---|
+| `hasMore:true` + usable cursor (non-empty, non-whitespace-only string) | continuation | Load-more visible, status coerced `partial` (unless `stale`/stopped/bound) | follow cursor, status `partial` on event-found (unless `stale`, audit-live.tsx:329) |
+| `hasMore:true` + absent, empty, OR whitespace-only cursor | **rejected shape** (server claimed more but offered no way to read it) | honest incompleteness note, no partial coercion, no affordance, `trailIncomplete:true` | fail closed to `unavailable` (absence cannot be proven), even on a short page |
+| `hasMore` false/absent + no cursor | terminal | normal terminal read (no note) | definitive `missing` / terminal |
+| `hasMore` false/absent + usable cursor | terminal — the cursor is ignored (`has_more` authoritative; #214) | same as terminal | same as terminal |
+
+Every `hasMore`/`nextCursor` consumer goes through `offersContinuation` or is
+a **documented equivalent** (one-line comment at the site with each fix):
+
+| Site | Read | Why it is not `offersContinuation` |
 |---|---|---|
-| F1 | rejected-shape gap — `hasMore:true` without usable cursor (2791c50b8432c7b3) | **Fixed in code** (grounded round-5): honest note at `:153-155`, `trailIncomplete` covers `page?.hasMore === true` at `:263`, Load-more retired; pinned by round-7 cells. **Open: the written contract (§1, owner decision).** |
-| F2 | event-found path coerces `partial` on `hasMore === true` (6afbee46eda55012) | **Fixed** (`:329` uses `offersContinuation`, same predicate as the stop rules). **Open: no cell pins the event-FOUND rejected shape (§4, cell 003).** |
-| F3 | bound near-miss — bound note only when the 100th page itself offers a continuation (49fc15e958f7ac79) | **Open.** The short-page stop (`:136`) returns before the bound check (`:145`), so at the 100-page bound with a SHORT page + continuation: `boundHit` is never set and the note is the short-page copy — the bound is silent (§2, cells 001/002). |
-| F4 | stale paging disciplines after an authoritative continuation failure (edd7d457e35990bf) | **Mostly fixed**: forbidden/missing continuation replaces the read (`:101-107`, cell `UT-CONSOLE-114-LIVE5` "clears displayed records when a continuation is denied"); unavailable keeps events + retry (transient arm). **Open: retirement of `trailIncomplete`/Load-more in that branch is unpinned, and the unavailable retry arm needs an explicit contract (§3).** |
-| F5 | scan-loop defensiveStop near-miss — `hasMore:true` no cursor does not stop the scan (782533dd45906841) | **Fixed** (`:346-349` fails closed to unavailable; round-8/round-10 cells). No work. |
+| audit-live.tsx:263 | raw `page?.hasMore === true` (trailIncomplete) | the rejected shape must still mark the trail incomplete — the server's own claim |
+| audit-live.tsx:276 | raw `page.nextCursor` (onClick + disabled guard) | gate-guarded: reachable only through the :274 `offersContinuation` render gate |
+| audit-live.tsx:370 | raw `page.nextCursor` (scan-loop cursor) | gate-guarded: assigned only after the :365 `!offersContinuation` return |
 
-Acceptance line from the issue — "every hasMore/nextCursor consumer goes through
-`offersContinuation` (or a documented equivalent)" — holds at `:136`, `:145`, `:153`, `:238`,
-`:263` (documented equivalent: the rejected-shape disjunct deliberately reads `hasMore`
-directly to keep `trailIncomplete` true on the shape `offersContinuation` rejects),
-`:274`, `:329`, `:346`, `:359`, `:365`. The single exception `:263` is the documented
-equivalent and gets a pin (cell 001 asserts it stays true at the bound).
+D1 also fixes the definition of "usable cursor": `offersContinuation` must
+TRIM-gate (`nextCursor.trim() !== ""`) to match the #429 fold-B family
+decision (`nonEmptyString`, TRIM-gated) — today a whitespace-only cursor is a
+rejected shape through the frozen adapter (mapPage maps it to `undefined`) but
+a false continuation through a host-supplied adapter. One-token fix + pin
+(cell 419-009).
 
-## 1. Owner decision 1 — the continuation-shape contract (F1)
+**D2 — Failure-mode authority (which continuation failures retire the retry affordance).**
 
-**Decision needed** (the issue's named owner decision, second of the #407 batch alongside #415):
-what does `hasMore === true` without a usable `nextCursor` (absent, empty, or whitespace-only
-via the adapter's `nonEmptyString` gate) mean?
-
-**Proposal (ratify the implemented behavior):** it is a **malformed page — honest note, never a
-terminal read and never a retry affordance**:
-
-- A page offers a continuation iff `hasMore === true` AND `nextCursor` is a non-empty string
-  (`offersContinuation`, `:36-38`).
-- The rejected shape keeps loaded events, renders the honest incompleteness note, keeps the
-  page's own status (no `partial` coercion), marks the trail incomplete, and retires Load-more
-  — the server claimed more records but offered no way to read them, so a retry button would be
-  an affordance that cannot succeed.
-- The scan loop fails closed to `unavailable` with the hedge, never a definitive `missing`
-  (absence cannot be proven while the server claims more records).
-
-**Alternative rejected:** treating it as a terminal read would report a complete trail the
-server itself contradicts (AU-2 honesty); treating it as a retryable `partial` offers a
-retry that provably cannot fetch anything.
-
-No code change: the grounded round-5/7/10 implementation and cells already encode this; the
-decision is recorded here and re-pinned by cell 003 (found-event arm) so both loops are covered.
-
-## 2. Owner decision 2 — the bound edge (F3)
-
-**Decision needed:** which discipline wins when the 100-page bound and the short-page stop
-coincide (the 100th page is SHORT and offers a continuation)?
-
-**Proposal: the bound wins at page ≥ 100.** The bound is the consumer-side cap: even a full
-100th page stops there, so a short 100th page must not silently downgrade to the short-page
-anomaly note. Concretely:
-
-1. 100th page FULL + continuation → bound note, Load-more retired, events kept, incomplete
-   (pinned today by the `UT-CONSOLE-397-033` walk; unchanged).
-2. 100th page SHORT + continuation → **bound note** (not the short-page copy), `boundHit` set,
-   Load-more retired, events kept, incomplete. *Code change: hoist the bound check above the
-   short-page stop in the load loop (`:136-148`); RED cell 001.*
-3. 100th page FULL or SHORT + no continuation (`hasMore:false`/absent) → terminal complete
-   read, silent by design — the trail did not stop at the bound, it ended. GREEN guard cell 002
-   (mirrors `UT-CONSOLE-397-030`) so it can never drift into "trust hasMore".
-4. 100th page rejected shape (`hasMore:true`, no cursor) → the §1 rejected-shape note (no
-   continuation could ever be issued, so the bound discipline does not apply); behavior
-   unchanged from the round-7 pattern, covered by §1's existing cells.
-5. The `load()` bound guard (`:76`) stays: a 101st read is never issued, including a
-   continuation racing the retirement re-render.
-
-The scan loop's bound is unchanged (loop condition + the honest unavailable bound state,
-`UT-CONSOLE-397-033b` GREEN-pinned).
-
-## 3. Owner decision 3 — failure-mode staleness (F4)
-
-**Decision needed:** which continuation failures retire the paging disciplines vs keep a retry
-affordance?
-
-**Proposal: authority failures replace the read; transient failures keep the retry.**
-
-- `forbidden` / `missing` continuation → replace the read (records cleared — AC-6: denied
-  records stop being displayed), retire Load-more and `trailIncomplete`, no paging note
-  (`:101-107`, unchanged). Cell 004 pins the retirement (`trailIncomplete` false, no
-  Load-more, no note) — the F4 staleness guarantee.
-- `unavailable` / `stale` / thrown continuation → keep loaded events and the prior page's
-  continuation, surface `moreError` (assertive alert) with the retry affordance
-  (`:108-109`, `:160` — retryable transient failures). Cell 005 GREEN-pins this arm.
-- Invariant pinned by 004/005 together: `pagingStopped`/`boundHit`/`pagingNote` can never be
-  set while a continuation is issuable — every true-setting site coincides with a page that
-  either offers no continuation or is excluded from the Load-more render gate (`:274`) — so
-  the forbidden branch cannot inherit stale disciplines.
-
-**Named residual (owner-accepted or follow-up):** a 400-rejected cursor surfaces as
-`unavailable` ("The next page could not be read") and keeps a retry affordance that cannot
-succeed by retrying the same cursor — the adapter's frozen state vocabulary does not
-distinguish permanent cursor rejection from transient unavailability, and splitting it means
-touching the frozen #2749 state mapping (beyond this slice's surgical cap). The retry is
-honest (the error names the failure; retrying re-displays it) and cannot corrupt state.
-Disposition: owner accepts the residual here, or routes a follow-up issue for an
-adapter-level permanent/transient distinction.
-
-## 4. Acceptance cells
-
-All in `packages/ui-core/src/console`, prefixed `UT-CONSOLE-419-`, reusing the paging-test
-harness's stubbed `AuditTrailScreen` (which surfaces `trailIncomplete` and the composed
-status) and the shared `fullEvents`/`fullPage` fixtures. Control objectives: FedRAMP AU-2
-(honest review-trail completeness), AC-6 (denied records retire), SOC2 CC6.1; WCAG 4.1.3
-(status vs alert live regions stay as the round-8 pins fixed them).
-
-| Cell | Type | Defect it catches (line-level) |
+| Continuation failure | Class | Semantics |
 |---|---|---|
-| UT-CONSOLE-419-001 | RED (F3) | Trail walk: 99 full pages + a SHORT 100th page with continuation renders the BOUND note, retires Load-more, keeps 19,950 events, `trailIncomplete` true, exactly 100 reads. The negative assertion (`queryByText(/short page despite the offered/)`) runs BEFORE the bound-copy assertion so the RED failure names the defect. Catches: short-page check ordered before the bound check (`:136` vs `:145`). |
-| UT-CONSOLE-419-002 | GREEN guard (F3) | Trail walk: 100th page full with `hasMore:false` → ready, no note, `trailIncomplete` false, no Load-more. Catches: bound or stop logic starting to trust `hasMore` for terminal detection. |
-| UT-CONSOLE-419-003 | pin (F1/F2) | Scan loop: event FOUND on a `hasMore:true`-no-cursor page → status stays `ready` (never coerced `partial`), event rendered. Catches: any event-found coercion drifting off `offersContinuation` (`:329`). |
-| UT-CONSOLE-419-004 | pin (F4) | Trail: continuation returns `forbidden` mid-trail → records cleared, Load-more gone, `trailIncomplete` false, no paging note. Catches: stale hasMore-driven state surviving an authoritative failure. |
-| UT-CONSOLE-419-005 | GREEN guard (F4) | Trail: continuation returns `unavailable` mid-trail → events kept, `moreError` alert visible, Load-more stays enabled. Catches: transient arm accidentally collapsing into the replace arm. |
+| forbidden / missing | authoritative | replace the read (AC-6), clear events, retire all paging disciplines |
+| unavailable (in-band) / transport rejection | transient by default | keep events, keep Load-more + `role=alert` error, retry can succeed — for the transient subclass; the permanent subclass is the D2-residual below |
+| **drift (total changed)** | **authoritative** | **the defect of §2: retire the dead affordance** — retrying the same cursor either re-drifts (futile) or, if the total round-trips to the baseline, passes the guard and appends from a shifted offset (silently skipping or duplicating records — the exact hazard the guard exists to prevent). Either outcome is dishonest; the affordance that CAN succeed is the query-form resubmit, which restarts from page 1 |
 
-RED receipts: cell 001 is authored first and observed failing at `79bb8cd` (the short-page
-copy renders); cells 002-005 are guards over existing behavior (GREEN receipts quoted).
+**D2-residual (named, owner-visible):** an in-band continuation failure can be
+PERMANENT — the container's own fixture vocabulary ("The cursor has expired.")
+— in which case the kept retry affordance can never succeed. The container
+cannot distinguish permanent from transient in-band failures (the page read
+carries no failure class), so the retryable treatment is the honest default
+and the never-succeeding subclass is an accepted residual, not fixable in this
+scope.
 
-## 5. Implementation shape
+**D3 — Bound-edge precedence.** At the 100-page bound the stop reasons can
+coincide; short-page and bound CAN co-occur (both require `offersContinuation`)
+and order by the early return at :139 — the short-page note wins and the bound
+is not separately named (the short-page note is the proximate cause, both
+retire Load-more and mark the trail incomplete, and the bound adds no operator
+action). The rejected-shape note is shape-mutually-exclusive with BOTH (it
+requires `!offersContinuation`) and is the only note that can render at the
+bound for a rejected 100th page. All combinations render an honest note or are
+genuinely complete; none is silent.
 
-1. `audit-live.tsx`: hoist the trail loop's bound check above the short-page stop; the bound
-   branch returns (the rejected-shape check below cannot co-fire with it). One comment line
-   updated to name decision 2. No other production change — F1/F2/F4/F5 are pin-only.
-2. `audit-live.paging.test.tsx`: cells 001/002/004/005 (bound walks + failure-mode interplay,
-   stubbed screen). `audit-live.test.tsx`: cell 003 (scan loop, real screen seam).
-3. Gates: `vitest run` (ui-core package) ≥90% changed lines/branches on the delta, eslint 0
-   errors, `tsc -b` zero new-error files vs the main baseline. Then the OCR gate at 0, then
-   the PR (owner merges).
+## 2. The defect (the one RED on main)
 
-## 6. Out of scope
+`load()`'s drift branch (audit-live.tsx:118-121) surfaces the drift error via
+`moreError` and returns; the prior page still offers a continuation, so the
+Load-more gate (:274) keeps rendering the button, with the sibling
+`role=alert` paragraph (:279) whose fixed tail reads "Loaded events are kept;
+**retry the continuation**." — a dead or unsafe affordance: the retry re-reads
+the same cursor against a changed total and either re-drifts (futile) or, if
+the total round-trips to the baseline, appends from a shifted offset and
+silently skips or duplicates records. The F4 principle ("no retry affordance
+that cannot honestly succeed") is violated twice over: the affordance is
+dead-or-unsafe, and the rendered text invites using it.
 
-- The scan loop's bound/stopping semantics beyond cell 003 (already pinned by 397-032b/033b).
-- The adapter's permanent-vs-transient unavailable vocabulary (§3 residual).
-- #415's empty-string payload decision (sibling issue, own lane).
-- Drift-vs-bound ordering at page 100: the drift check (`:118-120`) precedes both the
-  short-page stop and the (hoisted) bound check, and the hoist does not touch that ordering;
-  the trail-loop drift precedence family is pinned mid-trail by the
-  `UT-CONSOLE-114-LIVE5` drift cell (`audit-live.test.tsx:304`). Review round-1 receipt:
-  behavior unchanged by this slice; excluded rather than re-walked.
+Probe receipt (throwaway cell on 79bb8cd, passing): after a drifted
+continuation, Load-more is visible with the "retry the continuation" tail; a
+re-click issues a third read that drifts again.
+
+## 3. Fix and acceptance cells
+
+### 3.1 Fix (small-surgical, REUSE)
+
+In the drift branch of `load()`:
+
+1. `setPagingStopped(true)` alongside the existing `setMoreError` — the
+   existing retirement gate at :274 hides Load-more; the status composition
+   (:238) and `trailIncomplete` (:263) already account for `pagingStopped`
+   (status keeps `ready`, trail honestly incomplete). No new state.
+2. Hoist the `moreError` alert paragraph out of the Load-more conditional
+   (next to the paging note) so the drift error stays visible with the button
+   retired, and make the wrapper tail conditional:
+   `" Loaded events are kept; retry the continuation."` renders only while the
+   affordance is live (`!pagingStopped`); the drift message itself already
+   carries the correct restart guidance. Live-region decision (deliberately
+   extending the round-8 WCAG 4.1.3 rationale at :268-271): the drift stop
+   keeps the ASSERTIVE `role=alert` — it is an actionable failure (restart the
+   read), unlike the informational `role="status"` stop notes.
+3. TRIM-gate `offersContinuation` (`page.nextCursor.trim() !== ""`) per D1
+   (the #429 fold-B family decision).
+4. One-line comment receipts at the drift branch, the hoisted alert, and the
+   three documented-equivalent sites (:263, :276, :370) (#419, D1/D2).
+
+The retryable cells (audit-live.test.tsx:189-206, :253-265) and the drift cell
+(:304-336) must keep passing unchanged except where the assertion names the
+retired tail (none do today).
+
+### 3.2 Non-goals
+
+- No scan-loop-local or adapter edits (the drift arm already replaces the
+  whole read) and no frozen-contract semantic changes. The shared
+  `offersContinuation` trim gate (§3.1 step 3) DOES change the scan loop's
+  observable behavior for a whitespace-only cursor on a FULL page (previously
+  followed at :365/:370; post-fix fails closed at :346 with the rejected-shape
+  message); on a SHORT whitespace page both pre and post fail closed — the
+  message changes from the short-page defensive-stop copy to the
+  rejected-shape copy. Pinned by 419-009's scan half; this is D1's definition,
+  not a side effect.
+- No re-litigation of the round-5/10 rejected-shape decisions (now D1).
+
+### 3.3 Cells (UT-CONSOLE-419-*, audit-live.test.tsx unless noted)
+
+| Cell | Pins | Discriminating failure |
+|---|---|---|
+| 419-001 | drift continuation failure: Load-more RETIRED, `role=alert` moreError visible WITHOUT the retry tail, events kept, `trailIncomplete` true, status not coerced to partial — including with a `stale` prior page (stale stays stale, tail hidden) | a fix that only swaps the message text but keeps the dead affordance, or coerces stale |
+| 419-002 | recovery: resubmitting the query after a drift stop restarts cleanly (paging disciplines reset, pages append again) | a fix that leaves `pagingStopped` latched across a fresh load |
+| 419-003 | retryable continuation failure (unavailable) KEEPS the affordance + tail (D2's transient class, GREEN guard for the hoist) | a fix that retires the transient affordance too |
+| 419-004 | forbidden continuation (GREEN guard): read replaced, events cleared, the `role=alert` moreError paragraph absent, `trailIncomplete` false | staleness regression on the authoritative-replace path |
+| 419-005 | event-found on a rejected-shape page: event rendered, status `ready`, no Partial coercion (F2 pin) | re-drift of :329 onto raw `hasMore` |
+| 419-006 | mirror shape (cursor without `hasMore`): terminal — no button, no rejected note, `trailIncomplete` false; scan loop resolves `missing` (D1 row 4) | a "fix" that treats the mirror shape as a continuation or rejected shape |
+| 419-007 | bound × short 100th page (paging.test.tsx, stub harness): short-page note wins over bound copy, Load-more retired, incomplete true, exactly 100 reads, events kept (D3, probe B) | bound/short-page precedence drift |
+| 419-008 | bound × rejected shape at the 100th page (paging.test.tsx, fixture cursor `" "` so the cell discriminates both regressions): the rejected-cursor note renders (not the bound copy), Load-more retired, incomplete true (D3) | a regression that renders the bound copy for — or lets a whitespace cursor through as — the 100th page's rejected shape |
+| 419-009 | whitespace-only cursor (" ") through a host-supplied adapter: rejected shape (note, no affordance, incomplete) in the trail loop; scan loop fails closed (D1 trim definition) | a "usable cursor" that the frozen adapter's own trim gate would reject |
+
+RED-first applies to 419-001 and 419-009 (both observed RED on main: the
+drift affordance + tail; the whitespace cursor issuing a wire read).
+419-002 is a GREEN fix-guard — it can only fail against a broken fix
+(`pagingStopped` latched across the fresh-load reset at :90; on main the drift
+branch never sets it, so the cell passes pre-fix). The rest are GREEN pins of
+fixed behavior per the preflight.
+
+## 4. Gates
+
+- vitest (packages/ui-core), full suite green; new cells as above.
+- Coverage ≥90% changed lines and branches (the delta is small; the trail
+  loop's drift arm gains its retirement branch).
+- eslint 0 errors; `tsc -b` zero new-error files vs the main baseline.
+- Control objectives pinned in cell comments: FedRAMP AU-2/AU-3 (honest
+  incompleteness reporting), AC-6 (denied records stop being displayed),
+  SOC2 CC6.1, OWASP ASVS V4/V5.1.
+- Post-implementation: guarantee line-trace + adversarial loop, OCR pass at 0
+  undispositioned findings, then PR (owner merges).
+
+## 5. Residuals
+
+New, named (D2-residual, §1): an in-band continuation failure that is
+permanent (e.g. an expired cursor) keeps a retry affordance that cannot
+succeed — the page read carries no failure class, so the container cannot
+distinguish it from a transient failure; the retryable default is the honest
+treatment. The do-not-reflag list (#379 `retargetKeys`, #380
+unfenced-deletion) is untouched.
