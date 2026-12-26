@@ -462,7 +462,7 @@ it("IT-CONSOLE-402-017: resynced content persists through the next snapshot save
   expect(persisted.messages.some((m) => m.resyncMarker === true)).toBe(true);
 });
 
-it("IT-CONSOLE-402-018: truncated completeness renders the incomplete-history note AND invalidates exact-key skip — known keys append too (kubernaut#2908 CodeRabbit finding C)", async () => {
+it("IT-CONSOLE-402-018: truncated completeness stitches by exact key — known keys SKIP, unknown keys append keyed, the incomplete note renders (kubernaut#2908 amendment 3aeb1a76b, receipt IT-AF-2903-OWNER-007)", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",
     messages: [
@@ -470,17 +470,31 @@ it("IT-CONSOLE-402-018: truncated completeness renders the incomplete-history no
       { id: "m2", role: "agent", text: "live part one", timestamp: 2, serverMessageId: "mid-tie-0", serverTime: "2026-12-21T09:45:00Z" },
     ],
   });
-  // A truncated window splits the tie group: the surviving later part
-  // carries the earlier part's key (the collision). Exact-key skip would
-  // drop it — the truncated rule appends it instead.
-  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: [ apiEvent({ message_id: "mid-tie-0", text: "later surviving part (key collided with live part one)" }), apiEvent({ message_id: "mid-9", text: "genuinely new turn" }), ], }))));
+  // The amendment makes a truncated page's message_id a genuine identity
+  // (stable across reads with different tail sizes): mid-tie-0 here IS the
+  // snapshot's live part one, not a renumbered tie-group survivor — exact
+  // key skip is valid, and the visible duplication the truncated⇒unkeyed
+  // append caused is the defect (pre-fix: the keysInvalid remnant appended
+  // this copy).
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: [ apiEvent({ message_id: "mid-tie-0", text: "recorded copy of live part one (must skip)" }), apiEvent({ message_id: "mid-9", text: "genuinely new turn" }), ], }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
-  await waitFor(() => expect(screen.getByText("later surviving part (key collided with live part one)")).toBeInTheDocument());
-  expect(screen.getByText("genuinely new turn")).toBeInTheDocument();
-  // The snapshot's live copy is still present (appended, not replaced).
+  await waitFor(() => expect(screen.getByText("genuinely new turn")).toBeInTheDocument());
+  // The known key SKIPS: the tail copy never renders; the snapshot's own
+  // live copy stays (stream > snapshot > tail).
+  expect(screen.queryByText("recorded copy of live part one (must skip)")).not.toBeInTheDocument();
   expect(screen.getByText("live part one")).toBeInTheDocument();
+  // The truncated note still renders: the window cut events, and the floor
+  // cannot recover them until backward paging exists (AU-2/AU-3 honesty).
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
-  expect(screen.getByText(/may repeat what is already shown/i)).toBeInTheDocument();
+  // The appended event RETAINS key + serverTime (a genuine identity under
+  // the amendment; R2's floor residual is bounded by the complete-pair
+  // invariant).
+  const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys) throw new Error("key derivation unavailable in test environment");
+  const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { messages: Array<{ text?: string; serverMessageId?: string; serverTime?: string }> };
+  const appended = persisted.messages.find((m) => m.text === "genuinely new turn");
+  expect(appended?.serverMessageId).toBe("mid-9");
+  expect(appended?.serverTime).toBe("2026-12-21T10:00:00Z");
 });
 
 it("IT-CONSOLE-402-019: pre-change recorded append renders the overlap-possible note (D7, plan-amended pre-change mode)", async () => {
@@ -526,13 +540,23 @@ it("IT-CONSOLE-402-021: a mid-read New-conversation rotation fences the delayed 
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
-it("IT-CONSOLE-402-020: pre-change + truncated renders the INCOMPLETE-HISTORY note — the only combination where keys are stripped yet the mode is recorded (round-2 hygiene finding 7)", async () => {
+it("IT-CONSOLE-402-020: pre-change + truncated appends KEYED, serverTime-stamped recorded content — the stamps survive the save (mode escalation + the R2 floor residual; round-2 hygiene finding 7)", async () => {
   await seedSnapshot();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-x", text: "recorded tail past the window cut" })], }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("recorded tail past the window cut")).toBeInTheDocument());
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
   expect(screen.getByText(/Content may repeat what is already shown/i)).toBeInTheDocument();
+  // Truncated appends keep their identity (the amendment's stability
+  // guarantee) — pre-fix: the keysInvalid strip deleted BOTH fields, so
+  // mode escalation lost the key and the next mount's floor never saw the
+  // stamp.
+  const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys) throw new Error("key derivation unavailable in test environment");
+  const persisted = JSON.parse(String(localStorage.getItem(keys.snapshot))) as { messages: Array<{ text?: string; serverMessageId?: string; serverTime?: string }> };
+  const appended = persisted.messages.find((m) => m.text === "recorded tail past the window cut");
+  expect(appended?.serverMessageId).toBe("mid-x");
+  expect(appended?.serverTime).toBe("2026-12-21T10:00:00Z");
 });
 
 it("IT-CONSOLE-402-031: a send that COMPLETED during the pending read fences the merge (CodeRabbit Major: the streaming fence cannot see a finished send)", async () => {
