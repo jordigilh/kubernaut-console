@@ -1,0 +1,53 @@
+# Implementation Plan: #425 — Relax truncated-page stitching to exact-key (kubernaut#2908 amendment 3aeb1a76b)
+
+**Status: PLANNED — awaiting owner ratification on the issue.**
+
+## 0. Contract of record
+
+| Artifact | Value |
+|---|---|
+| Upstream amendment | kubernaut#2908 (MERGED) spec amendment `3aeb1a76b`: dropped-head offset counting makes replayed tie-group `message_id`s **stable across reads with different tail sizes**; end-to-end receipt `IT-AF-2903-OWNER-007` |
+| Console baseline | `origin/main` `47a40fe` (post-#449 #429-fold, post-#458 audit-paging) |
+| Preflight | The stitch block (`useChat.ts:2360-2476`) and its cells (`ChatOwner.resync.test.tsx` 018/020) are byte-stable since the #447 combed rebuild; #449 touched `console/` validators only, #458 touched audit-live paging only — the relaxation applies against the same shape `e370b62` authored |
+
+The amendment removes the failure mode `e370b62` defended against: the tail window can still split a same-timestamp tie group, but the surviving part now keeps its own stable identity across reads — a `message_id` on a truncated page names the same event a complete re-read would name. Keys on truncated pages are genuine identities; the truncated⇒unkeyed-append rule is over-conservative (it causes visible duplication exact-key stitching would prevent, and the tightened truncated semantics — out-of-order floor cases now return `truncated=true` — produce more such appends).
+
+## 1. Outcome
+
+Truncated pages stitch by exact `message_id` exactly like complete pages: unknown keys append (with `serverMessageId` AND `serverTime` retained), known keys keep the snapshot copy (stream > snapshot > tail). The `keysInvalid` strip, its comment block, and the `result.completeness !== "truncated"` guards on `seenOutside`/`seen` retire. The incomplete-history note still renders on truncated pages (the window cut events; the floor cannot recover them until backward paging exists). The serverTime floor stays bounded by the unchanged complete-pair invariant.
+
+## 2. Decisions (each grounded)
+
+| # | Decision | Evidence |
+|---|---|---|
+| R1 | **Truncated pages use the same exact-key discrimination as complete pages.** `seenOutside` (useChat.ts:2380) drops the `&& result.completeness !== "truncated"` conjunct; `keysInvalid` (:2417) and the strip block (:2453-2456) retire; `seen` becomes `exact ? <set> : undefined`. The in-updater skip domain stays ALL previous messages (restored or live-stamped) — the merge stays idempotent. | Issue scope bullet 1; amendment `3aeb1a76b` |
+| R2 | **No floor-semantics change.** Appended truncated events keep their stamps like complete-page appends; the floor's complete-pair invariant (D3/D5, `useChat.ts:2187-2212`) already bounds the next mount's `after` floor, and the stability guarantee makes a truncated stamp a genuine identity — the strip's original rationale (floor advancing past a mis-named event) is void. | Issue: "serverTime floor remains bounded by the complete-pair invariant (unchanged)" |
+| R3 | **The comment block citing kubernaut#2908 finding C is replaced, not appended**: the truncated-page comment now states the amendment (stable ids, `3aeb1a76b` / `IT-AF-2903-OWNER-007`) in the first line. The eviction-guard (:2360-2377), marker-position (:2459-2470), and PURE-updater (:2385-2399) comments are untouched. | e370b62 rationale retire (issue scope bullet 2) |
+| R4 | **No wording change.** The incomplete-history note's fixed text ("Some earlier progress … may repeat what is already shown") stays: it remains honest for pre-change mode (whole-tail append) and for a later complete re-read rendering the cut part adjacent to shown content. No note/marker/outcome surface changes. | Issue: "the incomplete-history note still renders" |
+
+## 3. Architecture (files touched)
+
+| File | Change |
+|---|---|
+| `packages/ui-core/src/hooks/useChat.ts` | Retire the truncated-page key invalidation: two guard conjuncts + `keysInvalid` + strip block; comment block rewritten per R3. Net-negative diff. |
+| `packages/ui-core/src/components/ChatOwner.resync.test.tsx` | `IT-CONSOLE-402-018` rewritten: exact mode + truncated ⇒ known key SKIPS (snapshot copy stays, no duplication), unknown key appends keyed, note renders. `IT-CONSOLE-402-020` rewritten: pre-change + truncated ⇒ append RETAINS `serverMessageId`/`serverTime` (persist-side assertion), note renders. Both RED pre-fix. |
+| Other files | None. Complete-page stitching, seam marker, provenance stamping, adapter, and store are untouched (non-goals). |
+
+## 4. Test plan (discriminating cells)
+
+- **IT-CONSOLE-402-018 (rewrite, RED pre-fix):** bridge snapshot holds `mid-tie-0` (live copy); truncated page carries `mid-tie-0` (same event, stable id) + `mid-9`. Pre-fix: both append (keys stripped) → duplicated `mid-tie-0` text. Post-fix: the snapshot's live copy stays, the tail's `mid-tie-0` copy SKIPS, `mid-9` appends; the incomplete-history note renders. The named line-level defect: a keysInvalid remnant silently duplicates an event whose identity is stable.
+- **IT-CONSOLE-402-020 (rewrite, RED pre-fix):** pre-change snapshot + truncated page ⇒ the appended event persists WITH `serverMessageId` and `serverTime` (persist-side assertion via `deriveChatHistoryKeys`, the 033 pattern). Pre-fix: both fields stripped → assertion fails. The named line-level defect: the strip still buried a genuine identity (mode escalation and floor contributions lost).
+- **Regression sweep:** the full `ChatOwner.resync` + `useChat` + store suites; no other cells change (033/034 eviction cells unaffected — budget logic untouched; 031/032/021 fences unaffected).
+
+Control objectives pinned in the cells' comments: AU-2/AU-3 (audit-trail fidelity of stitched history), AC-6 restated for truncated pages (exact-key is the mode in EITHER completeness).
+
+## 5. Acceptance criteria
+
+- [ ] AC-1: A truncated page stitches by exact key in both modes: known keys keep the snapshot copy, unknown keys append with key + serverTime retained (IT-402-018/020).
+- [ ] AC-2: The incomplete-history note renders on truncated pages; no other note/outcome/marker behavior changes.
+- [ ] AC-3: The serverTime floor keeps its complete-pair invariant (no floor-logic lines change).
+- [ ] AC-4: Full resync/store suites green, eslint 0 errors, `tsc -b` zero new-error files vs main baseline.
+
+## 6. Gates
+
+UT/IT suites (`ChatOwner.resync.test.tsx`, `useChat.test.ts`, store suites) ≥90% changed lines/branches; eslint 0 errors; `tsc -b` clean vs baseline; OCR pass at 0 undispositioned findings pre-push; owner merges.
