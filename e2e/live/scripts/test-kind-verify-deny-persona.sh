@@ -35,11 +35,19 @@ printf '%s\n{"access_token":"${ACCESS_TOKEN}"}\n200' ''
 exit 0
 EOF
 
-# kubectl stub: can-i answers from the answer file the test prepares.
+# kubectl stub: can-i answers from the answer file the test prepares,
+# mimicking the real contract — stdout "yes"/exit 0, stdout "no"/exit 1
+# (the script reads stdout, not the exit code, but the stub must not mask
+# a regression to exit-code-dependent parsing), error → stderr + exit 1.
 cat >"${WORK}/bin/kubectl" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >"${WORK}/kubectl-argv.txt"
-[[ -f "${WORK}/can-i-answer.txt" ]] && { cat "${WORK}/can-i-answer.txt"; exit 0; }
+if [[ -f "${WORK}/can-i-answer.txt" ]]; then
+  answer="\$(cat "${WORK}/can-i-answer.txt")"
+  printf '%s\n' "\$answer"
+  [[ "\$answer" == yes ]] && exit 0
+  exit 1
+fi
 echo "stub kubectl: no answer file" >&2
 exit 1
 EOF
