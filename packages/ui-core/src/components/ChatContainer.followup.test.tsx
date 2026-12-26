@@ -562,6 +562,10 @@ describe("UT-CONSOLE-397-010b: the armed-but-unpublished window disables the sen
 });
 
 describe("UT-CONSOLE-406-004: ADR-014 Rev 1 rule 6 — the approval side card renders on the panel, never in the popover", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it("popover mount suppresses the side card (marker-independent decision surface); the panel mount keeps it", () => {
     const approval = {
       name: "kubernaut-system/rar-mode",
@@ -593,7 +597,6 @@ describe("UT-CONSOLE-406-004: ADR-014 Rev 1 rule 6 — the approval side card re
     );
     expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
-    cleanup();
   });
 });
 

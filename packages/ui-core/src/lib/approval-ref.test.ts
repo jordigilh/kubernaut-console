@@ -65,7 +65,11 @@ describe("verifyApprovalRefAgainstApprovalsList", () => {
     // matching approval establishes the approval EXISTS — NOT that it
     // belongs to this decision. No cross-source join disambiguates here.
     const items = [listItem("rr-1", "rar-first"), listItem("rr-1", "rar-second")];
-    expect(verifyApprovalRefAgainstApprovalsList("rr-1", items)).toEqual({ rarName: "rar-first" });
+    // The list read's ordering is non-contractual: assert EXISTENCE and
+    // membership, never which item the navigation pick landed on.
+    const result = verifyApprovalRefAgainstApprovalsList("rr-1", items);
+    expect(result).not.toBeNull();
+    expect(["rar-first", "rar-second"]).toContain(result!.rarName);
   });
 
   it("UT-CONSOLE-406-015: a null parentRequestId on a list row is 'not supplied', never a match", () => {
