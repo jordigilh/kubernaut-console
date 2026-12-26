@@ -2362,8 +2362,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // cap keeps the NEWEST CHAT_HISTORY_MAX_MESSAGES entries at save,
         // so an unbounded tail append (a full tail is the cap itself) would
         // let one ordinary restore evict every original entry and the seam
-        // marker — including the last bridge pair — and repeated unkeyed
-        // tails would displace originals without advancing the saved read
+        // marker — including the last bridge pair — and repeated pre-change
+        // tails (keyless appends; exact-mode re-reads are zero-delta) would
+        // displace originals without advancing the saved read
         // floor. Server content is RE-READABLE; evicted browser-only
         // content is not — the asymmetry the guard enforces. The append is
         // bounded to the cap budget the pre-existing entries leave: the
@@ -2388,11 +2389,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // is allocated ONCE outside the updater; the updater only indexes.
         // The marker's display timestamp is likewise computed OUTSIDE (Date.now()
         // inside an updater is impure under double-invocation).
-        // Index mapping (gate round): projectedIds[i] serves unknown[i] (the
-        // projections index their own loop counter) and the LAST slot is the
-        // marker's dedicated id — when unknown ⊂ ordered (exact-mode skips),
-        // the ordered-allocated ids the projections never consumed are simply
-        // unused, never aliased.
+        // Index mapping (gate round): the ids are mere unique tokens — the
+        // projections consume a TAIL SLICE of projectedIds sized to
+        // unknownCapped (exact-mode skips can shrink it below ordered) and
+        // the LAST slot is the marker's dedicated id; the ordered-allocated
+        // ids the projections never consumed are simply unused, never
+        // aliased.
         const projectedIds = ordered.map(() => nextId());
         projectedIds.push(nextId());
         const markerId = projectedIds[projectedIds.length - 1]!;
