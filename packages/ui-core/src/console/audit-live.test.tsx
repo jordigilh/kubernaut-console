@@ -608,3 +608,77 @@ describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced r
     // UT-033b's bound-walk timeout).
   }, 20_000);
 });
+
+// UT-CONSOLE-419-005/006/009: continuation-shape contract pins (plan §1 D1)
+// — event-found on a rejected shape keeps the page's own status; the mirror
+// shape (cursor without hasMore) is terminal; a whitespace-only cursor is a
+// rejected shape, not a continuation. Control objectives: FedRAMP AU-2/AU-3,
+// AC-6, SOC2 CC6.1, OWASP ASVS V4/V5.1.
+describe("UT-CONSOLE-419-005: event-found on a rejected-shape page keeps the page's own status (F2 pin)", () => {
+  it("scan loop: hasMore:true with no cursor → event renders, no Partial coercion", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: undefined,
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-r") },
+    }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-r-0", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText("Event ID: evt-r-0")).toBeVisible());
+    expect(screen.getByText("Actor: operator-b")).toBeVisible();
+    expect(screen.queryByText(/Partial/)).toBeNull();
+    expect(adapter.read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("UT-CONSOLE-419-006: mirror shape — a usable cursor without hasMore is terminal (has_more is the sole authority)", () => {
+  it("trail loop: no Load-more, no rejected-shape note, no Partial", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: false,
+      nextCursor: "cur-2",
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-m") },
+    }));
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText("Event ID: evt-m-0")).toBeVisible());
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/without a usable continuation cursor/)).toBeNull();
+    expect(screen.queryByText(/Partial/)).toBeNull();
+  });
+
+  it("scan loop: absence is definitive — missing, never unavailable", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: false,
+      nextCursor: "cur-2",
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-m") },
+    }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/not among the records/)).toBeVisible());
+  });
+});
+
+describe("UT-CONSOLE-419-009: a whitespace-only cursor is a rejected shape (D1 trim gate)", () => {
+  it("trail loop: honest incompleteness note, no affordance, no cursor read issued", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: " ",
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-w") },
+    }));
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    expect(adapter.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("scan loop: fails closed to unavailable, never a definitive missing", async () => {
+    const adapter = adapterWith(async () => page({
+      hasMore: true,
+      nextCursor: " ",
+      lifecycle: { correlationId: "corr-1", caseId: "case-1", events: fullEvents("evt-w") },
+    }));
+    render(<AuditEventLiveScreen route={parseConsoleRoute("/audit/events/evt-absent", "?correlation=corr-1")!} adapter={adapter} />);
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
+    expect(screen.queryByText(/not among the records/)).toBeNull();
+  });
+});
