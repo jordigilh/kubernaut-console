@@ -619,7 +619,8 @@ describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced r
     let readCount = 0;
     const fullWith = (first: AuditEventRecord, prefix: string) => [
       first,
-      ...Array.from({ length: 199 }, (_, i) => ({ ...event, id: `${prefix}-${i}`, time: "2026-02-01T09:00:00Z" })),
+      // #420: first + (AUDIT_PAGE_SIZE - 1) = exactly one full page.
+      ...Array.from({ length: AUDIT_PAGE_SIZE - 1 }, (_, i) => ({ ...event, id: `${prefix}-${i}`, time: "2026-02-01T09:00:00Z" })),
     ];
     const adapter = adapterWith(async () => {
       readCount += 1;
@@ -643,7 +644,7 @@ describe("UT-CONSOLE-397-035: consumer-side dedup across pages (insert-induced r
     await waitFor(() => expect(screen.getByText("Event ID: evt-p3-1")).toBeVisible(), { timeout: 10_000 });
     expect(screen.getAllByText("Event ID: evt-1").length).toBe(1);
     expect(adapter.read).toHaveBeenLastCalledWith("corr-1", { limit: AUDIT_PAGE_SIZE });
-    // The trail renders three full pages (600 events) in jsdom — under
+    // The trail renders three full pages (3 × AUDIT_PAGE_SIZE events) in jsdom — under
     // parallel-worker load the wall clock exceeds the 5s default (mirrors
     // UT-033b's bound-walk timeout).
   }, 20_000);

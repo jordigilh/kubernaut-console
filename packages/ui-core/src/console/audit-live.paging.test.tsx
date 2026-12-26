@@ -295,8 +295,8 @@ describe("UT-CONSOLE-419-007: bound × short 100th page — the short-page note 
     expect(screen.queryByText(/Paging bound reached/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
-    // 99 full pages (19,800) + the short 100th (50) — kept, not discarded.
-    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "19850");
+    // 99 full pages (99 × AUDIT_PAGE_SIZE) + the short 100th (50) — kept, not discarded.
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", String(99 * AUDIT_PAGE_SIZE + 50));
     expect(adapter.read).toHaveBeenCalledTimes(100);
     // The file's walk convention: 100 pages under parallel-worker load exceed
     // the 5s default (same rationale as UT-033 above).
