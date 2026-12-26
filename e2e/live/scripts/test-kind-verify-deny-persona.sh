@@ -177,9 +177,10 @@ case "\$mode" in
   admin) u="kubernetes-admin" ;;
   prefixed) u="oidc:\$name" ;;
   multisegment) u="system:serviceaccount:kube-system:\$name" ;;
+  emptyprefix) u=":\$name" ;;
 esac
 case "\$mode" in
-  ok|admin|prefixed|multisegment)
+  ok|admin|prefixed|multisegment|emptyprefix)
     u_json="\$(printf '%s' "\$u" | jq -Rrs @json)"
     if [[ "\$mode" == "admin" ]]; then
       printf '{"status":{"userInfo":{"username":%s,"extra":{"credential-id":["X509ClientCert"]}}}}' "\$u_json"
@@ -288,6 +289,11 @@ echo "==> whoami multi-segment identity (serviceaccount shape) -> attribution fa
 echo multisegment >"${WORK}/whoami-mode.txt"
 if run_script 'e2e-apifrontend-secret'; then fail "a multi-segment identity passed the preflight"; fi
 grep -q 'not positively attributable to the deny persona' "${WORK}/stderr.txt" || fail "multi-segment identity reported the wrong failure: $(cat "${WORK}/stderr.txt")"
+
+echo "==> whoami empty-prefix identity (:<user>) -> attribution failure"
+echo emptyprefix >"${WORK}/whoami-mode.txt"
+if run_script 'e2e-apifrontend-secret'; then fail "an empty-prefix identity passed the preflight"; fi
+grep -q 'not positively attributable to the deny persona' "${WORK}/stderr.txt" || fail "empty-prefix identity reported the wrong failure: $(cat "${WORK}/stderr.txt")"
 
 echo "==> 401 from the token endpoint -> fail-closed, reported as auth failure"
 cat >"${WORK}/bin/curl" <<EOF

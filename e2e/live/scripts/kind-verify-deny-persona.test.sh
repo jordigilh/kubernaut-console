@@ -665,6 +665,18 @@ run_case "whoami mixed-separator prefix rejected" 1 "not positively attributable
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
+# 8g5. EMPTY prefix segments are rejected (boundary of the option-B
+#      tightening): ':<user>' and '/<user>' carry no prefix at all and
+#      must not pass attribution.
+run_case "whoami empty colon prefix rejected" 1 "not positively attributable to the deny persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE=":reader-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami empty slash prefix rejected" 1 "not positively attributable to the deny persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="/reader-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
 # 8h. whoami payload without a username: fail-closed, never assumed.
 run_case "whoami no username" 1 "carries no username" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=nousername KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"

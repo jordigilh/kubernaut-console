@@ -265,7 +265,9 @@ is_attributed() {
     */"$e") pre="${u%/"$e"}" ;;
     *) return 1 ;;
   esac
-  [[ "$pre" != *:* && "$pre" != */* ]]
+  # A prefix segment must be non-empty (':<user>' carries no prefix) and
+  # contain no further ':' or '/'.
+  [[ -n "$pre" && "$pre" != *:* && "$pre" != */* ]]
 }
 if is_attributed "${WHOAMI_USER}" "${DENY_USERNAME}"; then
   echo "✅ deny persona is reader-only (create refused) — attributed as ${WHOAMI_USER} — M-10 will run"
