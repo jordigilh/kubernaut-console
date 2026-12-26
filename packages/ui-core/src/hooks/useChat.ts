@@ -142,7 +142,7 @@ export interface ApprovalRequest {
 
 export interface ApprovalResolution {
   name: string;
-  decision: "Approved" | "Rejected" | "Expired";
+  decision: "Approved" | "Rejected" | "Expired" | "Cancelled";
   decidedBy?: string;
   decidedAt?: string;
   decisionMessage?: string;
@@ -173,7 +173,7 @@ export function isApprovalResolution(data: unknown): data is ApprovalResolution 
   if (!isRecord(data)) return false;
   return (
     typeof data.name === "string" &&
-    (data.decision === "Approved" || data.decision === "Rejected" || data.decision === "Expired")
+    (data.decision === "Approved" || data.decision === "Rejected" || data.decision === "Expired" || data.decision === "Cancelled")
   );
 }
 

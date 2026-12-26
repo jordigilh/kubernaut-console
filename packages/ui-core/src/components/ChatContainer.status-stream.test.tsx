@@ -2242,6 +2242,318 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
+  // #406 round 4 (owner ruling — content precedence): the fresh read is the
+  // fresher SERVER record; when it reports a DECIDED state it supplies BOTH
+  // the offer state AND the content (decision + decided_by attribution),
+  // even while the same-name marker still carries an earlier round's
+  // stamped resolution — the marker is history and stays untouched
+  // (AC-12/CC6.1/ASVS V5.1: the server read is the authority; AU-3: the
+  // read's attribution must not be lost). Decision values outside the wire
+  // enum keep marker-pairing as the named residual.
+  it.each([
+    {
+      cell: "UT-CONSOLE-406-049",
+      summary: "a DIFFERENT decision — the read's record renders, never the stale marker resolution",
+      readDecision: "Approved",
+      readDecidedBy: "reviewer@acme.com",
+      expected: "Approved by reviewer@acme.com",
+    },
+    {
+      cell: "UT-CONSOLE-406-050",
+      summary: "the SAME decision — the read's attribution renders over the marker's",
+      readDecision: "Rejected",
+      readDecidedBy: "reviewer@acme.com",
+      expected: "Rejected by reviewer@acme.com",
+    },
+    {
+      cell: "UT-CONSOLE-406-054",
+      summary: "an UNMAPPED decision value keeps marker-pairing — the marker's resolution renders",
+      readDecision: "Paused",
+      readDecidedBy: "reviewer@acme.com",
+      expected: "Rejected by operator@console",
+    },
+  ])("$cell: F1 content precedence — $summary", async ({ readDecision, readDecidedBy, expected }) => {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let readSeq = 0;
+    const read = (decision: string, decidedBy: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          name: "rar-binding",
+          namespace: "kubernaut-system",
+          review_token: `v${readSeq}:` + "aa".repeat(32),
+          reason: "Production approval required",
+          confidence: 0.95,
+          confidence_level: "High",
+          required_by: new Date(Date.now() + 300_000).toISOString(),
+          decision,
+          decided_by: decidedBy,
+        }) }],
+      },
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        return Promise.resolve(readSeq === 1 ? read("Pending", "") : read(readDecision, readDecidedBy));
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      // Round 1: the RAR is requested and decided on this turn — the marker
+      // carries the stamped resolution. The re-arm below writes NO new
+      // marker, so round 1's resolution is what the fresh read supersedes.
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-binding",
+          confidence: 0.95,
+          confidenceLevel: "High",
+          reason: "Re-armed same-name RAR",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] } },
+        metadata: { type: "approval_request" },
+      });
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-binding",
+          decision: "Rejected",
+          decidedBy: "operator@console",
+        }) }] } },
+        metadata: { type: "approval_request_resolved" },
+      });
+      opts.onComplete?.();
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(readSeq).toBe(1);
+
+    // Re-arm: the RR executes and re-enters AwaitingApproval for the SAME
+    // RAR — the fresh read lands while the marker still carries round 1's
+    // stamped "Rejected by operator@console".
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readSeq).toBe(2));
+
+    // The card renders the precedence winner for BOTH offer state and content.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    await waitFor(() => {
+      expect(screen.getByText((_, element) =>
+        element?.tagName === "SMALL" && element.textContent === expected,
+      )).toBeInTheDocument();
+    });
+  });
+
+  // #406 round 4: the read's own record renders for every DECIDED wire
+  // value. Cancelled is a terminal RAR decision on the server's CRD
+  // contract (kubernaut#2615), so it maps onto the resolution view like
+  // Approved/Rejected/Expired; the camelCase `decidedBy` spelling maps like
+  // every sibling field (owner parity ruling F2 — AU-3 attribution).
+  it.each([
+    {
+      cell: "UT-CONSOLE-406-051",
+      summary: "a camelCase decidedBy payload maps the read's attribution",
+      decision: "Approved",
+      decidedByFields: { decidedBy: "reviewer@acme.com" },
+      expected: "Approved by reviewer@acme.com",
+    },
+    {
+      cell: "UT-CONSOLE-406-052",
+      summary: "a Cancelled read resolves the card from the read's record",
+      decision: "Cancelled",
+      decidedByFields: { decided_by: "kubernaut-system" },
+      expected: "Cancelled by kubernaut-system",
+    },
+  ])("$cell: $summary", async ({ decision, decidedByFields, expected }) => {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let readSeq = 0;
+    const read = (readDecision: string, decidedBy: { decidedBy?: string; decided_by?: string }) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          name: "rar-binding",
+          namespace: "kubernaut-system",
+          review_token: `v${readSeq}:` + "aa".repeat(32),
+          reason: "Production approval required",
+          confidence: 0.95,
+          confidence_level: "High",
+          required_by: new Date(Date.now() + 300_000).toISOString(),
+          decision: readDecision,
+          ...decidedBy,
+        }) }],
+      },
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        return Promise.resolve(readSeq === 1 ? read("Pending", {}) : read(decision, decidedByFields));
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(readSeq).toBe(1);
+
+    // Decided elsewhere during the executing window: the fresh read reports
+    // the server's record and the card renders resolved from it.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readSeq).toBe(2));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    await waitFor(() => {
+      expect(screen.getByText((_, element) =>
+        element?.tagName === "SMALL" && element.textContent === expected,
+      )).toBeInTheDocument();
+    });
+  });
+
+  // #406 round 4: F1 precedence does not over-apply — a resolution stamped
+  // AFTER the read landed (identity differs from the one the read observed)
+  // is the NEWER fact and still decides the card (the 044 standing pin's
+  // ordering, probed at a DECIDED read).
+  it("UT-CONSOLE-406-053: a resolution stamped after a DECIDED read is the newer fact — the marker's resolution renders", async () => {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let streamOpts: { onEvent?: (event: unknown) => void } | undefined;
+    let readSeq = 0;
+    const read = (decision: string, decidedBy: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          name: "rar-binding",
+          namespace: "kubernaut-system",
+          review_token: `v${readSeq}:` + "aa".repeat(32),
+          reason: "Production approval required",
+          confidence: 0.95,
+          confidence_level: "High",
+          required_by: new Date(Date.now() + 300_000).toISOString(),
+          decision,
+          decided_by: decidedBy,
+        }) }],
+      },
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        return Promise.resolve(readSeq === 1 ? read("Pending", "") : read("Approved", "reviewer@acme.com"));
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      streamOpts = opts;
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(readSeq).toBe(1);
+
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readSeq).toBe(2));
+
+    // The read's own record renders first (no marker resolution existed
+    // when the read landed)…
+    await waitFor(() => {
+      expect(screen.getByText((_, element) =>
+        element?.tagName === "SMALL" && element.textContent === "Approved by reviewer@acme.com",
+      )).toBeInTheDocument();
+    });
+
+    // …then the live resolution lands AFTER the read — the newer fact.
+    await act(async () => {
+      streamOpts!.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-binding",
+          decision: "Rejected",
+          decidedBy: "jane.doe@acme.com",
+        }) }] } },
+        metadata: { type: "approval_request_resolved" },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByText((_, element) =>
+        element?.tagName === "SMALL" && element.textContent === "Rejected by jane.doe@acme.com",
+      )).toBeInTheDocument();
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
   // #295 (e2e-live run 48421450723, attempts 2 AND 3 — a real, reproducible
   // race, not a flake): the autonomous kubernaut_remediate chat turn ends
   // ~300ms after the RR's AwaitingApproval transition; if the /a2a/status

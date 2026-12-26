@@ -84,7 +84,7 @@ const RESTORED_READ_ONLY_ERROR = "This conversation was restored from this brows
 // Wire `decision` values that map onto the card's resolution view; other
 // decided values keep the marker-pairing behavior.
 function toResolutionDecision(decision: string): ApprovalResolution["decision"] | undefined {
-  return decision === "Approved" || decision === "Rejected" || decision === "Expired" ? decision : undefined;
+  return decision === "Approved" || decision === "Rejected" || decision === "Expired" || decision === "Cancelled" ? decision : undefined;
 }
 
 // #295 (autonomous approval-pickup race, e2e-live run 48421450723): the
@@ -1834,11 +1834,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }
   }, [clearConversation, setError]);
 
-  // #406: the side card's resolution — the card's OFFER state derives from
-  // the verified fresh read (the server is the authority, AC-12/CC6.1/ASVS
-  // V5.1); the transcript marker's stamped resolution supplies the audit
-  // content. The name must match so a marker can never surface another
-  // RAR's resolution.
+  // #406: the side card's resolution — the FRESHER server record supplies
+  // both the offer state and the content (AC-12/CC6.1/ASVS V5.1: the server
+  // read is the authority; AU-3: the read's attribution must not be lost).
+  // The name must match so a marker can never surface another RAR's
+  // resolution; the transcript marker itself is history and stays untouched.
   const sideCardResolution = useMemo(() => {
     if (sideCardApproval === null) return undefined;
     const newestMarker = messages.findLast((m) => m.approvalRef?.ref === sideCardApproval.name);
@@ -1854,14 +1854,23 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // nothing about decided-ness: the marker's resolution governs.
     const readDecision = sideCardApproval.decision;
     if (readDecision !== undefined && readDecision !== "Pending") {
-      // A DECIDED read renders resolved: the marker's resolution when one
-      // matches, else the read's own server record (decided elsewhere —
-      // the marker carries no resolution of its own).
-      if (markerResolution !== undefined) return markerResolution;
-      const decision = toResolutionDecision(readDecision);
-      return decision === undefined
-        ? undefined
-        : { name: sideCardApproval.name, decision, decidedBy: sideCardApproval.decidedBy };
+      // A DECIDED read renders resolved from the READ's own server record
+      // (decision + decided_by) whenever the read is the fresher fact — it
+      // postdates the marker's stamped resolution (identity with the one
+      // the read observed at landing) or no resolution is stamped at all
+      // (decided elsewhere). A resolution stamped AFTER the read is the
+      // newer fact; a decision value outside the wire enum renders nothing
+      // and keeps marker-pairing.
+      const readIsFresher = markerResolution === undefined
+        || (sideCardReadObservedResolution?.name === sideCardApproval.name
+          && sideCardReadObservedResolution.resolution === markerResolution);
+      if (readIsFresher) {
+        const decision = toResolutionDecision(readDecision);
+        if (decision !== undefined) {
+          return { name: sideCardApproval.name, decision, decidedBy: sideCardApproval.decidedBy };
+        }
+      }
+      return markerResolution;
     }
     if (readDecision === "Pending") {
       if (markerResolution !== undefined && sideCardReadObservedResolution?.name === sideCardApproval.name && sideCardReadObservedResolution.resolution === markerResolution) {

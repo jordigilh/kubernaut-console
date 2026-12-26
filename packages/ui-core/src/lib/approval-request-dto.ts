@@ -60,6 +60,6 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     // Empty string is the CRD's stored "no decision" value (the tool DTO
     // maps it to "Pending"); normalize both spellings to undefined.
     decision: ((data.decision as string) || undefined),
-    decidedBy: ((data.decided_by as string) || undefined),
+    decidedBy: ((data.decided_by as string) || (data.decidedBy as string) || undefined),
   };
 }
