@@ -137,7 +137,13 @@ retired tail (none do today).
   not a side effect.
 - No re-litigation of the round-5/10 rejected-shape decisions (now D1).
 
-### 3.3 Cells (UT-CONSOLE-419-*, audit-live.test.tsx unless noted)
+### 3.3 Cells (UT-CONSOLE-419-*)
+
+419-001..004 and 419-007/008 (and 419-006's trailIncomplete half) live in
+`audit-live.paging.test.tsx` — the stub harness is required for the
+`trailIncomplete` seam (data-incomplete), the same reason the round-5/10
+rejected-shape cells use it. The remaining cells live in `audit-live.test.tsx`
+with the real screens.
 
 | Cell | Pins | Discriminating failure |
 |---|---|---|

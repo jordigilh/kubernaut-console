@@ -55,6 +55,10 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
   // race) — paging stops defensively rather than trusting hasMore as the sole
   // stop signal. boundHit retires Load-more at the 100-page bound. The paging
   // note is rendered outside the hasMore conditional (round-4 finding 1).
+  // #419 D2: the drift stop also sets pagingStopped — the state means "the
+  // continuation affordance is retired" (defensive short-page stop, bound,
+  // or the authoritative drift stop), with the setter's class named at the
+  // setter site.
   const [pagingStopped, setPagingStopped] = useState(false);
   const [boundHit, setBoundHit] = useState(false);
   const [pagingNote, setPagingNote] = useState<string | undefined>();
@@ -97,10 +101,13 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
     try {
       const result = await adapter.read(correlationId, { cursor, limit: AUDIT_PAGE_SIZE });
       if (current !== revision.current) return;
-      // A failed continuation keeps the already-loaded events and the prior
-      // page's continuation; only the error is surfaced (honest paging) —
-      // except an authorization failure or an authoritative not-found, which
-      // replace the read: denied records must stop being displayed (AC-6).
+      // A failed continuation keeps the already-loaded events and — for the
+      // TRANSIENT class (unavailable, transport) — the prior page's
+      // continuation; only the error is surfaced (honest paging) — except an
+      // authorization failure or an authoritative not-found, which replace
+      // the read: denied records must stop being displayed (AC-6). The drift
+      // stop below is also authoritative: it retires the continuation (#419
+      // D2) because a retry can never honestly succeed.
       if (cursor && !result.lifecycle) {
         if (result.status === "forbidden" || result.status === "missing") {
           setMoreError(undefined);
@@ -278,8 +285,9 @@ export function AuditTrailLiveScreen({ route, adapter }: { route: ConsoleRoute; 
           {pagingNote && (
             // Grounded round-8: role="status" (polite) — the note names an
             // informational stop condition, not an actionable failure; the
-            // assertive "alert" live region stays reserved for the
-            // retryable continuation error (WCAG 4.1.3 / AU-2 presentation).
+            // assertive "alert" live region carries the actionable errors
+            // (the retryable continuation failure AND the #419 authoritative
+            // drift stop, WCAG 4.1.3 / AU-2 presentation).
             <p role="status" className="kn-audit-paging-note">{pagingNote}</p>
           )}
           {/* #419 D1 documented equivalents: the raw nextCursor reads in the

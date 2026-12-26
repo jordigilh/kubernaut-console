@@ -139,6 +139,9 @@ describe("UT-CONSOLE-397-033: trail paging bound — loop-appropriate honesty", 
 // affordance); transient failures keep it; forbidden/missing replace the
 // read. The stub harness is required for the trailIncomplete seam
 // (data-incomplete), same reason as the round-5/round-10 cells above.
+// Control objectives: FedRAMP AU-2/AU-3 (honest incompleteness and restart
+// guidance), AC-6 (denied records stop being displayed), SOC2 CC6.1,
+// OWASP ASVS V4/V5.1.
 describe("UT-CONSOLE-419-001: drift continuation failure retires the dead affordance (D2 authoritative class)", () => {
   it("ready prior page: alert keeps restart guidance, NO retry tail, Load-more retired, events kept, incomplete true, status not coerced", async () => {
     let call = 0;
@@ -184,12 +187,14 @@ describe("UT-CONSOLE-419-001: drift continuation failure retires the dead afford
 describe("UT-CONSOLE-419-002: resubmitting the query after a drift stop restarts cleanly (GREEN fix-guard)", () => {
   it("a fresh load resets the paging disciplines: drift alert gone, fresh trail replaces the kept events", async () => {
     let call = 0;
-    const adapter: AuditLifecycleAdapter = { read: vi.fn(async () => {
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async (): Promise<AuditLifecyclePageRead> => {
       call += 1;
       if (call === 1) return { ...fullPage(1), total: 201 };
       if (call === 2) return { ...fullPage(2), total: 202 };
-      // The resubmit lands on a fresh consistent trail (total now 202).
-      return { ...fullPage(3), hasMore: false, nextCursor: undefined, total: 202 };
+      // The resubmit lands on a fresh trail that OFFERS a continuation — a
+      // latched pagingStopped would keep the button retired (the cell's
+      // discriminating surface; a terminal page cannot discriminate).
+      return { ...fullPage(3), hasMore: true, nextCursor: "cur-4", total: 202 };
     }) };
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
     fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
@@ -202,7 +207,11 @@ describe("UT-CONSOLE-419-002: resubmitting the query after a drift stop restarts
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument(), { timeout: 10_000 });
     // Fresh trail: page-3 events replace the kept page-1 events (no latch, no append).
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
-    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    // The disciplines reset: the fresh page's continuation is LIVE again —
+    // the button-visibility assertion is the discriminator (a latched
+    // pagingStopped keeps it retired); data-incomplete pins the state.
+    expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible();
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
   });
 });
 
@@ -248,6 +257,7 @@ describe("UT-CONSOLE-419-004: forbidden continuation replaces the read and retir
 
 // UT-CONSOLE-419-007/008: bound-edge precedence (plan §1 D3) — short-page
 // stop and rejected shape at the 100th page, where existing cells never walk.
+// Control objectives: FedRAMP AU-2/AU-3, SOC2 CC6.1, OWASP ASVS V4/V5.1.
 describe("UT-CONSOLE-419-007: bound × short 100th page — the short-page note wins over the bound copy", () => {
   it("short 100th page with a continuation: short-page note, no bound copy, Load-more retired, incomplete true, 100 reads", async () => {
     let readCount = 0;
@@ -274,7 +284,9 @@ describe("UT-CONSOLE-419-007: bound × short 100th page — the short-page note 
     // 99 full pages (19,800) + the short 100th (50) — kept, not discarded.
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "19850");
     expect(adapter.read).toHaveBeenCalledTimes(100);
-  });
+    // The file's walk convention: 100 pages under parallel-worker load exceed
+    // the 5s default (same rationale as UT-033 above).
+  }, 30_000);
 });
 
 describe("UT-CONSOLE-419-008: bound × rejected shape at the 100th page — the rejected-cursor note, never the bound copy", () => {
@@ -302,5 +314,26 @@ describe("UT-CONSOLE-419-008: bound × rejected shape at the 100th page — the 
     expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
     expect(adapter.read).toHaveBeenCalledTimes(100);
+    // The file's walk convention: 100 pages under parallel-worker load exceed
+    // the 5s default (same rationale as UT-033 above).
+  }, 30_000);
+});
+
+// UT-CONSOLE-419-006 (trail-half pin, stub harness): the mirror shape is
+// TERMINAL — the cursor is ignored (has_more is the sole authority), so the
+// trail is complete. The real-screen half lives in audit-live.test.tsx; this
+// half exists for the trailIncomplete seam the real screen surfaces only
+// through followup-typed events. Control objectives: AU-2, SOC2 CC6.1.
+describe("UT-CONSOLE-419-006: mirror shape — trailIncomplete is false (stub seam)", () => {
+  it("a usable cursor without hasMore leaves the trail complete", async () => {
+    const mirror: AuditLifecyclePageRead = { ...fullPage(1), hasMore: false, nextCursor: "cur-2" };
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async () => mirror) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-status", "ready"));
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "false");
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/without a usable continuation cursor/)).toBeNull();
   });
 });
