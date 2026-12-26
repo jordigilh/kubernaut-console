@@ -127,8 +127,13 @@ fi
   echo "stub kubectl: KUBECONFIG is not a file: \$KUBECONFIG" >&2
   exit 3
 }
-if grep -qE '"(token|username|password)"|client-certificate|client-key|"exec"' "\$KUBECONFIG" 2>/dev/null; then
+grep -qE '"(token|username|password)"|client-certificate|client-key|"exec"' "\$KUBECONFIG" 2>/dev/null
+_grep_st=\$?
+if [[ \$_grep_st -eq 0 ]]; then
   echo "stub kubectl: bearer-only kubeconfig carries client credential keys: \$KUBECONFIG" >&2
+  exit 3
+elif [[ \$_grep_st -gt 1 ]]; then
+  echo "stub kubectl: cannot inspect the bearer-only kubeconfig (grep exit \$_grep_st): \$KUBECONFIG" >&2
   exit 3
 fi
 # Snapshot the validated bearer kubeconfig: the script deletes it on exit,

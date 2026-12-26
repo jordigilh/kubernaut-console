@@ -99,12 +99,16 @@ chmod +x "$BIN/curl"
 #     admin kubeconfig); pins --minify --flatten -o json. KCTL_CFGVIEW
 #     modes: serve (the admin kubeconfig JSON WITH client-certificate-data /
 #     client-key-data — the shadowing credential the bearer build must
-#     strip, served from KCTL_HUB_VIEW), fail (stderr + exit 1 — pipeline
-#     error), nocluster (valid JSON, empty clusters — sanity-check failure).
+#     strip, served from KCTL_HUB_VIEW), fail (kubectl stderr + exit 1 —
+#     pipeline error), jqfail (invalid JSON, kubectl exit 0 — the jq half
+#     of the pipeline error), nocluster (valid JSON, empty clusters —
+#     sanity-check failure).
 #   auth can-i — pins the exact verb/resource and --token; KUBECONFIG must
 #     be a file that is NOT the hub kubeconfig and carries no client
 #     credential keys (JSON key syntax — "token:" can never match "token":
-#     in JSON). KCTL_CANI modes: no / yes / err / empty / unauth.
+#     in JSON). KCTL_CANI modes: no / yes / err / empty / unauth /
+#     errcapsword (stderr mentions Unauthorized without kubectl's
+#     parenthesized shape).
 #   auth whoami — pins --token AND -o json; the same bearer-isolation pins.
 #     KCTL_WHOAMI modes: ok (username = the case's LIVE_E2E_DENY_USERNAME,
 #     JSON-encoded via jq -Rrs @json), admin (kubernetes-admin + X509
@@ -167,8 +171,13 @@ fi
   echo "stub kubectl: KUBECONFIG is not a file: ${KUBECONFIG}" >&2
   exit 3
 }
-if grep -qE "\"(token|username|password)\"|client-certificate|client-key|\"exec\"" "${KUBECONFIG}" 2>/dev/null; then
+grep -qE "\"(token|username|password)\"|client-certificate|client-key|\"exec\"" "${KUBECONFIG}" 2>/dev/null
+_grep_st=$?
+if [[ $_grep_st -eq 0 ]]; then
   echo "stub kubectl: bearer-only kubeconfig carries client credential keys: ${KUBECONFIG}" >&2
+  exit 3
+elif [[ $_grep_st -gt 1 ]]; then
+  echo "stub kubectl: cannot inspect the bearer-only kubeconfig (grep exit ${_grep_st}): ${KUBECONFIG}" >&2
   exit 3
 fi
 token_ok=0
@@ -366,14 +375,11 @@ stdin_log_matches() {
 run_case() {
   local name="$1" expected="$2" fragment="$3"; shift 3
   local stdin_fragment="" not_fragment=""
-  if [[ "${1:-}" == "--not" ]]; then
-    [[ $# -ge 2 ]] || { echo "run_case ${name}: --not needs a fragment" >&2; exit 2; }
-    not_fragment="$2"; shift 2
-  fi
-  if [[ "${1:-}" == "--stdin" ]]; then
-    [[ $# -ge 2 ]] || { echo "run_case ${name}: --stdin needs a fragment" >&2; exit 2; }
-    stdin_fragment="$2"; shift 2
-  fi
+  while [[ "${1:-}" == "--not" || "${1:-}" == "--stdin" ]]; do
+    [[ $# -ge 2 ]] || { echo "run_case ${name}: ${1} needs a fragment" >&2; exit 2; }
+    if [[ "$1" == "--not" ]]; then not_fragment="$2"; else stdin_fragment="$2"; fi
+    shift 2
+  done
   local -a envs=("${DENY_ENV[@]}")
   if [[ "${1:-}" == "--no-deny-env" ]]; then envs=(); shift; fi
   [[ "${1:-}" == "--" ]] && shift
@@ -681,6 +687,13 @@ run_case "whoami empty slash prefix rejected" 1 "not positively attributable to 
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
+# 7c. run_case option order: --stdin may follow --not (the option loop
+#     takes both in any order; pre-fix the --not clause was silently
+#     skipped in that order). Empty --stdin fragment: no stdin assert.
+run_case "run_case option order (--stdin after --not)" 2 "M-10" \
+  --stdin "" --not "zzz-never-in-output" -- -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
+
 # 8b2. A non-auth tool error whose stderr MENTIONS the word
 #      "Unauthorized" without kubectl's parenthesized shape must fall to
 #      the tool-error branch, NOT the OIDC upstream-gap cause.
@@ -786,6 +799,10 @@ self_check "whoami without -o json" 3 "need -o json" \
   env KUBECONFIG="$BEARER_OK_KC" kubectl auth whoami --token="wiring-pin-token"
 self_check "whoami without --token" 3 "without a non-empty --token" \
   env KUBECONFIG="$BEARER_OK_KC" kubectl auth whoami -o json
+printf '%s' '{"users":[{"name":"deny-persona","user":{}}]}' > "$WORK/unreadable-bearer.json"
+chmod 000 "$WORK/unreadable-bearer.json"
+self_check "can-i with unreadable kubeconfig" 3 "cannot inspect the bearer-only kubeconfig" \
+  env KUBECONFIG="$WORK/unreadable-bearer.json" kubectl "${CANI_ARGS[@]}" --token="wiring-pin-token"
 
 # 18. Harness self-test (F2): the stdin-transport assertion compares byte for
 # byte — a stdin log carrying the expected body PLUS trailing garbage fails

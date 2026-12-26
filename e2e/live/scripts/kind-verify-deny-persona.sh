@@ -171,7 +171,7 @@ trap 'rm -f "${BEARER_KUBECONFIG}" "${BUILD_STDERR_FILE}" "${CAN_I_STDERR_FILE}"
 # can-i): the hub cannot authenticate the persona's token — the demo
 # lane's kind apiserver has no OIDC authenticator yet.
 upstream_gap_error() {
-  echo "::error::deny persona preflight: the hub cannot authenticate the deny persona's token (Unauthorized) — the demo lane's kind apiserver carries no OIDC authenticator yet (upstream kubernaut demo-lane OIDC + audience wiring; #459 option B: fail-closed, no skip-with-receipt)" >&2
+  echo "::error::deny persona preflight: the hub cannot authenticate the deny persona's token (Unauthorized) — most likely the demo lane's kind apiserver carries no OIDC authenticator yet (upstream kubernaut demo-lane OIDC + audience wiring); any authentication rejection fails closed here (#459 option B: no skip-with-receipt)" >&2
   exit 1
 }
 
@@ -201,10 +201,10 @@ build_bearer_kubeconfig() {
   fi
   # Sanity check the BUILT kubeconfig: a view that served no cluster
   # leaves nothing to probe. Its own message, distinct from the pipeline
-  # error above (the pipeline succeeded, but stderr is reported, not
-  # assumed empty — kubectl can warn on a zero-exit run).
-  if ! jq -er '.clusters[0].cluster.server // empty' "${BEARER_KUBECONFIG}" >/dev/null 2>&1; then
-    echo "::error::deny persona preflight: the built bearer-only kubeconfig carries no cluster server (sanity check; config-view stderr: '${build_stderr}') — cannot probe the writer posture" >&2
+  # error above; the sanity jq's own diagnostics are captured too (an
+  # unparseable build reports jq's parse error, not a bare label).
+  if ! jq -er '.clusters[0].cluster.server // empty' "${BEARER_KUBECONFIG}" >>"${BUILD_STDERR_FILE}" 2>&1; then
+    echo "::error::deny persona preflight: the built bearer-only kubeconfig carries no cluster server (sanity check; stderr: '$(cat "${BUILD_STDERR_FILE}")') — cannot probe the writer posture" >&2
     exit 1
   fi
 }
