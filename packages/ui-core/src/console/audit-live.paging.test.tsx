@@ -27,6 +27,10 @@ vi.mock("./audit-screen", async (importOriginal) => {
       data-status={read?.status ?? "none"}
       data-events={read?.lifecycle?.events.length ?? 0}
       data-incomplete={String(trailIncomplete ?? false)}
+      // #419 (CodeRabbit 5058970019): identity seams — a count-only
+      // assertion cannot prove stale records were replaced.
+      data-first-id={read?.lifecycle?.events[0]?.id ?? "none"}
+      data-last-id={read?.lifecycle?.events[read.lifecycle.events.length - 1]?.id ?? "none"}
     />
   );
   return { ...actual, AuditTrailScreen: AuditTrailScreenStub };
@@ -187,6 +191,13 @@ describe("UT-CONSOLE-419-001: drift continuation failure retires the dead afford
 describe("UT-CONSOLE-419-002: resubmitting the query after a drift stop restarts cleanly (GREEN fix-guard)", () => {
   it("a fresh load resets the paging disciplines: drift alert gone, fresh trail replaces the kept events", async () => {
     let call = 0;
+    const freshPage3 = [
+      // Fresh identities lead the resubmit page — a stale-kept trail would
+      // still lead with page-1 ids (CodeRabbit 5058970019).
+      ...Array.from({ length: 199 }, (_, i) => event(`evt-p3-${i}`)),
+      // The re-served page-1 id exercises the dedup reset: retained once.
+      event("evt-1-0"),
+    ];
     const adapter: AuditLifecycleAdapter = { read: vi.fn(async (): Promise<AuditLifecyclePageRead> => {
       call += 1;
       if (call === 1) return { ...fullPage(1), total: 201 };
@@ -194,7 +205,7 @@ describe("UT-CONSOLE-419-002: resubmitting the query after a drift stop restarts
       // The resubmit lands on a fresh trail that OFFERS a continuation — a
       // latched pagingStopped would keep the button retired (the cell's
       // discriminating surface; a terminal page cannot discriminate).
-      return { ...fullPage(3), hasMore: true, nextCursor: "cur-4", total: 202 };
+      return { ...fullPage(3), lifecycle: { correlationId: "corr-1", caseId: "case-1", events: freshPage3 }, hasMore: true, nextCursor: "cur-4", total: 202 };
     }) };
     render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
     fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
@@ -205,8 +216,11 @@ describe("UT-CONSOLE-419-002: resubmitting the query after a drift stop restarts
     fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
     await waitFor(() => expect(adapter.read).toHaveBeenCalledTimes(3), { timeout: 10_000 });
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument(), { timeout: 10_000 });
-    // Fresh trail: page-3 events replace the kept page-1 events (no latch, no append).
+    // Fresh trail REPLACES the kept page-1 events (identity, not count —
+    // CodeRabbit 5058970019) and the dedup reset retains the re-served id.
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-first-id", "evt-p3-0");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-last-id", "evt-1-0");
     // The disciplines reset: the fresh page's continuation is LIVE again —
     // the button-visibility assertion is the discriminator (a latched
     // pagingStopped keeps it retired); data-incomplete pins the state.
