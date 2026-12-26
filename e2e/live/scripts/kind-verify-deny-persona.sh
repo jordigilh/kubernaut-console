@@ -37,8 +37,9 @@
 #   LIVE_E2E_DENY_USERNAME=<user> LIVE_E2E_DENY_PASSWORD=<pass> \
 #     LIVE_E2E_DENY_CLIENT_SECRET=<secret> \
 #     kind-verify-deny-persona.sh --hub-kubeconfig <kc> --keycloak-url <url>
-#   (the credentials are env-borne, never argv — owner disposition
-#   2026-12-23; the workflow exports them at the job level)
+#   (the persona pair is exported at the job level; the direct-grant
+#   secret is scoped to the preflight step — owner disposition
+#   2026-12-23 for the env-borne pattern, CodeRabbit review for the split)
 set -euo pipefail
 
 # The usage window is anchored, not line-numbered: it spans the whole

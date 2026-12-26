@@ -29,12 +29,15 @@ run and #448's acceptance run.
    `client_id=kubernaut-apifrontend` + `client_secret`, both inside the
    curl `--data @-` stdin body (off curl's argv, extending the #437
    pattern that already carries username/password there).
-2. The secret arrives via job-level env `LIVE_E2E_DENY_CLIENT_SECRET`
-   (repo-variable overridable with the fixture-pinned default
-   `e2e-apifrontend-secret`, same shape as the env-borne deny
-   credentials after #451); the script fails closed (usage) if it is
-   unset. No console-side realm-fixture change; the console client's
-   no-direct-grants posture stays untouched.
+2. The secret arrives via step-level env on the preflight step
+   (`LIVE_E2E_DENY_CLIENT_SECRET`; repo-variable overridable with the
+   fixture-pinned default `e2e-apifrontend-secret`, same shape as the
+   env-borne deny credentials after #451) — step-scoped per the
+   CodeRabbit exposure finding: only the preflight needs it, and job
+   env would reach every step including release-triggered runs. The
+   script fails closed (usage) if it is unset. No console-side
+   realm-fixture change; the console client's no-direct-grants posture
+   stays untouched.
 3. Header comment for verification 1 updated to name the direct-grant
    client so the drift message stays diagnosable.
 
@@ -44,13 +47,21 @@ Step 3 (`kubectl auth can-i --token=…`) has never executed green. The demo
 lane's kind apiserver (`kind-fullpipeline-config.yaml` at the pinned ref)
 carries NO OIDC authenticator — apiserver OIDC patching is fleet-only
 (`patchAPIServerForOIDC`, `fleet_e2e.go`). Whether the demo hub
-authenticates ANY Keycloak-issued token is therefore unproven. The fix
-rides a dispatched e2e-live run on the branch:
+authenticates ANY Keycloak-issued token is therefore unproven. The
+lane's trust model runs e2e-live only from refs/heads/main (receipt:
+dispatch run 51905842329 rejected the feature-branch ref at the pins
+step), so the probe rides the FIRST dispatched run from main after
+this PR merges (workspace_flip=true, same shape as run 51894603885):
 
 - can-i answers `no` → writer refusal verified, done.
 - can-i errors (401/empty stdout) → the preflight's fail-closed `*`
   branch fires → STOP; escalate the audience/authentication question to
   the owner on #459 rather than broadening the fix.
+
+Until that probe reports, the preflight is fail-closed by construction
+(the `*` branch pins it): a hub that cannot authenticate the token
+fails the run loudly before the journey — never a silent pass — so
+merging cannot manufacture a false-qualification.
 
 ## Acceptance cells
 
@@ -76,9 +87,9 @@ rides a dispatched e2e-live run on the branch:
 - `bash e2e/live/scripts/test-kind-verify-deny-persona.sh` green
   (RED→GREEN receipt quoted in the PR).
 - `tsc -b` / eslint untouched (no TS delta).
-- Dispatched e2e-live run on the branch reaches past preflight step 1
-  (the 401 class is gone); the can-i step's outcome recorded on #459
-  either way.
+- Dispatched e2e-live run from main (post-merge, workspace_flip=true)
+  reaches past preflight step 1 (the 401 class is gone); the can-i
+  step's outcome recorded on #459 either way.
 
 ## Residuals
 
