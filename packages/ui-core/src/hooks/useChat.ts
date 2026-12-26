@@ -2359,11 +2359,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const ordered = [...(result.events ?? [])].sort(compareTranscriptEvents);
         // EVICTION GUARD (CodeRabbit Major, #447 review): the resync must
         // never EVICT pre-existing browser-only history. The store's count
-        // cap keeps the NEWEST CHAT_HISTORY_MAX_MESSAGES entries at save,
-        // so an unbounded tail append (a full tail is the cap itself) would
+        // cap bounds the save to CHAT_HISTORY_MAX_MESSAGES entries, so an
+        // unbounded tail append (a full tail is the cap itself) would
         // let one ordinary restore evict every original entry and the seam
         // marker — including the last bridge pair — and repeated pre-change
-        // tails (keyless appends; exact-mode re-reads are zero-delta) would
+        // tails (a pre-change snapshot carries no read floor) would
         // displace originals without advancing the saved read
         // floor. Server content is RE-READABLE; evicted browser-only
         // content is not — the asymmetry the guard enforces. The append is
@@ -2423,10 +2423,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
           if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
           // When the guard WITHHELD the oldest tail events locally, the
-          // kept events' pair must not advance the next mount's floor past
-          // them: strip it (both halves — pair-atomicity) so the floor
-          // stays at the restored max and a re-read reaches the withheld
-          // events again; known keys skip on that re-read. The floor may
+          // kept events' pair must not advance the next mount's floor
+          // past them: strip it (both halves — pair-atomicity) so the
+          // floor stays at the restored max and a re-read re-fetches the
+          // withheld events. The floor may
           // advance past server-CUT events (the owner-dispositioned
           // residual) — never past locally-withheld ones.
           const withheldLocally = unknown.length > appendBudget;

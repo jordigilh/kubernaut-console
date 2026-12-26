@@ -872,7 +872,7 @@ describe("CodeRabbit review: fence-first sweeps and limits", () => {
     expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
   });
 
-  it("load rejects oversized payloads and trims over-count snapshots to the newest window", () => {
+  it("load rejects oversized payloads and trims over-count snapshots to the cap", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     // Valid JSON with a MULTIBYTE draft: the payload is under the byte cap
     // in UTF-16 code units but over it in UTF-8 bytes, proving the check is
@@ -3263,19 +3263,18 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(trimmedRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     expect(trimmedRestored!.messages.some((m) => m.serverMessageId !== undefined)).toBe(false);
 
-    // The TRIM-EDGE pair (gate round: the extremes were pinned, the
-    // boundary itself was not): a pair at index 5 of MAX+5 — the OLDEST
-    // slot that SURVIVES the trim — retains its provenance. The TRIMMED
-    // side of the same boundary (gate round): a pair at index 4 — the
-    // NEWEST slot the trim EVICTS — re-derives to UNSTAMPED.
-    const edgeMessages: ChatMessage[] = bulkMessages("edge", CHAT_HISTORY_MAX_MESSAGES + 5);
-    edgeMessages[5] = { ...edgeMessages[5]!, serverMessageId: "mid-edge", serverTime: VALID_TIME };
+    // All-keyed: the trim evicts the OLDEST KEYED entries; the newest
+    // pairs survive with the stamp.
+    const edgeMessages: ChatMessage[] = bulkMessages("edge", CHAT_HISTORY_MAX_MESSAGES + 5).map((m, i) => ({ ...m, serverMessageId: `mid-edge-${i}`, serverTime: VALID_TIME }));
     write007(base007(edgeMessages, { stitchingProvenance: "bridge" }));
     const edgeRestored = store.load();
     expect(edgeRestored).not.toBeNull();
     expect(edgeRestored!.stitchingProvenance).toBe("bridge");
-    expect(edgeRestored!.messages.some((m) => m.serverMessageId === "mid-edge")).toBe(true);
+    expect(edgeRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(edgeRestored!.messages.some((m) => m.serverMessageId === "mid-edge-4")).toBe(false);
+    expect(edgeRestored!.messages.some((m) => m.serverMessageId === `mid-edge-${CHAT_HISTORY_MAX_MESSAGES + 4}`)).toBe(true);
 
+    // A LONE pair anywhere in an over-cap snapshot is sacrificed first.
     const evictedEdgeMessages: ChatMessage[] = bulkMessages("evict-edge", CHAT_HISTORY_MAX_MESSAGES + 5);
     evictedEdgeMessages[4] = { ...evictedEdgeMessages[4]!, serverMessageId: "mid-evict-edge", serverTime: VALID_TIME };
     write007(base007(evictedEdgeMessages, { stitchingProvenance: "bridge" }));
@@ -3284,16 +3283,13 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(evictedEdgeRestored!.stitchingProvenance).toBeUndefined();
     expect(evictedEdgeRestored!.messages.some((m) => m.serverMessageId === "mid-evict-edge")).toBe(false);
 
-    // The RETAINED-pair case (gate round: the probe only covered full
-    // eviction): a pair INSIDE the newest window survives the trim — the
-    // provenance is retained and exact mode arms WITH its floor.
     const retainedMessages: ChatMessage[] = bulkMessages("keep", CHAT_HISTORY_MAX_MESSAGES + 5);
     retainedMessages[retainedMessages.length - 1] = { ...retainedMessages[retainedMessages.length - 1]!, serverMessageId: "mid-kept", serverTime: VALID_TIME };
     write007(base007(retainedMessages, { stitchingProvenance: "bridge" }));
     const retainedRestored = store.load();
     expect(retainedRestored).not.toBeNull();
-    expect(retainedRestored!.stitchingProvenance).toBe("bridge");
-    expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(true);
+    expect(retainedRestored!.stitchingProvenance).toBeUndefined();
+    expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(false);
   });
   it("UT-CONSOLE-402-007d: the count-cap and byte-cap eviction stamping", async () => {
     // The COUNT-CAP EVICTION boundary (gate round): a save whose only
@@ -3351,14 +3347,8 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(byteRestored!.stitchingProvenance).toBe("bridge");
     expect(byteRestored!.messages.some((m) => m.serverMessageId === "mid-byte")).toBe(true);
 
-    // The byte-path MESSAGE-TRIM stage (gate round: the draft-shrink stage
-    // alone was exercised): a save whose serialized bulk exceeds the cap
-    // with a MINIMAL draft forces the message-trim loop. The bulk is
-    // KEYED (#425: the trim evicts oldest-KEYED-first — with keyless bulk
-    // the single keyed pair would go FIRST under the replayability
-    // preference, the #425-pinned opposite of this probe's shape) and the
-    // distinct pair sits at the NEWEST end so it SURVIVES the trim.
-    // The byte path's THIRD stage (text-truncate) is probed after this one.
+    // The bulk is KEYED so the distinct pair at the NEWEST end survives
+    // the replayability trim.
     const trimStore = createChatHistoryStore({ keys, storage, now: clock });
     const bulkyMessages = Array.from({ length: 60 }, (_, i) => message({ id: `bulk-${i}`, text: "y".repeat(8192), timestamp: i, serverMessageId: `mid-bulk-${i}`, serverTime: VALID_TIME }));
     bulkyMessages.push(message({ id: "pair-newest", serverMessageId: "mid-trim-byte", serverTime: VALID_TIME, timestamp: 10_000 }));
@@ -3428,6 +3418,73 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // carries NO pair, so the snapshot lands UNSTAMPED — the honest
     // outcome, not an omission.
     expect(truncateRaw.stitchingProvenance).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-425-002: save-side count-cap eviction prefers SERVER-KEYED messages — browser-only originals survive count pressure", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const originals = Array.from({ length: 40 }, (_, i) => message({ id: `c-orig-${i}`, text: `orig ${i}`, timestamp: i }));
+    const keyed = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 30 }, (_, i) => message({ id: `c-keyed-${i}`, text: `keyed ${i}`, timestamp: 100 + i, serverMessageId: `mid-c-${i}`, serverTime: VALID_TIME }));
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...originals, ...keyed], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const saved = raw.messages ?? [];
+    expect(saved.length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_MESSAGES);
+    for (const original of originals) {
+      expect(saved.some((m) => m.id === original.id)).toBe(true);
+    }
+    expect(saved.some((m) => m.id === "c-keyed-0")).toBe(false);
+    expect(saved.some((m) => m.id === `c-keyed-${keyed.length - 1}`)).toBe(true);
+  });
+
+  it("UT-CONSOLE-425-003: restore-side count-cap eviction prefers SERVER-KEYED messages too — reader and drawer discovery share the trim window", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const originals = Array.from({ length: 40 }, (_, i) => msg007({ id: `r-orig-${i}`, text: `r orig ${i}`, timestamp: i }));
+    const keyed = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 25 }, (_, i) => msg007({ id: `r-keyed-${i}`, text: `r keyed ${i}`, timestamp: 100 + i, serverMessageId: `mid-r-${i}`, serverTime: VALID_TIME }));
+    write007(base007([...originals, ...keyed], { stitchingProvenance: "bridge" }));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    const restoredIds = new Set(restored!.messages.map((m) => m.id));
+    for (const original of originals) {
+      expect(restoredIds.has(original.id)).toBe(true);
+    }
+    expect(restoredIds.has("r-keyed-0")).toBe(false);
+    expect(restoredIds.has(`r-keyed-${keyed.length - 1}`)).toBe(true);
+    expect(restored!.messages.length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.stitchingProvenance).toBe("bridge");
+  });
+
+  it("UT-CONSOLE-425-004: the byte loop's oversized-paste boundary — a keyless entry ALONE over the cap truncates in place; at or under the cap the preference keeps it intact", () => {
+    // Range (b): the paste's text alone exceeds the byte cap — eviction
+    // can never preserve it, so it is truncated in place FIRST and no
+    // keyed pair is sacrificed for it.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyed = Array.from({ length: 20 }, (_, i) => message({ id: `p-keyed-${i}`, text: "k".repeat(4 * 1024), timestamp: i, serverMessageId: `mid-p-${i}`, serverTime: VALID_TIME }));
+    const paste = message({ id: "p-paste", text: "z".repeat(300 * 1024), timestamp: 100 });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyed, paste], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const saved = raw.messages ?? [];
+    expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+    expect(raw.stitchingProvenance).toBe("bridge");
+    expect(saved.filter((m) => m.serverMessageId !== undefined).length).toBe(keyed.length);
+    const savedPaste = saved.find((m) => m.id === "p-paste") as { text?: string } | undefined;
+    expect(savedPaste).toBeDefined();
+    expect((savedPaste?.text ?? "").length).toBeLessThan(paste.text.length);
+    expect(savedPaste?.text).toContain("[message truncated to fit browser storage limits]");
+
+    // Range (a): the paste FITS beside the rest after keyed eviction —
+    // the preference applies (keyed sacrificed first, re-readable), and
+    // the paste survives INTACT.
+    const storeA = createChatHistoryStore({ keys, storage, now: clock });
+    const keyedA = Array.from({ length: 40 }, (_, i) => message({ id: `a-keyed-${i}`, text: "k".repeat(5 * 1024), timestamp: i, serverMessageId: `mid-a-${i}`, serverTime: VALID_TIME }));
+    const pasteA = message({ id: "a-paste", text: "z".repeat(100 * 1024), timestamp: 1000 });
+    expect(storeA.save({ conversationId: CONVERSATION_A, messages: [...keyedA, pasteA], draft: "", phase: undefined })).toBe(true);
+    const rawA = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const savedA = rawA.messages ?? [];
+    expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+    const savedPasteA = savedA.find((m) => m.id === "a-paste") as { text?: string } | undefined;
+    expect(savedPasteA).toBeDefined();
+    expect(savedPasteA?.text).toBe(pasteA.text);
+    expect(rawA.stitchingProvenance).toBe("bridge");
+    expect(savedA.filter((m) => m.serverMessageId !== undefined).length).toBeLessThan(keyedA.length);
   });
 
   it("UT-CONSOLE-425-001: byte-cap eviction prefers SERVER-KEYED messages — browser-only originals survive byte pressure while any replayable pair remains (CodeRabbit Major, #467)", () => {
