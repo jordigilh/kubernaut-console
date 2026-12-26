@@ -2013,8 +2013,15 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // re-fetches and the card reflects the CURRENT review_token.
   it("UT-CONSOLE-406-045: leaving AwaitingApproval releases the fetch latch — a re-entered AwaitingApproval re-fetches the RAR (fresh review_token)", async () => {
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let readSeq = 0;
     mockCallMcpTool.mockImplementation((toolName: string) => {
-      if (toolName === "kubernaut_get_approval_request") return Promise.resolve(approvalDetailPayload("v1:" + "aa".repeat(32)));
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        // Each read returns its OWN token so the re-bind is observable in
+        // what a decision forwards — never a stale pre-re-arm token.
+        return Promise.resolve(approvalDetailPayload(`v${readSeq}:` + "aa".repeat(32)));
+      }
+      if (toolName === "kubernaut_approve") return Promise.resolve({ result: { status: "approved" } });
       return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
     });
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
@@ -2052,6 +2059,20 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(reads()).toBe(2));
+    // The observable contract, not the call count: a decision after the
+    // re-fetch forwards the CURRENT (re-fetched) review_token binding —
+    // the re-armed request never decides on the stale pre-re-arm token.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+    await waitFor(() => expect(approveCalls).toHaveLength(1));
+    expect(approveCalls[0][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
   });
 
   // #295 (e2e-live run 48421450723, attempts 2 AND 3 — a real, reproducible
