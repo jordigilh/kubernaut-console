@@ -181,24 +181,27 @@ is_unauthorized_shaped() { grep -q 'Unauthorized' <<<"$1"; }
 
 # Build the bearer-only kubeconfig from the hub kubeconfig: keep
 # server + CA, drop every user credential. ."current-context" is quoted —
-# jq lexes the unquoted form as subtraction.
+# jq lexes the unquoted form as subtraction. BOTH pipeline stages write
+# their stderr to the capture file so the error message reports whichever
+# stage failed.
 build_bearer_kubeconfig() {
   set +e
   KUBECONFIG="${HUB_KUBECONFIG}" kubectl config view --minify --flatten -o json 2>"${BUILD_STDERR_FILE}" \
     | jq '.contexts[0].context.user = "deny-persona" | .users = [{"name": "deny-persona", "user": {}}] | ."current-context" = .contexts[0].name' \
-      >"${BEARER_KUBECONFIG}"
+      2>>"${BUILD_STDERR_FILE}" >"${BEARER_KUBECONFIG}"
   local view_status="${PIPESTATUS[0]}" jq_status="${PIPESTATUS[1]}"
   set -e
+  local build_stderr; build_stderr="$(cat "${BUILD_STDERR_FILE}")"
   if [[ "${view_status}" -ne 0 || "${jq_status}" -ne 0 ]]; then
-    local build_stderr; build_stderr="$(cat "${BUILD_STDERR_FILE}")"
     echo "::error::deny persona preflight: cannot build the bearer-only kubeconfig from the hub kubeconfig (kubectl config view / jq pipeline error, stderr: '${build_stderr}') — a tool failure is a preflight failure, never a silent pass" >&2
     exit 1
   fi
   # Sanity check the BUILT kubeconfig: a view that served no cluster
   # leaves nothing to probe. Its own message, distinct from the pipeline
-  # error above (stderr is empty here by construction).
+  # error above (the pipeline succeeded, but stderr is reported, not
+  # assumed empty — kubectl can warn on a zero-exit run).
   if ! jq -er '.clusters[0].cluster.server // empty' "${BEARER_KUBECONFIG}" >/dev/null 2>&1; then
-    echo "::error::deny persona preflight: the built bearer-only kubeconfig carries no cluster server (sanity check; config-view stderr: '') — cannot probe the writer posture" >&2
+    echo "::error::deny persona preflight: the built bearer-only kubeconfig carries no cluster server (sanity check; config-view stderr: '${build_stderr}') — cannot probe the writer posture" >&2
     exit 1
   fi
 }

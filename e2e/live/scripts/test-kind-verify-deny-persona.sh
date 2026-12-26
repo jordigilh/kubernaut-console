@@ -90,8 +90,9 @@ cat >"${WORK}/bin/kubectl" <<EOF
 #!/usr/bin/env bash
 set -u
 HUB_KC="${WORK}/kubeconfig"
+inv="\$*"
 sub=""
-case "\$*" in
+case "\$inv" in
   *"config view"*) sub=cfgview ;;
   *"auth can-i create remediationrequests.kubernaut.ai"*) sub=cani ;;
   *"auth can-i"*)
@@ -133,11 +134,26 @@ fi
 # Snapshot the validated bearer kubeconfig: the script deletes it on exit,
 # so post-run assertions (cluster server, empty user) read the snapshot.
 [[ -f "${WORK}/bearer-snapshot.json" ]] || cp "\$KUBECONFIG" "${WORK}/bearer-snapshot.json"
-case "\$*" in
-  *"--token "*|*"--token="*) ;;
-  *)
-    echo "stub kubectl: \${sub} invoked without a --token" >&2; exit 3 ;;
-esac
+token_ok=0
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    --token)
+      if [[ \$# -ge 2 ]]; then
+        [[ -n "\$2" ]] && token_ok=1
+        shift 2
+      else
+        shift
+      fi ;;
+    --token=*)
+      [[ -n "\${1#--token=}" ]] && token_ok=1
+      shift ;;
+    *) shift ;;
+  esac
+done
+[[ \$token_ok -eq 1 ]] || {
+  echo "stub kubectl: \${sub} invoked without a non-empty --token" >&2
+  exit 3
+}
 if [[ "\$sub" == "cani" ]]; then
   printf 'can-i KUBECONFIG=%s\n' "\$KUBECONFIG" >>"${WORK}/kubectl-calls.log"
   ans="\$(cat "${WORK}/can-i-answer.txt" 2>/dev/null || true)"
@@ -148,8 +164,8 @@ if [[ "\$sub" == "cani" ]]; then
     *) echo "stub kubectl: no answer file" >&2; exit 2 ;;
   esac
 fi
-[[ "\$*" == *"-o json"* ]] || {
-  echo "stub kubectl: whoami contract violated (need -o json): \$*" >&2
+[[ "\$inv" == *"-o json"* ]] || {
+  echo "stub kubectl: whoami contract violated (need -o json): \$inv" >&2
   exit 3
 }
 printf 'whoami KUBECONFIG=%s\n' "\$KUBECONFIG" >>"${WORK}/kubectl-calls.log"
