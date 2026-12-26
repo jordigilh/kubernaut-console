@@ -133,3 +133,174 @@ describe("UT-CONSOLE-397-033: trail paging bound — loop-appropriate honesty", 
     expect(adapter.read).toHaveBeenCalledTimes(100);
   });
 });
+
+// UT-CONSOLE-419-001/002/003/004: failure-mode authority (plan §1 D2) — the
+// drift continuation failure is AUTHORITATIVE (retire the dead-or-unsafe
+// affordance); transient failures keep it; forbidden/missing replace the
+// read. The stub harness is required for the trailIncomplete seam
+// (data-incomplete), same reason as the round-5/round-10 cells above.
+describe("UT-CONSOLE-419-001: drift continuation failure retires the dead affordance (D2 authoritative class)", () => {
+  it("ready prior page: alert keeps restart guidance, NO retry tail, Load-more retired, events kept, incomplete true, status not coerced", async () => {
+    let call = 0;
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async (): Promise<AuditLifecyclePageRead> => {
+      call += 1;
+      // #419 RED shape (observed on main): the drift branch sets only
+      // moreError, so the button + "retry the continuation" tail stay.
+      return call === 1 ? { ...fullPage(1), total: 201 } : { ...fullPage(2), total: 202 };
+    }) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
+    expect(screen.getByRole("alert")).toHaveTextContent(/record count changed while paging/);
+    // The dead affordance is retired and the tail with it (AU-2 honest paging).
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/retry the continuation/);
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-status", "ready");
+  });
+
+  it("stale prior page stays stale through the drift stop — no Partial coercion, no tail leak", async () => {
+    let call = 0;
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async (): Promise<AuditLifecyclePageRead> => {
+      call += 1;
+      return call === 1 ? { ...fullPage(1), status: "stale", total: 201 } : { ...fullPage(2), total: 202 };
+    }) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-status", "stale");
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/retry the continuation/);
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-419-002: resubmitting the query after a drift stop restarts cleanly (GREEN fix-guard)", () => {
+  it("a fresh load resets the paging disciplines: drift alert gone, fresh trail replaces the kept events", async () => {
+    let call = 0;
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async () => {
+      call += 1;
+      if (call === 1) return { ...fullPage(1), total: 201 };
+      if (call === 2) return { ...fullPage(2), total: 202 };
+      // The resubmit lands on a fresh consistent trail (total now 202).
+      return { ...fullPage(3), hasMore: false, nextCursor: undefined, total: 202 };
+    }) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(adapter.read).toHaveBeenCalledTimes(3), { timeout: 10_000 });
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument(), { timeout: 10_000 });
+    // Fresh trail: page-3 events replace the kept page-1 events (no latch, no append).
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-419-003: transient continuation failure KEEPS the affordance + retry tail (D2 transient class)", () => {
+  it("unavailable continuation: button + tail stay, events kept, incomplete true", async () => {
+    let call = 0;
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async (): Promise<AuditLifecyclePageRead> => {
+      call += 1;
+      return call === 1 ? fullPage(1) : { status: "unavailable", message: "The audit lifecycle read is unavailable." };
+    }) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
+    expect(screen.getByRole("alert")).toHaveTextContent(/retry the continuation/);
+    expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible();
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
+  });
+});
+
+describe("UT-CONSOLE-419-004: forbidden continuation replaces the read and retires every discipline (GREEN guard, AC-6)", () => {
+  it("denied continuation: read replaced, events cleared, alert cleared, incomplete false, no affordance", async () => {
+    let call = 0;
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async (): Promise<AuditLifecyclePageRead> => {
+      call += 1;
+      return call === 1 ? fullPage(1) : { status: "forbidden", message: "denied" };
+    }) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+    await waitFor(() => expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-status", "forbidden"));
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "0");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "false");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+  });
+});
+
+// UT-CONSOLE-419-007/008: bound-edge precedence (plan §1 D3) — short-page
+// stop and rejected shape at the 100th page, where existing cells never walk.
+describe("UT-CONSOLE-419-007: bound × short 100th page — the short-page note wins over the bound copy", () => {
+  it("short 100th page with a continuation: short-page note, no bound copy, Load-more retired, incomplete true, 100 reads", async () => {
+    let readCount = 0;
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async () => {
+      readCount += 1;
+      if (readCount === 100) return { ...fullPage(100), lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 50 }, (_, i) => event(`evt-100-${i}`)) } };
+      return fullPage(readCount);
+    }) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    for (let click = 0; click < 99; click += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+      await waitFor(() => expect(adapter.read).toHaveBeenCalledTimes(click + 2), { timeout: 10_000 });
+      if (click < 98) {
+        await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeEnabled(), { timeout: 10_000 });
+      }
+    }
+    await waitFor(() => expect(screen.getByText(/short page despite the offered continuation/)).toBeVisible(), { timeout: 10_000 });
+    expect(screen.queryByText(/Paging bound reached/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
+    // 99 full pages (19,800) + the short 100th (50) — kept, not discarded.
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "19850");
+    expect(adapter.read).toHaveBeenCalledTimes(100);
+  });
+});
+
+describe("UT-CONSOLE-419-008: bound × rejected shape at the 100th page — the rejected-cursor note, never the bound copy", () => {
+  it("100th page hasMore:true with a whitespace-only cursor: rejected note, no bound copy, Load-more retired, incomplete true", async () => {
+    let readCount = 0;
+    const adapter: AuditLifecycleAdapter = { read: vi.fn(async () => {
+      readCount += 1;
+      // Whitespace cursor: discriminates BOTH the note-choice regression and
+      // a trim-gate removal (" " would pass as a continuation pre-#419).
+      return readCount === 100 ? { ...fullPage(100), nextCursor: " " } : fullPage(readCount);
+    }) };
+    render(<AuditTrailLiveScreen route={parseConsoleRoute("/audit")!} adapter={adapter} />);
+    fireEvent.change(screen.getByLabelText("Query by correlation ID"), { target: { value: "corr-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible());
+    for (let click = 0; click < 99; click += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "Load more events" }));
+      await waitFor(() => expect(adapter.read).toHaveBeenCalledTimes(click + 2), { timeout: 10_000 });
+      if (click < 98) {
+        await waitFor(() => expect(screen.getByRole("button", { name: "Load more events" })).toBeEnabled(), { timeout: 10_000 });
+      }
+    }
+    await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible(), { timeout: 10_000 });
+    expect(screen.queryByText(/Paging bound reached/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
+    expect(adapter.read).toHaveBeenCalledTimes(100);
+  });
+});
