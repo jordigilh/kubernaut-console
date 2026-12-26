@@ -195,6 +195,11 @@ describe("UT-CONSOLE-397-002: typed reuse rejection — body surfacing, adopt-an
     fetchMock.mockResolvedValueOnce(new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } }));
     const expired = await client.callTool("kubernaut_followup_query", { rr_id: "rr-42", question: "q2" });
     expect(expired.error).toMatchObject({ code: 404 });
+    // #420 (low, sig 3fa20fe2bbc7ee61): pin the expiry error's MESSAGE too,
+    // not just its existence — the bodiless "{}" 404 normalizes to the
+    // HTTP-derived message (mcp-client normalizeNonOkMcpResult), never a
+    // typed body member the body cannot carry.
+    expect(expired.error?.message).toMatch(/^HTTP 404/);
     expect(fetchMock).toHaveBeenCalledTimes(1); // the one tools/call, no replay
     // Grounded round-5: the reset is proven by its OBSERVABLE effect — a
     // session that was NOT cleared would skip straight to tools/call; the
