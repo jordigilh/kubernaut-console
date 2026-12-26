@@ -543,6 +543,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // or a live approval_request_resolved event) is newer and still decides
   // the card.
   const [sideCardReadObservedResolution, setSideCardReadObservedResolution] = useState<{ name: string; resolution: ApprovalResolution | undefined } | null>(null);
+  const freezeReadObservedResolution = useCallback((rarName: string) => {
+    setSideCardReadObservedResolution({
+      name: rarName,
+      resolution: messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName)?.approvalResolution,
+    });
+  }, []);
   const clearConversation = useCallback(() => {
     // Cancel any pending debounced draft save before clearing: its callback
     // would otherwise write the old transcript under the new conversation id.
@@ -647,10 +653,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // #406 (fresh-read precedence): freeze the same-name marker
       // resolution THIS read observed at landing — sideCardResolution
       // compares against it to know the read postdates the resolution.
-      setSideCardReadObservedResolution({
-        name: approvalData.name,
-        resolution: messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.approvalResolution,
-      });
+      freezeReadObservedResolution(approvalData.name);
       // CodeRabbit full review: a recovered fetch clears exactly the error
       // its own previous failed attempt set — a functional update preserves
       // any newer operation's different error.
@@ -704,7 +707,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setCurrentPhase("decision");
       userScrolledUpRef.current = false;
     });
-  }, [statusPhase, statusMetadata, setMessages, setCurrentPhase, setError, mcpOptions, effectiveRrId, lifecycle, getConversationGeneration, isConversationCurrent, isSameInvestigation]);
+  }, [statusPhase, statusMetadata, setMessages, setCurrentPhase, setError, mcpOptions, effectiveRrId, lifecycle, getConversationGeneration, isConversationCurrent, isSameInvestigation, freezeReadObservedResolution]);
 
   useEffect(() => {
     if (statusPhase && PHASE_MAP[statusPhase]) {
@@ -1360,10 +1363,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
       // #406 (fresh-read precedence): the refresh is a read landing too —
       // freeze the marker resolution it supersedes.
-      setSideCardReadObservedResolution({
-        name: approvalData.name,
-        resolution: messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.approvalResolution,
-      });
+      freezeReadObservedResolution(approvalData.name);
       // #406: the refresh replaces the SIDE CARD content (the reviewer must
       // re-see current content before deciding); the transcript's marker is
       // name-stable and needs no rewrite.
@@ -1372,7 +1372,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       );
       return true;
     },
-    [setSideCardApproval, mcpOptions, lifecycle, isConversationCurrent],
+    [setSideCardApproval, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution],
   );
 
   // CodeRabbit 4981715923 (PR #385): a stale reviewed-content binding must
