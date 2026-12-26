@@ -2242,8 +2242,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #406 round 4 (owner ruling — content precedence): the fresh read is the
-  // fresher SERVER record; when it reports a DECIDED state it supplies BOTH
+  // #406 (content precedence): the fresh read is the fresher SERVER
+  // record; when it reports a DECIDED state it supplies BOTH
   // the offer state AND the content (decision + decided_by attribution),
   // even while the same-name marker still carries an earlier round's
   // stamped resolution — the marker is history and stays untouched
@@ -2303,7 +2303,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     }) => {
       // Round 1: the RAR is requested and decided on this turn — the marker
       // carries the stamped resolution. The re-arm below writes NO new
-      // marker, so round 1's resolution is what the fresh read supersedes.
+      // marker, so the stamped resolution is what the fresh read supersedes.
       opts.onEvent?.({
         kind: "status-update",
         taskId: "t1",
@@ -2353,7 +2353,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(readSeq).toBe(1);
 
     // Re-arm: the RR executes and re-enters AwaitingApproval for the SAME
-    // RAR — the fresh read lands while the marker still carries round 1's
+    // RAR — the fresh read lands while the marker still carries the
     // stamped "Rejected by operator@console".
     await act(async () => {
       statusOpts!.onPhaseChange("Executing", {});
@@ -2374,11 +2374,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #406 round 4: the read's own record renders for every DECIDED wire
+  // #406: the read's own record renders for every DECIDED wire
   // value. Cancelled is a terminal RAR decision on the server's CRD
   // contract (kubernaut#2615), so it maps onto the resolution view like
   // Approved/Rejected/Expired; the camelCase `decidedBy` spelling maps like
-  // every sibling field (owner parity ruling F2 — AU-3 attribution).
+  // every sibling field (AU-3 attribution).
   it.each([
     {
       cell: "UT-CONSOLE-406-051",
@@ -2460,10 +2460,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #406 round 4: F1 precedence does not over-apply — a resolution stamped
+  // #406: fresh-read precedence does not over-apply — a resolution stamped
   // AFTER the read landed (identity differs from the one the read observed)
-  // is the NEWER fact and still decides the card (the 044 standing pin's
-  // ordering, probed at a DECIDED read).
+  // is the NEWER fact and still decides the card.
   it("UT-CONSOLE-406-053: a resolution stamped after a DECIDED read is the newer fact — the marker's resolution renders", async () => {
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let streamOpts: { onEvent?: (event: unknown) => void } | undefined;
