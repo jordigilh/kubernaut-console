@@ -3504,6 +3504,23 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.stitchingProvenance).toBe("bridge");
   });
 
+  it("UT-CONSOLE-425-006: repeated truncation of the same message embeds exactly ONE marker (the refutation probe for the remnant claim)", () => {
+    // The 600KB paste is truncated twice by the byte loop (600→~307→~153
+    // units, each halving re-entering the huge-keyless path). Each cut
+    // lands at half the CONTENT length — strictly below where the previous
+    // iteration's marker sits — so no marker remnant can embed.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyed = Array.from({ length: 10 }, (_, i) => message({ id: `r-keyed-${i}`, text: "k".repeat(4 * 1024), timestamp: i, serverMessageId: `mid-r-${i}`, serverTime: VALID_TIME }));
+    const paste = message({ id: "r-paste", text: "z".repeat(600 * 1024), timestamp: 100 });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyed, paste], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const savedPaste = (raw.messages ?? []).find((m) => m.id === "r-paste") as { text?: string } | undefined;
+    expect(savedPaste).toBeDefined();
+    const marker = "[message truncated to fit browser storage limits]";
+    expect((savedPaste?.text ?? "").split(marker).length - 1).toBe(1);
+    expect(raw.stitchingProvenance).toBe("bridge");
+  });
+
   it("UT-CONSOLE-425-001: byte-cap eviction prefers SERVER-KEYED messages — browser-only originals survive byte pressure while any replayable pair remains (CodeRabbit Major, #467)", () => {
     // Pre-fix: the byte-trim loop dropped the OLDEST message blindly, so
     // the keyless browser-only originals (the oldest entries) were evicted
