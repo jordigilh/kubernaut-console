@@ -1,11 +1,11 @@
 import type { ChatMessage } from "../hooks/useChat";
 
 /**
- * Finds the message that should hold the approval card for a given RAR,
+ * Finds the message that should hold the approval marker for a given RAR,
  * so the caller can update it in place instead of appending a new one.
  *
- * ChatContainer has two independent paths that can each populate an
- * approval card for the same RAR: the chat SSE artifact stream (`useChat.ts`,
+ * ChatContainer has two independent paths that can each populate the
+ * approval marker for the same RAR: the chat SSE artifact stream (`useChat.ts`,
  * "approval_request" event, applied via an in-place update to the current
  * turn's agent message) and a separate status-polling effect that fetches
  * the RAR via `kubernaut_get_approval_request` after an async round trip and
@@ -23,12 +23,14 @@ import type { ChatMessage } from "../hooks/useChat";
  * agent message from the very first `rr_update` SSE event, long before any
  * approval decision), so whichever path resolves first, the other updates
  * that same message in place instead of appending a second one -- and if a
- * message with `approvalRequest` already populated exists there, the caller
+ * message with the marker already populated exists there, the caller
  * skips entirely (idempotent, no-op).
  *
  * `rarName` remains a fallback lookup for messages that never had `rrId`
  * attached to them (predates rrId being set, or came from a source that
- * doesn't set it).
+ * doesn't set it). The convergence key is the approval reference
+ * MARKER (`approvalRef.ref` — the live-rar candidate is the RAR name);
+ * the transcript never carries the approval card itself.
  *
  * Returns the index of the message to update in place, or -1 if a brand
  * new message should be appended (no existing message ties back to this
@@ -43,5 +45,18 @@ export function findApprovalMessageIndex(
     const byRrId = messages.findLastIndex((m) => m.role === "agent" && m.rrId === rrId);
     if (byRrId !== -1) return byRrId;
   }
-  return messages.findIndex((m) => m.approvalRequest?.name === rarName);
+  // findLastIndex (newest) matches the rrId path: a re-armed RAR converges onto the current turn's marker.
+  return messages.findLastIndex((m) => m.approvalRef?.ref === rarName);
+}
+
+/**
+ * RAR-name match across canonical spellings: the status metadata carries
+ * the bare name while a read payload's metadata.name may be
+ * namespace-qualified. Two-way suffix matching covers every mixed form;
+ * different RARs never match (the suffix must be the whole other operand).
+ * ONE definition shared by the denial clear, the watchdog disarm, and the
+ * refresh replace.
+ */
+export function matchesRarName(a: string, b: string): boolean {
+  return a === b || a.endsWith("/" + b) || b.endsWith("/" + a);
 }

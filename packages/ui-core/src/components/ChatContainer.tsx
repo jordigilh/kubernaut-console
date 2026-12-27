@@ -1,6 +1,6 @@
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FRESH_CONTEXT_ERROR, isSettledMergingOutcome, useChatWithSession, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
+import { FRESH_CONTEXT_ERROR, isSettledMergingOutcome, useChatWithSession, type ApprovalRequest, type ApprovalResolution, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isBodyQuotingMcpError, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
@@ -22,8 +22,9 @@ import {
   type RestoredChatHistory,
 } from "../lib/chat-history-store";
 import { isInvestigationEngaged } from "../lib/query-intent";
+import { useChatSurfaceMode } from "./chat-surface-mode";
 import { createAbandonmentCancelSender, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
-import { findApprovalMessageIndex } from "../lib/approval-dedup";
+import { findApprovalMessageIndex, matchesRarName } from "../lib/approval-dedup";
 import { maxChatPhase } from "../lib/phase-rank";
 import { generateConversationId } from "../lib/investigation-pane-registry";
 import { buildDeferredContext } from "../lib/context-builder";
@@ -35,6 +36,7 @@ import { ConfigContext } from "../providers/config";
 import type { ChatConversationIdentity } from "./chat-surface";
 import { UserBubble } from "./UserBubble";
 import { AgentBubble } from "./AgentBubble";
+import { ApprovalCard } from "./ApprovalCard";
 import { InvestigationContext } from "./InvestigationContext";
 import { PhaseIndicator } from "./PhaseIndicator";
 import { WelcomeState } from "./WelcomeState";
@@ -78,6 +80,12 @@ export interface ChatOwnerHistory {
 }
 
 const RESTORED_READ_ONLY_ERROR = "This conversation was restored from this browser and is read-only. Send a message to reconnect first.";
+
+// Wire `decision` values that map onto the card's resolution view; other
+// decided values keep the marker-pairing behavior.
+function toResolutionDecision(decision: string): ApprovalResolution["decision"] | undefined {
+  return decision === "Approved" || decision === "Rejected" || decision === "Expired" || decision === "Cancelled" ? decision : undefined;
+}
 
 // #295 (autonomous approval-pickup race, e2e-live run 48421450723): the
 // autonomous kubernaut_remediate chat turn ends ~300ms after the RR's
@@ -141,6 +149,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // guard; a passive effect left the ref one commit behind. Same-RR
   // watchdog retries still pass.
   useLayoutEffect(() => { effectiveRrIdRef.current = effectiveRrId; });
+  // Fresh-read precedence: same idiom — the async read-landing
+  // continuations below must observe the COMMITTED transcript when they
+  // freeze the marker resolution a read supersedes (sideCardResolution).
+  const messagesRef = useRef(messages);
+  useLayoutEffect(() => { messagesRef.current = messages; });
   const isSameInvestigation = useCallback(
     (dispatchedRrId: string | undefined) => effectiveRrIdRef.current === dispatchedRrId,
     [],
@@ -234,26 +247,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0);
   const interactiveShapeBlocksWatchdog = currentRrDecisionHasContent
     || (hasWorkflowOptions && lastDecisionMessage !== undefined && lastDecisionMessage.rrId === undefined);
-  // #295: an approval card already rendered for this RR (either path — SSE
-  // approval_request event or the status-replay fetch below). An rrId-less
-  // message carrying an approvalRequest also counts — the SSE merge target
-  // only lacks rrId when no rr_update/artifact event hit it — but only when
-  // it belongs to the CURRENT turn (at/after the last user message), so a
-  // stale rrId-less card from a prior live turn cannot false-disarm this
-  // turn's watchdog (review round 2: the fetch-path convergence cannot
-  // rescue a disarm, since it needs the very AwaitingApproval replay the
-  // disarm prevents).
-  const hasRenderedApproval = useMemo(() => {
-    if (effectiveRrId === undefined) return false;
-    let lastUserIdx = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === "user") { lastUserIdx = i; break; }
-    }
-    return messages.some((m, i) =>
-      m.role === "agent" && m.approvalRequest !== undefined &&
-      (m.rrId === effectiveRrId || (m.rrId === undefined && i >= lastUserIdx)),
-    );
-  }, [messages, effectiveRrId]);
   const alertName = messages.findLast(m => m.role === "agent" && m.alertName)?.alertName
     ?? lastRca?.signalName
     ?? (statusMetadata?.alert_name as string | undefined)
@@ -496,6 +489,25 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   };
 
   const [approvalDenied, setApprovalDenied] = useState(false);
+  // True while the rendered side card predates the current AwaitingApproval
+  // round (the re-arm left the phase and no fresh read has landed): a
+  // prior-round card must not disarm the pickup watchdog — a transiently
+  // failing fresh read must keep the resync retrying. The fresh read
+  // clears it.
+  const [sideCardStale, setSideCardStale] = useState(false);
+  // CR #9 + owner ruling: the RAR whose card a denied re-read cleared —
+  // drives the neutral access-changed notice (role="status"). Null = no
+  // notice; set ONLY on the transition (a card existed and its re-read was
+  // denied). The never-authorized shape never sets it (scope decision 4).
+  const [approvalAccessRevoked, setApprovalAccessRevoked] = useState<string | null>(null);
+  // The permission-gated side card state — the approval ACTION surface
+  // (RAR-08/NAV-04). Fed solely by the authoritative
+  // `kubernaut_get_approval_request` read below: the read's success IS the
+  // candidate's verification and the user's permission evidence (a denied
+  // read renders NO approval UI of any kind); its `review_token` is the
+  // decision binding. The transcript carries only the inert marker
+  // (AgentBubble) — never this card.
+  const [sideCardApproval, setSideCardApproval] = useState<ApprovalRequest | null>(null);
   // R18-4 (CodeRabbit 4956070405): owner-held in-flight approval decisions,
   // keyed by RAR. ApprovalCard's local `submitted` latch resets on a
   // minimize→restore presenter remount; without an owner-side guard a second
@@ -519,6 +531,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // re-fetches instead of returning at a stale latch.
   const approvalFetchedRef = useRef<{ rarName: string; token: number } | null>(null);
   const approvalFetchTokenRef = useRef(0);
+  // CR #8 (latest-read ownership): a monotonic sequence shared by the
+  // status-path read and refreshApprovalBinding. Each read captures its
+  // seq at START; the latest-started read owns the card/token/marker
+  // writes. Accepted residual: a newer read that starts after but errors
+  // suppresses an older read's success — the state stays at whatever
+  // preceded both (no stale overwrite; honest absence).
+  const approvalReadSeqRef = useRef(0);
   // #295 (CodeRabbit full review): the error message the last failed
   // kubernaut_get_approval_request set, so a recovered retry clears exactly
   // that message (see the fetch effect's success path).
@@ -528,6 +547,20 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // kubernaut_approve decision must name the reviewed instance and
   // content, so keep the token next to the fetch that read it.
   const approvalReviewTokensRef = useRef<Record<string, string>>({});
+  // Fresh-read precedence: the same-name marker resolution the card's read
+  // observed at landing, frozen at that moment — the ordering fact
+  // sideCardResolution compares against. A read REPORTING the request
+  // PENDING supersedes only the resolution that already existed when the
+  // read landed; a resolution stamped after it (this session's decision,
+  // or a live approval_request_resolved event) is newer and still decides
+  // the card.
+  const [sideCardReadObservedResolution, setSideCardReadObservedResolution] = useState<{ name: string; resolution: ApprovalResolution | undefined } | null>(null);
+  const freezeReadObservedResolution = useCallback((rarName: string) => {
+    setSideCardReadObservedResolution({
+      name: rarName,
+      resolution: messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName)?.approvalResolution,
+    });
+  }, []);
   const clearConversation = useCallback(() => {
     // Cancel any pending debounced draft save before clearing: its callback
     // would otherwise write the old transcript under the new conversation id.
@@ -539,10 +572,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalFetchedRef.current = null;
       lastRarFetchErrorRef.current = null;
       approvalReviewTokensRef.current = {};
+      // The new conversation owes no side card.
+      setSideCardApproval(null);
       // R18-4: the new conversation owes no in-flight decision.
       pendingApprovalDecisionRef.current = new Map();
       setPendingApprovalDecisionRars(new Set());
       setApprovalDenied(false);
+      setApprovalAccessRevoked(null);
       // Round 15 M2: invalidate the in-flight Cancel's token so its late
       // settlement cannot release a newer request's pending flag.
       cancelRequestTokenRef.current += 1;
@@ -559,6 +595,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
   useEffect(() => {
     if (statusPhase !== "AwaitingApproval") {
+      // A re-armed RAR: leaving AwaitingApproval ends this fetch's
+      // latch ownership — a re-entered AwaitingApproval (the re-arm) must
+      // re-fetch and re-bind the card to the CURRENT review_token. The
+      // rendered card is now a PRIOR round's: mark it stale so it cannot
+      // disarm the pickup watchdog until the fresh read lands.
+      if (approvalFetchedRef.current !== null) approvalFetchedRef.current = null;
+      setSideCardStale(true);
       return;
     }
     // During clearHistory(), useRRStatus may still expose the previous phase
@@ -573,6 +616,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // R18-2: this fetch owns its latch entry until it settles.
     const fetchToken = ++approvalFetchTokenRef.current;
     approvalFetchedRef.current = { rarName, token: fetchToken };
+    // CR #8 (latest-read ownership): capture the shared read sequence —
+    // the LATEST-STARTED read across this path and refreshApprovalBinding
+    // owns the card/token/marker writes; an older in-flight read landing
+    // later must not overwrite a newer read's state.
+    const myReadSeq = ++approvalReadSeqRef.current;
     // A retired fetch releases only ITS OWN entry: a newer fetch (e.g. after
     // clearConversation unlatched and a replay re-fetched) has a different
     // token and must keep its latch.
@@ -582,13 +630,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     const conversationGeneration = getConversationGeneration();
     // (No stream-epoch fence here: this fetch is STATUS-driven — a #295
     // watchdog replay legitimately retries it across streams; the rrId
-    // fence above is the right scope for a RAR-keyed transcript card.)
+    // fence above is the right scope for the RAR-keyed marker + side card.)
     callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions).then((res) => {
       // #295: a stale result means the backend incarnation changed mid-read —
       // the RR/RAR survive the restart and this conversation is still live,
       // so unlock the latch: the next replayed AwaitingApproval (watchdog
       // resync or a later transition) retries the fetch.
       if (isStaleMcpResult(res)) {
+        releaseOwnLatch();
+        return;
+      }
+      // CR #8: a superseded read (a newer read started after this one)
+      // writes nothing — its error is stale and its content is older. Its
+      // OWN latch entry must go too (token-conditional, so a newer fetch's
+      // latch survives): a superseding cross-RAR refresh must not leave
+      // this RAR latched with no card — the R18-2 silent-miss.
+      if (myReadSeq !== approvalReadSeqRef.current) {
         releaseOwnLatch();
         return;
       }
@@ -605,9 +662,28 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // "permission denied" prefix so a backend bug doesn't get mistaken for
         // (and reported as) an access-control problem.
         if (isPermissionDeniedError(res.error)) {
-          // Deterministic in-session (RBAC): latch and show the denied card;
-          // approvalDenied also disarms the #295 watchdog.
+          // Deterministic in-session (RBAC): latch the denial — a denied
+          // read renders NO approval UI (marker only); approvalDenied also
+          // disarms the approval watchdog.
           setApprovalDenied(true);
+          // CR #9 + owner ruling: a card rendered by a PRIOR authorized
+          // read of THIS RAR must go — a de-authorized user sees no
+          // decision controls for an approval the server just refused
+          // (RAR-08/NAV-04). Name-matched across spellings (the shared
+          // matcher); an unrelated card stays; the cache entry dies with
+          // the card so no stale binding lingers. The neutral notice
+          // reports the state change (AC-12, CC6.1, ASVS V5.1 — no
+          // approval data, session state only; EU AI Act Art. 14 — the
+          // operator stays aware of the change).
+          // Stale-closure note: safe by construction — while this fetch
+          // owns the read sequence no other read can write the card, and
+          // clearConversation (the only non-read nuller) is fenced by the
+          // generation check above.
+          if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
+            delete approvalReviewTokensRef.current[sideCardApproval.name];
+            setSideCardApproval(null);
+            setApprovalAccessRevoked(sideCardApproval.name);
+          }
         } else {
           // #295: a transient backend/validation error must not latch the
           // fetch — clear so the next replayed AwaitingApproval retries it.
@@ -622,6 +698,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
       const parsed = parseApprovalToolResult(res.result);
       const approvalData = toApprovalRequest(parsed, rarName);
+      // Fresh-read precedence: freeze the same-name marker
+      // resolution THIS read observed at landing — sideCardResolution
+      // compares against it to know the read postdates the resolution.
+      freezeReadObservedResolution(approvalData.name);
       // CodeRabbit full review: a recovered fetch clears exactly the error
       // its own previous failed attempt set — a functional update preserves
       // any newer operation's different error.
@@ -631,60 +711,68 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         setError((prev) => (prev === recoveredError ? null : prev));
       }
       setMessages((prev) => {
-        // #115: converge onto the same message the chat SSE artifact stream
-        // (useChat's "approval_request" handling) would update in place,
-        // instead of unconditionally appending a new one -- see
-        // findApprovalMessageIndex for why a same-key *comparison* alone
-        // isn't sufficient (this path's fetch can resolve before the SSE
-        // event has landed at all).
+        // Converge onto the same message the chat SSE artifact stream
+        // (useChat's "approval_request" handling) would update in
+        // place — that path writes the MARKER; this path converges the
+        // same marker onto the turn message instead of appending a second
+        // one (findApprovalMessageIndex, the either-order race).
         const idx = findApprovalMessageIndex(prev, effectiveRrId, approvalData.name);
         if (idx !== -1) {
-          if (prev[idx].approvalRequest) return prev; // already rendered by either path
-          // 4982606523: cache the token TOGETHER with the card content it
-          // describes — writing it before this bail-out let a late status
-          // fetch cache a token for content the reviewer never saw, which
-          // a later retry would then send. NOTE (fresh-eyes round): this
-          // ref write inside the updater is impure — StrictMode
-          // double-invocation rewrites the same value (idempotent), and a
-          // DISCARDED concurrent render could orphan a token; that orphan
-          // is unreachable for dispatch (dispatchApprovalDecision
-          // overwrites the cache from the card's own token before
-          // reading, and a tokenless card can only exist when this
-          // updater BAILS — so an orphaned write never meets a card that
-          // would select it).
-          if (approvalData.reviewToken) {
-            approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
-          }
+          // Only THIS RAR's marker suppresses the write (name-matched): a
+          // re-armed RAR overwrites a stale marker on the same message, and
+          // the either-order convergence (this RAR's marker stamped by
+          // either path) still skips.
+          if (prev[idx].approvalRef?.ref === approvalData.name) return prev;
           const updated = [...prev];
-          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRequest: approvalData };
+          // CR #6: a DIFFERENT RAR's marker — the prior RAR's resolution is
+          // not this RAR's history. Dropping it mirrors the side card's
+          // name-guard; the ref-unchanged early return above preserves it.
+          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: { ref: approvalData.name, source: "live-rar" }, approvalResolution: undefined };
           return updated;
-        }
-        // 4982606523: same invariant on the append branch.
-        if (approvalData.reviewToken) {
-          approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
         }
         // role is always "agent": the A2A stream is the sole contract for
         // rendering anything in the chat, and only AF (on the agent's behalf)
-        // drives an RR into AwaitingApproval and tells the console to render
-        // an approval card here -- there is currently no separate path for a
-        // "user-initiated" approval (e.g. a `kubectl apply` against an RAR
-        // directly) to reach this component other than by going through the
-        // same RemediationOrchestrator -> AF -> A2A stream pipeline. Whether
-        // agent-initiated and user-initiated approvals should be modeled as
-        // distinct roles/components is tracked upstream in kubernaut#1962.
+        // drives an RR into AwaitingApproval and tells the console an
+        // approval was requested here -- there is currently no separate path
+        // for a "user-initiated" approval (e.g. a `kubectl apply` against an
+        // RAR directly) to reach this component other than by going through
+        // the same RemediationOrchestrator -> AF -> A2A stream pipeline
+        // (the upstream modeling question is tracked separately).
         return [...prev, {
           id: `approval-${rarName}`,
           role: "agent" as const,
           text: "",
           timestamp: Date.now(),
           rrId: effectiveRrId,
-          approvalRequest: approvalData,
+          approvalRef: { ref: approvalData.name, source: "live-rar" },
         }];
       });
+      // The verified read feeds the permission-gated side card (the
+      // action surface). The token is cached TOGETHER with the card content
+      // it describes (4982606523) so a later decision forwards exactly the
+      // binding the reviewer saw.
+      if (approvalData.reviewToken) {
+        approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+      } else {
+        // A token-less replacement read invalidates the cached binding — a
+        // later decision must take the missing-binding refresh path, never
+        // send a stale token bound to different card content (every
+        // decision uses the server-issued token for the displayed content).
+        delete approvalReviewTokensRef.current[approvalData.name];
+      }
+      setSideCardApproval(approvalData);
+      // CR #9: an authorized read restores access — the notice goes, and
+      // the denial latch must not outlive the recovery (a stale
+      // approvalDenied would keep the watchdog disarmed for a later
+      // same-RR RAR — the per-RR reset's own comment states the invariant).
+      setApprovalAccessRevoked(null);
+      setApprovalDenied(false);
+      // The fresh read's card is current: it may disarm the watchdog.
+      setSideCardStale(false);
       setCurrentPhase("decision");
       userScrolledUpRef.current = false;
     });
-  }, [statusPhase, statusMetadata, setMessages, setCurrentPhase, setError, mcpOptions, effectiveRrId, lifecycle, getConversationGeneration, isConversationCurrent, isSameInvestigation]);
+  }, [statusPhase, statusMetadata, setMessages, setCurrentPhase, setError, mcpOptions, effectiveRrId, lifecycle, getConversationGeneration, isConversationCurrent, isSameInvestigation, freezeReadObservedResolution]);
 
   useEffect(() => {
     if (statusPhase && PHASE_MAP[statusPhase]) {
@@ -774,17 +862,33 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (prevWatchdogRrIdRef.current !== effectiveRrId) {
       prevWatchdogRrIdRef.current = effectiveRrId;
       setApprovalDenied(false);
+      // CR #9: the per-RR reset clears a stale access-changed notice with
+      // the rest of the approval owner state.
+      setApprovalAccessRevoked(null);
       if (watchdogStartedAtRef.current.rrId !== effectiveRrId) {
         watchdogStartedAtRef.current = { rrId: effectiveRrId, startedAt: Date.now() };
       }
     }
   }, [effectiveRrId]);
+  // The authoritative approval surface for THIS RAR: the side card the
+  // verified read rendered — RAR-scoped against the CURRENT status
+  // metadata (name-matched across spellings by the shared matcher, so a
+  // retained prior-RAR card never disarms a new RR's watchdog — the
+  // pickup contract) — or a definitive permission denial. Marker presence
+  // alone NEVER disarms: the transcript marker is inert history; a
+  // transient read failure must keep the resync retrying pickup.
+  // Accepted residual: an SSE marker whose status replays never
+  // carry approval_request_name keeps the watchdog armed for the bounded
+  // 600s window (~20 resyncs) — noisy, not silent.
+  const currentRarName = statusMetadata?.approval_request_name as string | undefined;
+  const approvalSurfaceEstablished =
+    (sideCardApproval !== null && !sideCardStale && currentRarName !== undefined && matchesRarName(sideCardApproval.name, currentRarName)) ||
+    approvalDenied;
   const watchdogArmed =
     Boolean(effectiveRrId)
     && !isStreaming
     && !interactiveShapeBlocksWatchdog
-    && !hasRenderedApproval
-    && !approvalDenied
+    && !approvalSurfaceEstablished
     && (!isTerminal || neverConnectedNotFound)
     && (!sawExecutionPhase || statusPhase === "AwaitingApproval");
   useEffect(() => {
@@ -810,11 +914,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }, APPROVAL_RESYNC_INTERVAL_MS);
     return () => clearInterval(interval);
     // Deliberately lean deps: message identity never enters DIRECTLY — only
-    // through the derived booleans (hasRenderedApproval /
+    // through the derived booleans (approvalSurfaceEstablished /
     // interactiveShapeBlocksWatchdog) whose flips legitimately re-arm — and
     // statusConnection is read through a ref (a reconnect flip around each
     // resync must not reset the 30s countdown).
-  }, [watchdogArmed, effectiveRrId, isStreaming, sawExecutionPhase, statusPhase, isTerminal, neverConnectedNotFound, approvalDenied, interactiveShapeBlocksWatchdog, hasRenderedApproval, resync]);
+  }, [watchdogArmed, effectiveRrId, isStreaming, sawExecutionPhase, statusPhase, isTerminal, neverConnectedNotFound, approvalSurfaceEstablished, interactiveShapeBlocksWatchdog, resync]);
 
   // OCR round-2 25be9c7: both conversation-clear success branches reset the
   // latched follow-up state; one helper keeps them from drifting.
@@ -1321,9 +1425,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // never just the token. Used when a decision cannot be bound (no token in
   // hand) or was definitively denied for a stale binding: in both cases
   // nothing was recorded and the only way forward is a fresh read.
-  // Returns true only when the re-read succeeded and supplied a binding.
+  // Returns true only when the re-read succeeded and supplied a binding;
+  // "denied" when the re-read was permission-denied (the matching card is
+  // cleared and the access-changed notice set); false when no binding was
+  // obtained.
   const refreshApprovalBinding = useCallback(
-    async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<boolean> => {
+    async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<"denied" | boolean> => {
+      // CR #8: this refresh joins the shared latest-read sequence.
+      const myReadSeq = ++approvalReadSeqRef.current;
       let res: Awaited<ReturnType<typeof callMcpTool>>;
       try {
         res = await callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions);
@@ -1337,20 +1446,52 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // the refresh was pending must not receive this refresh's writes.
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return false;
       if (fence && !fence()) return false;
-      if (res.error) return false;
+      // CR #8: a superseded refresh (a newer read started after this one)
+      // writes nothing.
+      if (myReadSeq !== approvalReadSeqRef.current) return false;
+      // CR #9 parity: the refresh is a READ — a permission-denied result
+      // clears the matching card and reports the change exactly like the
+      // status path. The DENIAL LATCH is scoped to the CURRENT status RAR:
+      // the refresh may serve a RETAINED prior-RAR card while the current
+      // RAR's pickup is pending — a cross-RAR denial must not disarm the
+      // current RAR's watchdog (the silent-miss class). Any other error
+      // stays a generic no-binding result.
+      if (res.error) {
+        if (isPermissionDeniedError(res.error)) {
+          const currentName = statusMetadata?.approval_request_name as string | undefined;
+          if (currentName !== undefined && matchesRarName(rarName, currentName)) {
+            setApprovalDenied(true);
+          }
+          if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
+            delete approvalReviewTokensRef.current[sideCardApproval.name];
+            setSideCardApproval(null);
+            setApprovalAccessRevoked(sideCardApproval.name);
+          }
+          return "denied" as const;
+        }
+        return false;
+      }
       const approvalData = toApprovalRequest(parseApprovalToolResult(res.result), rarName);
       if (!approvalData.reviewToken) return false;
       // Key the cache on the read's canonical name: the decision handler
       // receives the card's name, which is the name this read returned.
       approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
-      setMessages((prev) => prev.map((msg) =>
-        msg.approvalRequest && (msg.approvalRequest.name === approvalData.name || msg.approvalRequest.name === rarName)
-          ? { ...msg, approvalRequest: approvalData }
-          : msg,
-      ));
+      // Fresh-read precedence: the refresh is a read landing too —
+      // freeze the marker resolution it supersedes.
+      freezeReadObservedResolution(approvalData.name);
+      // The refresh replaces the SIDE CARD content (the reviewer must
+      // re-see current content before deciding); the transcript's marker is
+      // name-stable and needs no rewrite.
+      setSideCardApproval((prev) =>
+        prev === null || matchesRarName(prev.name, approvalData.name) || matchesRarName(prev.name, rarName) ? approvalData : prev,
+      );
+      // CR #9: an authorized re-bind restores access — the notice goes.
+      setApprovalAccessRevoked(null);
+      // The refresh's card is current: it may disarm the watchdog.
+      setSideCardStale(false);
       return true;
     },
-    [setMessages, mcpOptions, lifecycle, isConversationCurrent],
+    [setSideCardApproval, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution, sideCardApproval, statusMetadata],
   );
 
   // CodeRabbit 4981715923 (PR #385): a stale reviewed-content binding must
@@ -1358,27 +1499,31 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // re-read otherwise left the card carrying the token the backend just
   // rejected, and the next click copied it back into the cache
   // (unconditionally) and re-sent it. Stripping the token (NOT removing the
-  // card — the resolution and re-read maps match by approvalRequest.name)
+  // card — the resolution and re-read maps match by the marker's ref)
   // routes the retry through the missing-token branch for a fresh read.
   // RAR-name-scoped: it cannot touch a DIFFERENT RAR's messages, but if a
   // newer investigation's status path injected a FRESH token for the SAME
   // RAR between the denial and this strip, the strip deletes it too —
   // benign (the retry re-reads and rebinds), accepted residual.
-  // 4982606523: the strip also drops the CACHE entry — under both the
-  // requested name and the card's canonical name (which coincide on every
-  // reachable path: the strip is called with the same name the click
-  // bound from the card, so the belt-and-braces second delete is
-  // redundant today but guards against future divergence) — so a cache
-  // write racing the strip can never be selected by a retry.
+  // 4982606523: the strip also drops the CACHE entry under the requested
+  // name (the card's canonical name coincides with it on every reachable
+  // path — the strip is called with the name the click bound from the
+  // card) — so a cache write racing the strip can never be selected by a
+  // retry.
   const stripCardBindingToken = useCallback((rarName: string) => {
-    setMessages((prev) => prev.map((msg) => {
-      if (msg.approvalRequest?.name !== rarName) return msg;
-      delete approvalReviewTokensRef.current[msg.approvalRequest.name];
-      const { reviewToken: _stale, ...rest } = msg.approvalRequest;
-      return { ...msg, approvalRequest: rest };
-    }));
+    // The strip drops the token from the SIDE CARD and the CACHE
+    // (under the requested name, which is the card's canonical name on
+    // every reachable path) — stripping (NOT removing the
+    // card; the resolution and re-read maps match by the marker's ref)
+    // routes the retry through the missing-token branch for a fresh read.
+    // RAR-name-scoped: it cannot touch a DIFFERENT RAR's side card.
+    setSideCardApproval((prev) => {
+      if (!prev || prev.name !== rarName) return prev;
+      const { reviewToken: _stale, ...rest } = prev;
+      return rest;
+    });
     delete approvalReviewTokensRef.current[rarName];
-  }, [setMessages]);
+  }, []);
 
   // CodeRabbit 4981715933 (PR #385): the RAR whose recovery notice
   // ("No decision was sent/recorded…") is currently displayed — a success
@@ -1436,9 +1581,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       const stillSameInvestigation = () =>
         isSameInvestigation(dispatchedRrId) && getStreamEpoch() === dispatchedStreamEpoch;
       // The token of the read the reviewer saw: cached when the status-path
-      // fetch or a binding refresh rendered the card, or carried on the card
-      // itself when the chat artifact supplied it. Never derived here.
-      const cardToken = messages.find((msg) => msg.approvalRequest?.name === rarName)?.approvalRequest?.reviewToken;
+      // fetch or a binding refresh rendered the side card. Never derived
+      // here. The side card (not a transcript message) carries the
+      // read content; the cache remains the RAR-keyed source of truth.
+      const cardToken = sideCardApproval?.name === rarName ? sideCardApproval.reviewToken : undefined;
       if (cardToken) approvalReviewTokensRef.current[rarName] = cardToken;
       const reviewToken = approvalReviewTokensRef.current[rarName];
       if (!reviewToken?.trim()) {
@@ -1447,9 +1593,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // was sent, so the card stays decidable (return false).
         if (!stillSameInvestigation()) return false;
         approvalNoticeRarRef.current = rarName;
-        setError(refreshed
-          ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
-          : "No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
+        if (refreshed === "denied") {
+          // Synthesis finding 2: the access-changed notice + cleared card
+          // already state the cause — the banner must not instruct the
+          // operator to re-read a request the server just refused.
+          setError("No decision was sent: your access to this approval request was denied. The decision controls have been removed.");
+        } else {
+          setError(refreshed
+            ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
+            : "No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
+        }
         // Nothing was sent — the card must stay decidable.
         return false;
       }
@@ -1508,7 +1661,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // re-read leaves the card holding the rejected token; the strip
           // is RAR-scoped so it is safe under drift. (On a successful
           // re-read the card content was already replaced.)
-          if (!refreshed) stripCardBindingToken(rarName);
+          if (refreshed !== true) stripCardBindingToken(rarName);
           // Round 15 M1 (review 6374708954): the post-refresh fence — a
           // newer investigation that started during the re-read must not
           // receive A's "No decision was recorded" banner. 4981715911: the
@@ -1518,9 +1671,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // its stale token).
           if (!stillSameInvestigation()) return false;
           approvalNoticeRarRef.current = rarName;
-          setError(refreshed
-            ? "No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again."
-            : "No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
+          if (refreshed === "denied") {
+            // Synthesis finding 2 parity: the access-changed notice + the
+            // strip state the cause; the banner must not instruct a re-read
+            // the server just refused.
+            setError("No decision was recorded: your access to this approval request was denied. The decision controls have been removed.");
+          } else {
+            setError(refreshed
+              ? "No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again."
+              : "No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
+          }
           // Definitive denial: nothing was recorded — stay decidable.
           return false;
         }
@@ -1560,7 +1720,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // flip may still apply.
       return { res, sameInvestigation };
     },
-    [setError, getConversationGeneration, getStreamEpoch, refreshApprovalBinding, stripCardBindingToken, mcpOptions, lifecycle, isConversationCurrent, isSameInvestigation, restoredReadOnly, messages, effectiveRrId],
+    [setError, getConversationGeneration, getStreamEpoch, refreshApprovalBinding, stripCardBindingToken, mcpOptions, lifecycle, isConversationCurrent, isSameInvestigation, restoredReadOnly, sideCardApproval, effectiveRrId],
   );
 
   // R18-4 (CodeRabbit 4956070405): the owner-side in-flight guard for
@@ -1621,10 +1781,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (out === false) return false;
       if (!out) return undefined;
       // CodeRabbit 4962342051: RAR-scoped — a confirmed success records on
-      // the matching RETAINED card even after a newer investigation took
-      // over (the map matches by RAR name; nothing lands on B).
+      // the matching RETAINED marker even after a newer investigation took
+      // over (the map matches by the marker's ref; nothing lands on B).
       setMessages((prev) => prev.map((msg) =>
-        msg.approvalRequest?.name === rarName
+        msg.approvalRef?.ref === rarName
           ? { ...msg, approvalResolution: { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email } }
           : msg,
       ));
@@ -1642,7 +1802,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (!out) return undefined;
       // CodeRabbit 4962342051: the resolution is RAR-scoped like Approve…
       setMessages((prev) => prev.map((msg) =>
-        msg.approvalRequest?.name === rarName
+        msg.approvalRef?.ref === rarName
           ? { ...msg, approvalResolution: { name: rarName, decision: "Rejected" as const, decidedBy: user.name || user.email } }
           : msg,
       ));
@@ -1807,6 +1967,55 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }
   }, [clearConversation, setError]);
 
+  // The side card's resolution — the FRESHER server record supplies
+  // both the offer state and the content (AC-12/CC6.1/ASVS V5.1: the server
+  // read is the authority; AU-3: the read's attribution must not be lost).
+  // The name must match so a marker can never surface another RAR's
+  // resolution; the transcript marker itself is history and stays untouched.
+  const sideCardResolution = useMemo(() => {
+    if (sideCardApproval === null) return undefined;
+    const newestMarker = messages.findLast((m) => m.approvalRef?.ref === sideCardApproval.name);
+    const markerResolution = newestMarker?.approvalResolution?.name === sideCardApproval.name
+      ? newestMarker.approvalResolution
+      : undefined;
+    // True while no resolution was stamped after the read landed — the
+    // marker resolution the read observed at landing is still the newest
+    // one (identity holds), so the read postdates the stamp.
+    const readObservedCurrentMarker = sideCardReadObservedResolution?.name === sideCardApproval.name
+      && sideCardReadObservedResolution.resolution === markerResolution;
+    // Fresh-read precedence (same-turn re-arm): a read REPORTING the
+    // request PENDING keeps the card decidable even when the same-name
+    // marker still carries the prior round's resolution (a same-turn
+    // re-arm writes no new marker) — unless a resolution stamped AFTER the
+    // read (identity differs from the one the read observed) is the newer
+    // fact. A payload with NO decision field (legacy backend DTO) reports
+    // nothing about decided-ness: the marker's resolution governs.
+    const readDecision = sideCardApproval.decision;
+    if (readDecision !== undefined && readDecision !== "Pending") {
+      // A DECIDED read renders resolved from the READ's own server record
+      // (decision + decided_by) whenever the read is the fresher fact — it
+      // postdates the marker's stamped resolution (identity with the one
+      // the read observed at landing) or no resolution is stamped at all
+      // (decided elsewhere). A resolution stamped AFTER the read is the
+      // newer fact; a decision value outside the wire enum renders nothing
+      // and keeps marker-pairing.
+      const readIsFresher = markerResolution === undefined || readObservedCurrentMarker;
+      if (readIsFresher) {
+        const decision = toResolutionDecision(readDecision);
+        if (decision !== undefined) {
+          return { name: sideCardApproval.name, decision, decidedBy: sideCardApproval.decidedBy };
+        }
+      }
+      return markerResolution;
+    }
+    if (readDecision === "Pending") {
+      if (markerResolution !== undefined && readObservedCurrentMarker) {
+        return undefined;
+      }
+    }
+    return markerResolution;
+  }, [messages, sideCardApproval, sideCardReadObservedResolution]);
+
   const handleSignOut = useCallback((event: MouseEvent<HTMLAnchorElement>) => {
     cancelStream();
     try {
@@ -1840,7 +2049,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user, userIdentity,
     input, setInput, scrollRef, inputRef, lastRcaMessageId, rcaAnchorRef, handleScroll, userScrolledUpRef, savedScrollTopRef, programmaticScrollRef,
     clearConfirmOpen, setClearConfirmOpen, cancellingInvestigation, rawThinkingEnabled,
-    showRawThinkingToggle, showRawThinking, handleToggleRawThinking, approvalDenied,
+    showRawThinkingToggle, showRawThinking, handleToggleRawThinking,
+    // The permission-gated approval side card (action surface) + the
+    // resolution derived from the transcript's marker (single source).
+    sideCardApproval, sideCardResolution,
+    // CR #9: the neutral access-changed notice state (owner ruling).
+    approvalAccessRevoked,
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
@@ -2254,13 +2468,22 @@ function ResyncNote({ title, text }: { title: string; text: string }) {
 export function ChatPresenter() {
   const owner = useContext(ChatOwnerContext);
   if (!owner) throw new Error("ChatPresenter requires a chat owner provider");
+  // ADR-014 Rev 1 rule 6: the presenter can be portaled into the detached
+  // popover body (ChatSurfaceModeContext "popover") — decision surfaces
+  // read the mode through the same seam AgentBubble uses.
+  const surfaceMode = useChatSurfaceMode();
   const {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,
     currentPhase, investigationEngaged, rrId, effectiveRrId, statusConnection, statusMetadata,
     bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user, userIdentity,
     input, setInput, scrollRef, inputRef, lastRcaMessageId, rcaAnchorRef, handleScroll, userScrolledUpRef, savedScrollTopRef, programmaticScrollRef,
     clearConfirmOpen, setClearConfirmOpen, cancellingInvestigation, rawThinkingEnabled,
-    showRawThinkingToggle, showRawThinking, handleToggleRawThinking, approvalDenied,
+    showRawThinkingToggle, showRawThinking, handleToggleRawThinking,
+    // The permission-gated approval side card (action surface) + the
+    // resolution derived from the transcript's marker (single source).
+    sideCardApproval, sideCardResolution,
+    // CR #9: the neutral access-changed notice state (owner ruling).
+    approvalAccessRevoked,
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
@@ -2419,22 +2642,16 @@ export function ChatPresenter() {
                 </div>
               );
             }
-            // CodeRabbit 4962342070: read the optional name into a local and
-            // use a direct truthiness check before calling has() — the
-            // Boolean(...)/optional-chain form does not narrow for the right
-            // operand. Messages without an approval request pass false.
-            const approvalRarName = msg.approvalRequest?.name;
+            // The in-transcript approval card is gone — the side card
+            // outside the transcript owns the decision surface.
             return (
               <AgentBubble
                 key={msg.id}
                 message={msg}
                 investigationStartTime={investigationStartTime}
                 onExecuteWorkflow={handleExecuteWorkflow}
-                onApprove={handleApprove}
-                onDecline={handleDecline}
                 onDismiss={handleDismiss}
                 onEscalate={handleEscalate}
-                userName={user.name || user.email}
                 recoverySignal={recoverySignal}
                 showRawThinking={showRawThinking}
                 rcaAnchorRef={msg.id === lastRcaMessageId ? rcaAnchorRef : undefined}
@@ -2446,21 +2663,57 @@ export function ChatPresenter() {
                 // disables Execute without latching.
                 workflowActionTaken={workflowActionTaken || restoredReadOnly}
                 workflowSelectionPending={pendingWorkflowSelection}
-                // R18-4 (4956070405): the owner reports THIS card's decision
-                // in flight — both Approve and Decline disable until it
-                // settles (survives a minimize→restore presenter remount,
-                // unlike ApprovalCard's local `submitted` latch).
-                // 4962342070: direct truthiness check on the local —
-                // undefined and empty-string names are falsy, so messages
-                // without a real approval request pass false (and the &&
-                // narrows for has()).
-                approvalDecisionPending={Boolean(approvalRarName) && approvalRarName != null && pendingApprovalDecisionRars.has(approvalRarName)}                workflowSelectBlocked={workflowSelectBlocked || restoredReadOnly}
+                workflowSelectBlocked={workflowSelectBlocked || restoredReadOnly}
                 workflowResetToken={workflowResetToken}
               />
             );
           })
         )}
       </main>
+
+      {/* The permission-gated approval SIDE CARD — the action surface
+       * (RAR-08/NAV-04). Rendered OUTSIDE the transcript, fed solely by the
+       * verified `kubernaut_get_approval_request` read (owner-held state);
+       * a denied read never renders it. Reuses ApprovalCard for the
+       * decision surface so the RAR audit path (kubernaut_approve +
+       * review_token, AU-2/AU-3) is unchanged.
+       * ADR-014 Rev 1 rule 6: decision controls NEVER render in the
+       * detached popover — the presenter is portaled into the popover body
+       * under ChatSurfaceModeContext "popover" (InvestigationChatHost), so
+       * the same seam that suppresses AgentBubble's decision controls
+       * (IT-CONSOLE-POPOVER-043) suppresses the side card; the popover
+       * shows the phase-driven "Needs decision" banner + "Open panel →"
+       * instead. */}
+      {sideCardApproval !== null && surfaceMode !== "popover" && (
+        <aside className="kn-approval-side-card" aria-label="Pending approval request" data-testid="approval-side-card">
+          <ApprovalCard
+            // Fresh-read precedence: keyed by RAR AND the read's
+            // review_token — a fresh read is a fresh decision round, so the
+            // card re-instantiates and the prior round's local submitted
+            // latch/reason never block the re-armed round.
+            key={`${sideCardApproval.name}:${sideCardApproval.reviewToken ?? ""}`}
+            request={sideCardApproval}
+            resolution={sideCardResolution}
+            onApprove={(reason) => handleApprove(sideCardApproval.name, reason)}
+            onDecline={(reason) => handleDecline(sideCardApproval.name, reason)}
+            userName={user.name || user.email}
+            decisionPending={pendingApprovalDecisionRars.has(sideCardApproval.name)}
+          />
+        </aside>
+      )}
+
+      {/* CR #9 + owner ruling: the neutral access-changed notice, rendered
+       * where the cleared card was. Session state only — no approval data
+       * (CC6.1); role="status" announces the change (WCAG; EU AI Act
+       * Art. 14 operator awareness). Fires ONLY on the transition (a card
+       * existed, its re-read was denied); the never-authorized shape sees
+       * just the marker (scope decision 4). Same ADR-014 rule-6 popover
+       * seam as the card. */}
+      {approvalAccessRevoked !== null && sideCardApproval === null && surfaceMode !== "popover" && (
+        <div className="kn-approval-access-note" role="status" data-testid="approval-access-note">
+          Approval access changed — the decision controls for this approval are no longer available to you.
+        </div>
+      )}
 
       {/* Live status announcements (screen reader only) */}
       <div aria-live="polite" aria-atomic="true" className="kn-sr-only">
@@ -2473,14 +2726,10 @@ export function ChatPresenter() {
         {effectiveRrId && statusConnection === "not_found" && "Status unavailable"}
       </div>
 
-      {approvalDenied && (
-        <div className="kn-approval-denied" style={{ padding: "0.5rem 1rem" }}>
-          <div className="kn-approval-denied-card">
-            <strong>Approval Required</strong>
-            <p>You don't have permission to view the details of this approval request. Contact a team member with the approver role.</p>
-          </div>
-        </div>
-      )}
+      {/* #406: the permission-denied approval banner is RETIRED with the
+       * in-transcript card (RAR-08/NAV-04: users without approval rights
+       * never see approval UI of any kind). The transcript's inert marker
+       * remains; `approvalDenied` stays owner-internal (watchdog disarm). */}
 
       {/* #167 (D7): restored conversations render disconnected and read-only.
        * #402 (CodeRabbit): the catch-up read's known gap is stated on the
