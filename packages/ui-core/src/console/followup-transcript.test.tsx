@@ -86,10 +86,9 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
   });
 
   it("Grounded round-11 (O7): an UNPARSEABLE OUTCOME time fails to pair — the full two-sided degradation, never a fabricated order", () => {
-    // Grounded round-11 (O7): the answer renders as an orphan exchange
-    // and the query degrades to answerNotRecorded (the contract's
-    // single-unparseable asymmetry, followup-transcript.ts top-of-file
-    // #417 block).
+    // The answer renders as an orphan exchange and the query degrades to
+    // answerNotRecorded (the contract's single-unparseable asymmetry,
+    // followup-transcript.ts top-of-file #417 block).
     const read = projectFollowupTranscript([
       followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?" }),
       followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "not-a-timestamp", question: undefined, answer: "scaled to 3" }),
