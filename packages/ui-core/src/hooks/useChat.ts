@@ -402,6 +402,10 @@ const STREAM_INTERRUPTED_MESSAGE =
 // fallback so the sibling shapes cannot drift.
 export const FOLLOWUP_DISPATCH_FAILED_MESSAGE =
   "The follow-up query failed unexpectedly; ask again in a moment.";
+// #418 (ensemble tail): the not-delivered note for a contentless follow-up
+// placeholder — shared by the finally's ownership settle and the branch
+// catch's surfaced arm.
+const FOLLOWUP_NOT_DELIVERED_MESSAGE = "The follow-up question was not delivered.";
 
 function parseDuration(value: string | number): number {
   if (typeof value === "number") return value;
@@ -1209,10 +1213,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       const controller = new AbortController();
       abortRef.current = controller;
       // OCR round-2 MED 40170399ea4217a4 (parity with the A2A branch catch):
-      // true once a follow-up wire failure FULLY surfaced (outcome reported
-      // AND the per-exchange note written) — a later tail throw keeps the
-      // specific surface; the branch catch's generic message is
-      // last-resort only, same contract as the A2A catch.
+      // true once the wire-catch REPORTED the error outcome (a specific
+      // surface, e.g. the blocked alert, may exist); a throw from the settle
+      // below keeps it. A throw from onOutcome itself never sets the flag —
+      // the generic fallback is then correct (UT-CONSOLE-418-003 pins it).
       let followupErrorSurfaced = false;
       try {
         // Grounded round-8 (connectionStatus parity): the follow-up wire
@@ -1340,6 +1344,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // stands — the generic message is last-resort only (A2A parity).
         if (followupErrorSurfaced) {
           updateAgent({ isStreaming: false });
+          // Ensemble tail (run3 LOW, round-3 honesty class): a throw before
+          // the wire-catch's note leaves the placeholder contentless — the
+          // finally's not-delivered note is written here, existing content
+          // stands.
+          setMessages((prev) => prev.map((m) =>
+            m.id === agentMsgId && !m.text
+              ? { ...m, text: FOLLOWUP_NOT_DELIVERED_MESSAGE }
+              : m));
           return true;
         }
         setError(FOLLOWUP_DISPATCH_FAILED_MESSAGE);
@@ -1365,7 +1377,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // was applied (a completed arm already wrote its text).
           setMessages((prev) => prev.map((m) =>
             m.id === agentMsgId && m.isStreaming
-              ? { ...m, isStreaming: false, text: m.text || "The follow-up question was not delivered." }
+              ? { ...m, isStreaming: false, text: m.text || FOLLOWUP_NOT_DELIVERED_MESSAGE }
               : m));
           // Grounded round-9/11 (CR3): a send that ends non-owner because
           // the LIFECYCLE RETIRED mid-flight (no supersede, no cancelStream)
@@ -1404,7 +1416,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     const DISCOVERY_PHASE_PATTERN = /discover.*workflow|remediation option|available workflow|searching.*workflow/i;
 
     const handleEvent = (event: A2AEvent) => {
-      if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+      // Ensemble 2/4 (abort-fence sweep completion): a superseded/cancelled
+      // send's late event must not write state (the error banner included)
+      // into the successor's live conversation.
+      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
 
       if (event.kind === "artifact-update") {
         const dataPart = event.artifact.parts.find(
@@ -2177,7 +2192,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         isCurrent: () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation(),
         requireBackendIncarnation: configCtx?.requireBackendIncarnation,
         onBackendIncarnation: (incarnation) => {
-          if (isCurrentConversation()) authCtx?.lifecycle?.observeBackendIncarnation?.(incarnation);
+          // Ensemble 2/4 (abort-fence sweep completion): a superseded send's
+          // late incarnation observation is fenced with the same guard.
+          if (!controller.signal.aborted && isCurrentConversation()) authCtx?.lifecycle?.observeBackendIncarnation?.(incarnation);
         },
         signal: controller.signal,
       });
