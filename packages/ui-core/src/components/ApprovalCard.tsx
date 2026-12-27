@@ -12,7 +12,7 @@ import {
  * release its local `submitted` latch so the operator can decide again —
  * a refusal (missing/stale reviewed-content binding, definitive
  * pre-execution rejection; nothing was dispatched or recorded) OR a
- * STALE-ROUND success ( the decision recorded server-side, but a
+ * STALE-ROUND success (the decision recorded server-side, but a
  * fresh same-RAR read started a new round — a held latch would block the
  * re-armed round). `true` = recorded for the CURRENT round.
  * `undefined` = no signal / unknown outcome: in-flight guard, stale-fence
@@ -77,9 +77,10 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
 
   // Follow-up to CodeRabbit 4973276697 (approval sibling): latch
   // optimistically (double-submit guard alongside the owner-held
-  // decisionPending), then release on an explicit `false` (a refusal, or
-  // the approval-round guard's stale-round success — the latch must not block a re-armed
-  // round) or a handler rejection. `undefined` (in-flight guard,
+  // decisionPending), then release on an explicit `false` — a refusal, or
+  // a stale-round success under the approval-round guard (BOTH handlers
+  // return it; the latch must not block a re-armed round) — or a handler
+  // rejection. `undefined` (in-flight guard,
   // stale-fence discard, unknown-outcome transport failure) keeps the
   // latch. A handler
   // REJECTION releases deliberately: the real owner cannot throw from the
