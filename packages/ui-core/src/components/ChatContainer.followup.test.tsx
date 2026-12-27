@@ -859,8 +859,11 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     });
     expect(screen.getAllByText(/The follow-up session is unavailable/)).toHaveLength(1);
     // And the blocked no-op dispatched nothing — observable: no second user
-    // bubble enters the transcript (ensemble 2/4 assertion-strength), and
-    // the wire saw exactly one tools/call (the file's wire-fact pin style).
+    // bubble enters the transcript (the textarea holding the draft IS
+    // matched by ByText in jsdom — its value renders as a text node — so the
+    // filter is load-bearing; ensemble-4 run3's dead-logic claim refuted by
+    // this very cell failing without it), and the wire saw exactly one
+    // tools/call (the file's wire-fact pin style).
     expect(screen.queryAllByText("try again anyway").filter((el) => el.tagName !== "TEXTAREA")).toHaveLength(0);
     expect(toolCalls).toBe(1);
   });

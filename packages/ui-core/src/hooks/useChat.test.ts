@@ -3754,6 +3754,7 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(entryB!.verificationSteps).toBeUndefined();
   });
 
+  });
   // #418 (R1): single-source dispatch-failure surfacing. The hook owns its
   // stream-failure errors; a stream rejection can never overwrite a more
   // specific error its own callbacks already surfaced (the container's
@@ -3838,5 +3839,4 @@ describe("useChat #402 keyed merge (D4)", () => {
       const agent = result.current.messages.find((m) => m.role === "agent");
       expect(agent?.isStreaming).toBe(false);
     });
-  });
 });

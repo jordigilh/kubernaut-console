@@ -963,7 +963,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // (not cached content) re-establishes status and actions (#167 D7 /
     // #397 wiring finding 3: a LIVE-observed armed pane is live again; kept
     // in the shared tail so a future arming path cannot leave the flag
-    // latched).
+    // latched on a dispatched send — the pre-dispatch preparing bail above
+    // intentionally does NOT unfence: nothing was sent).
     if (restoredReadOnly) {
       setRestoredReadOnly(false);
       setCurrentPhase(undefined);
