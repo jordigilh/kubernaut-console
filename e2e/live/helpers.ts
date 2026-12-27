@@ -350,17 +350,19 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * probes' combined window); a TRUE-symptom verdict runs the full
  * discrimination chain — denied tail + 10s side-card re-probe + 2s
  * resolution check — ≈`timeout` + 22s. `false` therefore ABSTAINS: "no
- * approval surface converged within the combined window" — a conflation
- * of genuine auto-approve with a slower-than-window delivery that
- * callers must not read as a confirmed auto-approve.
+ * approval surface was confirmed by the probes' ordered discrimination" —
+ * a conflation of genuine auto-approve with a slower-than-window delivery
+ * that callers must not read as a confirmed auto-approve. Named blind
+ * spot: a side card landing BEFORE the marker inside a sub-second
+ * first-probe budget reads false (the count check vetoes it); live
+ * budgets (≥30s) cover that ordering.
  */
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
-  // 2s was too tight for the denied symptom to converge after the main
-  // gate wait (one delivery renders either surface) — give the
-  // denied-symptom probe a real grace budget so both probes converge or
-  // abstain together.
+  // The marker and the side card converge on their own schedules (live
+  // artifact vs read) — give the denied-symptom probe a real grace
+  // budget so both probes converge or abstain together.
   if (await isApprovalDenied(page, 10_000)) {
     // The denied symptom is "marker visible, no Approve button". An
     // authorized persona passes through exactly that window between the
@@ -372,8 +374,8 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
     // A RAR already decided by another approver
     // shows the same marker/no-button shape as an RBAC denial — the
     // resolution line distinguishes them; never report a decided RAR as
-    // an RBAC regression. (The file's isApprovalDenied try/catch probe
-    // idiom, reused.)
+    // an RBAC regression. (A try/catch visibility probe — the file's
+    // abstention idiom.)
     let decidedElsewhere = true;
     try {
       await expect(page.getByTestId("approval-ref-resolution")).toBeVisible({ timeout: 2_000 });

@@ -609,7 +609,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     const conversationGeneration = getConversationGeneration();
     // (No stream-epoch fence here: this fetch is STATUS-driven — a #295
     // watchdog replay legitimately retries it across streams; the rrId
-    // fence above is the right scope for a RAR-keyed transcript card.)
+    // fence above is the right scope for the RAR-keyed marker + side card.)
     callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions).then((res) => {
       // #295: a stale result means the backend incarnation changed mid-read —
       // the RR/RAR survive the restart and this conversation is still live,

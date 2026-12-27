@@ -19,8 +19,10 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // + 2s resolution check ≈ timeout + 22s) past the test envelope (plan §3).
 // Approximates the real marker's visible shape (AgentBubble.tsx renders
 // data-testid="approval-ref-marker"); only that testid is load-bearing for
-// the probes — no Approve button is ever injected, so the symptom's
-// controls-absent half holds for the whole test.
+// the probes. The denial-family cells (469-01/02/03/06) inject no Approve
+// button, so the symptom's controls-absent half holds for their whole test;
+// cell 05 injects the button at 1.5s as its discriminating shape (the
+// re-probe branch it pins requires it).
 const DENIED_MARKER_TEXT =
   "Approval required — This decision requires human approval. Reference: rar-fixture.";
 
