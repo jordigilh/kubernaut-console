@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { useChatWithSession } from "./useChat";
+import { useChatWithSession, A2A_DISPATCH_FAILED_MESSAGE } from "./useChat";
 import type { RCAData, WorkflowOption } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
 import { streamA2A } from "../lib/a2a-client";
@@ -3783,7 +3783,7 @@ describe("useChat #402 keyed merge (D4)", () => {
       // an un-mapped message, never friendlyError's generic 5xx text), and
       // the generic fallback never appears.
       expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
-      expect(result.current.error).not.toBe("The message failed to send; try again.");
+      expect(result.current.error).not.toBe(A2A_DISPATCH_FAILED_MESSAGE);
       expect(result.current.isStreaming).toBe(false);
     });
 

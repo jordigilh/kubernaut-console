@@ -1,6 +1,6 @@
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FRESH_CONTEXT_ERROR, FOLLOWUP_DISPATCH_FAILED_MESSAGE, isSettledMergingOutcome, useChatWithSession, type ApprovalRequest, type ApprovalResolution, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
+import { A2A_DISPATCH_FAILED_MESSAGE, FRESH_CONTEXT_ERROR, FOLLOWUP_DISPATCH_FAILED_MESSAGE, isSettledMergingOutcome, useChatWithSession, type ApprovalRequest, type ApprovalResolution, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isBodyQuotingMcpError, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
@@ -1024,7 +1024,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       text,
       () => sendMessage(text),
       "message dispatch failed",
-      "The message failed to send; try again.",
+      A2A_DISPATCH_FAILED_MESSAGE,
     );
   };
 

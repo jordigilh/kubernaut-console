@@ -409,6 +409,10 @@ const FOLLOWUP_NOT_DELIVERED_MESSAGE = "The follow-up question was not delivered
 // #418 (ensemble 4/4): the A2A sibling's note — named so the two branch
 // literals cannot drift in silence.
 const A2A_NOT_DELIVERED_MESSAGE = "The message was not delivered.";
+// #418 (ensemble 2/4): the A2A branch's generic dispatch-failure message —
+// shared by the container's dispatch fallback parameter and the hook-level
+// negative pins so the sibling literal cannot drift.
+export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try again.";
 
 function parseDuration(value: string | number): number {
   if (typeof value === "number") return value;
@@ -1231,11 +1235,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // the generic fallback is then correct (UT-CONSOLE-418-003 pins it).
       let followupErrorSurfaced = false;
       // Ensemble 2/4 (run4 sibling sweep): ONE reporting helper — every
-      // outcome the wire reports marks a specific surface, so a later tail
-      // throw keeps it (the branch catch honors the flag; A2A parity).
+      // outcome report routes through it; an ERROR report marks a specific
+      // surface, so a later tail throw keeps it (A2A catch parity).
+      // Ensemble 3 MEDIUM 2/4: only ERROR outcomes mark a specific error
+      // surface — refused/answered surface no error, so a later tail throw
+      // after them correctly takes the generic fallback.
       const reportOutcome = (outcome: FollowupSendOutcome): void => {
         onOutcome?.(outcome);
-        followupErrorSurfaced = true;
+        if (outcome.kind === "error") followupErrorSurfaced = true;
       };
       try {
         // Grounded round-8 (connectionStatus parity): the follow-up wire
@@ -2153,10 +2160,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         onEvent: handleEvent,
         onAuthenticationRequired: authCtx?.lifecycle
           ? () => {
-              // Ensemble 3/4 (abort-fence sweep completion): the sixth callback
-              // shares the uniform guard — an aborted send's late auth event
-              // does not fence the live UI (the successor's own 401 will).
-              if (controller.signal.aborted || !isCurrentConversation()) return;
+              // Ensemble tail (uniform guard): the sixth callback carries
+              // the full triple — an aborted send's late auth event does not
+              // fence the live UI (the successor's own 401 will), and a
+              // retired lifecycle is never invalidated by a stale stream.
+              if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
               authCtx.lifecycle?.invalidate("authentication-required");
             }
           : undefined,
@@ -2166,6 +2174,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           streamErrorSurfaced = true;
           setError(friendlyError(err.message));
           updateAgent({ isStreaming: false });
+          // Ensemble 3 run3 (honesty symmetry): a contentless placeholder
+          // carries the not-delivered note; existing content stands.
+          noteContentless(A2A_NOT_DELIVERED_MESSAGE);
           setIsStreamingTracked(false);
           setConnectionStatus("idle");
         },
@@ -2204,6 +2215,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           setConnectionStatus("interrupted");
           setError(STREAM_INTERRUPTED_MESSAGE);
           updateAgent({ isStreaming: false });
+          noteContentless(A2A_NOT_DELIVERED_MESSAGE);
           setIsStreamingTracked(false);
         },
         isCurrent: () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation(),
