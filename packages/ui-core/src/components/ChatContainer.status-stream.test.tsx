@@ -2179,17 +2179,22 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     let approveSeq = 0;
     let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
     // Read holding (OCR round-5 HIGH cell): once armed, every read resolves
-    // only via resolveHeldRead — for the deferred-window interleaving.
+    // only via resolveHeldRead — for the deferred-window interleaving. A
+    // second concurrent hold records a FAULT the accessors rethrow (the
+    // component swallows read-path rejections, so a thrown/rejected mock
+    // never reaches the test output; the fault flag does).
     let holdingReads = false;
     let heldResolve: ((v: ReturnType<typeof pendingBindingRead>) => void) | undefined;
+    let heldFault: Error | undefined;
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
         if (holdingReads) {
-          return new Promise((resolve) => {
-            if (heldResolve) throw new Error("a second read arrived while one is already held — the harness holds one read at a time");
-            heldResolve = resolve;
-          });
+          if (heldResolve) {
+            heldFault = new Error("a second read arrived while one is already held — the harness holds one read at a time");
+            return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
+          }
+          return new Promise((resolve) => { heldResolve = resolve; });
         }
         return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
       }
@@ -2217,10 +2222,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
         return statusOpts;
       },
-      readSeq: () => readSeq,
-      approveCalls: () => mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve"),
+      readSeq: () => {
+        if (heldFault) throw heldFault;
+        return readSeq;
+      },
+      decisionCalls: () => mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve"),
       holdNextReads: () => { holdingReads = true; },
       resolveHeldRead: () => {
+        if (heldFault) throw heldFault;
         if (!heldResolve) throw new Error("no held read — holdNextReads() was never armed or the read never started");
         holdingReads = false;
         heldResolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
@@ -2296,8 +2305,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     // Re-query inside waitFor (OCR round-4 F3): the accessor is pure — a
     // captured snapshot would freeze before the round-2 dispatch lands.
-    await waitFor(() => expect(h.approveCalls()).toHaveLength(2));
-    expect(h.approveCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
     // The round-2 marker's resolution is the success handler's OWN product
     // (OCR round-7 F4): the buttons-disabled state alone is also satisfied
     // by the in-flight latch.
@@ -2362,8 +2371,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     // Re-query inside waitFor (OCR round-4 F3): the accessor is pure — a
     // captured snapshot would freeze before the round-2 dispatch lands.
-    await waitFor(() => expect(h.approveCalls()).toHaveLength(2));
-    expect(h.approveCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v2:${"aa".repeat(32)}` });
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v2:${"aa".repeat(32)}` });
     // The round-2 marker's resolution is the success handler's OWN product
     // (OCR round-7 F4).
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
