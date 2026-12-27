@@ -8,10 +8,13 @@ import {
 
 /**
  * Follow-up to CodeRabbit 4973276697 (approval sibling): the acceptance
- * signal the OWNER's decision handlers return. `false` = refused — nothing
- * was dispatched or recorded (missing/stale reviewed-content binding,
- * definitive pre-execution rejection), so the card releases its local
- * `submitted` latch and the operator can decide again. `true` = recorded.
+ * signal the OWNER's decision handlers return. `false` = the card must
+ * release its local `submitted` latch so the operator can decide again —
+ * a refusal (missing/stale reviewed-content binding, definitive
+ * pre-execution rejection; nothing was dispatched or recorded) OR a
+ * STALE-ROUND success (#475: the decision recorded server-side, but a
+ * fresh same-RAR read started a new round — a held latch would block the
+ * re-armed round). `true` = recorded for the CURRENT round.
  * `undefined` = no signal / unknown outcome: in-flight guard, stale-fence
  * discard, or a transport failure where the approve MAY have recorded
  * server-side (synthesized -1, 5xx, the -32000 tool-isError wrap except a
@@ -74,9 +77,11 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
 
   // Follow-up to CodeRabbit 4973276697 (approval sibling): latch
   // optimistically (double-submit guard alongside the owner-held
-  // decisionPending), then release on an explicit refusal (`false`) or a
-  // handler rejection. `undefined` (in-flight guard, stale-fence discard,
-  // unknown-outcome transport failure) keeps the latch. A handler
+  // decisionPending), then release on an explicit `false` (a refusal, or
+  // #475's stale-round success — the latch must not block a re-armed
+  // round) or a handler rejection. `undefined` (in-flight guard,
+  // stale-fence discard, unknown-outcome transport failure) keeps the
+  // latch. A handler
   // REJECTION releases deliberately: the real owner cannot throw from the
   // dispatch itself (McpClient converts every failure — including
   // malformed post-dispatch envelopes, CodeRabbit 4981715904 — into a

@@ -1852,18 +1852,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const handleApprove = useCallback(
     async (rarName: string, reason: string): Promise<boolean | undefined> => {
       const out = await submitApprovalDecision(rarName, "Approved", reason);
-      // Tri-state mapping: `false` = refusal (release the card's latch);
-      // `undefined` = in-flight guard / stale-fence discard where the
-      // approve may have recorded server-side (KEEP the latch).
+      // Tri-state mapping: `false` = refusal OR a stale-round success
+      // (#475 — either way the card's latch must release so the fresh
+      // round stays decidable); `undefined` = in-flight guard /
+      // stale-fence discard where the approve may have recorded
+      // server-side (KEEP the latch).
       if (out === false) return false;
       if (!out) return undefined;
       // CodeRabbit 4962342051: RAR-scoped — a confirmed success records on
       // the matching RETAINED marker even after a newer investigation took
       // over (the map matches by the marker's ref; nothing lands on B),
       // round-guarded per #475 above.
-      stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email });
+      const roundCurrent = stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email });
       clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
-      return true;
+      // #475 (fan-out, identity review): the ACCEPTANCE signal is
+      // round-guarded too — `false` releases the card's `submitted` latch,
+      // and a stale round's success must release it: a same-token re-arm
+      // (ApprovalCard's key name:reviewToken unchanged) keeps the round-1
+      // instance alive into round 2, where a held latch would block the
+      // fresh round with no healing path. The decision DID record
+      // server-side; the latch, not the record, is what false releases.
+      return roundCurrent;
     },
     [submitApprovalDecision, stampRoundGuardedResolution, clearRecoveredApprovalNotice, user.name, user.email],
   );
@@ -1871,7 +1880,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const handleDecline = useCallback(
     async (rarName: string, reason: string): Promise<boolean | undefined> => {
       const out = await submitApprovalDecision(rarName, "Rejected", reason);
-      // Tri-state mapping: same as handleApprove.
+      // Tri-state mapping: same as handleApprove (false releases the
+      // latch — refusal or stale-round success).
       if (out === false) return false;
       if (!out) return undefined;
       // CodeRabbit 4962342051: the resolution is RAR-scoped like Approve…
@@ -1886,7 +1896,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // residual).
       if (roundCurrent && out.sameInvestigation) setCurrentPhase("failed");
       clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
-      return true;
+      // Acceptance is round-guarded like Approve (see its comment): a stale
+      // round's decline releases the surviving card instance's latch.
+      return roundCurrent;
     },
     [submitApprovalDecision, stampRoundGuardedResolution, clearRecoveredApprovalNotice, setCurrentPhase, user.name, user.email],
   );

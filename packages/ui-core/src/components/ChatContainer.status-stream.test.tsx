@@ -2173,11 +2173,15 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // chat stream, and the status subscription. Round 1's kubernaut_approve
   // response is HELD so the re-arm's fresh read lands inside its latency
   // window (the defect's reachability); resolveRound1 releases it.
-  function wireRoundDiscriminatorHarness() {
+  function wireRoundDiscriminatorHarness(options?: { sameToken?: boolean }) {
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let readSeq = 0;
     let approveSeq = 0;
     let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
+    // sameToken: every read repeats the round-1 token — the card's
+    // name:reviewToken key is unchanged, so the card INSTANCE survives the
+    // re-arm (the #2953-adjacent same-token window cell 005 probes).
+    const readToken = () => (options?.sameToken ? `v1:` : `v${readSeq}:`) + "aa".repeat(32);
     // Read holding (OCR round-5 HIGH cell): once armed, every read resolves
     // only via resolveHeldRead — for the deferred-window interleaving. A
     // second concurrent hold records a FAULT the accessors rethrow (the
@@ -2192,11 +2196,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         if (holdingReads) {
           if (heldResolve) {
             heldFault = new Error("a second read arrived while one is already held — the harness holds one read at a time");
-            return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
+            return Promise.resolve(pendingBindingRead(readToken()));
           }
           return new Promise((resolve) => { heldResolve = resolve; });
         }
-        return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
+        return Promise.resolve(pendingBindingRead(readToken()));
       }
       if (toolName === "kubernaut_approve") {
         approveSeq += 1;
@@ -2232,7 +2236,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         if (heldFault) throw heldFault;
         if (!heldResolve) throw new Error("no held read — holdNextReads() was never armed or the read never started");
         holdingReads = false;
-        heldResolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
+        heldResolve(pendingBindingRead(readToken()));
       },
       resolveRound1: (status: string) => {
         if (!resolveRound1) throw new Error("round-1 kubernaut_approve was never dispatched — the harness flow broke before this point");
@@ -2377,6 +2381,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // (OCR round-7 F4).
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected");
+    // The FRESH round-2 decline's own phase flip FIRES (fan-out, test
+    // hygiene: pin the positive, not just the stale-flip suppression).
+    await waitFor(() => expect(screen.getByText("Failed")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled());
   });
 
@@ -2506,6 +2513,138 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+  });
+
+  // #475 (fan-out, identity review): a SAME-TOKEN re-arm — the card's
+  // name:reviewToken key is unchanged, so the round-1 card INSTANCE
+  // survives into round 2. The stale round's success must RELEASE the
+  // surviving instance's submitted latch (the round-guarded acceptance
+  // signal); a `true` acceptance would hold it and block round 2 with no
+  // healing path (the #2953-adjacent same-token window).
+  it("UT-CONSOLE-475-005: a same-token re-arm's late round-1 success releases the surviving card instance's latch", async () => {
+    // Control objectives: AC-12 (the approval journey stays completable),
+    // SOC2 CC6.1.
+    const h = wireRoundDiscriminatorHarness({ sameToken: true });
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // Round 1: the operator approves — the response is held in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // The same-token re-arm: the fresh read repeats the token (the card
+    // instance survives) and reports Pending.
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // Round 1's response resolves AFTER the fresh read. Sequencing (F2):
+    // settle the in-flight guard FIRST, then the decidable assertion
+    // discriminates — pre-fix the surviving instance's latch stays held.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // The stamp guard kept round 1's resolution off the shared marker.
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // Round 2 decides on the same-token binding and closes the card.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v1:${"aa".repeat(32)}` });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // #475 ADVERSARIAL PROBE 101 — RESIDUAL PIN (fixture-building charter
+  // pass, Dec 27 2026; owner-dispositioned). The DISTINCT-MARKER variant
+  // of the deferred-updater window: cell 003's later-turn round-2 marker
+  // COMBINED with cell 004's held-read freeze landing inside the stamp's
+  // deferred window. The DD previously claimed this shape is "covered by
+  // the same updater re-derivation (one code path)" — EMPIRICALLY FALSE.
+  //
+  // MECHANISM: at stamp-updater run time the round-2 marker has NOT been
+  // minted yet (the read's mint is itself a DEFERRED updater queued BEHIND
+  // the stamp), so the transcript still shows the round-1 marker as the
+  // newest matching marker and the guard takes the "captured marker is
+  // still newest" SKIP branch — round 1's OWN marker never receives its
+  // resolution. The skip branch is LOAD-BEARING for the same-turn case
+  // (stamping there would re-fire the #475 defect — verified by the plan
+  // review), so this interleaving is an ACCEPTED RESIDUAL (DD residuals:
+  // "distinct-marker deferred window"): the transcript RECORD for round 1
+  // is timing-dependent; the server-side record is authoritative. These
+  // assertions PIN the residual behavior so any change to it surfaces.
+  it("UT-CONSOLE-475-101: the distinct-marker deferred window drops round 1's transcript record (pinned residual)", async () => {
+    const h = wireRoundDiscriminatorHarness();
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // Round 1: the operator approves — the response is held in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // A LATER TURN mints a fresh round-2 marker on the turn-2 message.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    await sendFromComposer("continue investigating");
+    await waitFor(() => {
+      expect(screen.getByText("continue investigating")).toBeInTheDocument();
+      expect(mockStreamA2A.mock.calls).toHaveLength(2);
+    });
+
+    // The re-arm STARTS its round-2 read, HELD: the freeze has not landed
+    // when the round-1 response resolves.
+    h.holdNextReads();
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // Resolve round 1, queue the stamp (unflushed), THEN freeze the read
+    // inside the deferred window; the act-exit flush runs the updater with
+    // the ref already incremented.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(3);
+      h.resolveHeldRead();
+      await drainMicrotasks(3);
+    });
+
+    // PINNED RESIDUAL (see the header): the shared-marker skip branch
+    // fires — round 1's record is dropped in this interleaving, round 2
+    // stays decidable, no cross-round leak.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Approval requested")).toHaveLength(2);
   });
 
   // Fresh-read precedence, the decided direction: the precedence
