@@ -76,6 +76,25 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     // pinned here.
   });
 
+  it("UT-CONSOLE-466-001: threads the backward-paging cursor into the query — present when supplied, omitted when undefined, composing with after and tail (kubernaut#2952 pin)", async () => {
+    // Named defect: a silently-dropped cursor param makes every walked page
+    // re-serve the newest window — the walk never descends. Control
+    // objectives: AC-6 (the cursor only ever names a served page's event).
+    const fetchImpl = pageFetch(apiPage());
+    const adapter = adapterWith(fetchImpl);
+    await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z", tail: 100, cursor: "st-0123456789abcdef0123456789abcdef" });
+    const url = fetchImpl.mock.calls[0][0] as string;
+    expect(url).toMatch(/[?&]cursor=st-0123456789abcdef0123456789abcdef(&|$)/);
+    expect(url).toMatch(/[?&]tail=100(&|$)/);
+    expect(url).toMatch(/[?&]after=2026-12-21T09%3A00%3A00Z(&|$)/);
+    // Undefined omits the param (the after discipline) — a supplied-but-empty
+    // value is the CALLER's choice, forwarded for the server's honest 400.
+    await adapter.read("sess-1", {});
+    expect((fetchImpl.mock.calls[1][0] as string)).not.toContain("cursor=");
+    await adapter.read("sess-1", { cursor: undefined });
+    expect((fetchImpl.mock.calls[2][0] as string)).not.toContain("cursor=");
+  });
+
   it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default; the window boundaries pass through; non-integers clamp too", async () => {
     const fetchImpl = pageFetch(apiPage());
     const adapter = adapterWith(fetchImpl);

@@ -14,14 +14,16 @@
 // and a 404 that is not the contract's state-only JSON is reported as
 // unavailable rather than "session not found".
 //
-// Query COMPOSITION per the PINNED spec (3aeb1a76b, the kubernaut#2908
-// owner-ruled prose amendment): the inclusive after floor applies FIRST
-// (events with timestamp >= after), then tail selects the most recent N
-// floor-passing events — a floor-qualifying event can no longer be dropped
-// by the tail window. message_id is stable across reads (dropped-head
-// offset counting); pages that split a tie group are still marked
-// truncated. The console's merge logic is composition-agnostic; the WIRE
-// order of the two keys is the generated client's detail.
+// Query COMPOSITION per the PINNED spec (#2952, kubernaut#2950): the
+// inclusive after floor applies FIRST, then the cursor bound (events
+// strictly below the cursor event's stored position), then tail selects
+// the most recent N bound-passing events — a floor-qualifying event can
+// no longer be dropped by the tail window unreported. message_id is
+// stable across reads (dropped-head offset counting); pages that split a
+// tie group are still marked truncated, and a truncated page walks older
+// pages with `cursor` set to the page's oldest message_id. The console's
+// merge logic is composition-agnostic; the WIRE order of the keys is the
+// generated client's detail.
 //
 // The 503 outcome carries mayRetryWithSmallerTail: true — a HEURISTIC, not a
 // contract fact (the envelope cannot discriminate response-budget rejection
@@ -86,8 +88,9 @@ export interface SessionTranscriptRead {
 }
 
 export interface SessionTranscriptAdapter {
-  /** One bounded as-of read for an exact session ID. */
-  read(sessionId: string, options?: { after?: string; tail?: number; signal?: AbortSignal }): Promise<SessionTranscriptRead>;
+  /** One bounded as-of read for an exact session ID; `cursor` walks older
+   * pages below a previously served page (kubernaut#2952). */
+  read(sessionId: string, options?: { after?: string; tail?: number; cursor?: string; signal?: AbortSignal }): Promise<SessionTranscriptRead>;
 }
 
 export interface SessionTranscriptAdapterOptions {
@@ -385,11 +388,17 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
       // then tail selects the most recent N floor-passing events. The WIRE
       // order of the two keys is the generated client's detail.
       const tail = options?.tail !== undefined && Number.isInteger(options.tail) && options.tail >= TAIL_MIN && options.tail <= TAIL_MAX ? options.tail : TAIL_DEFAULT;
-      // Only an UNDEFINED after omits the param (gate finding: the falsy
-      // check silently dropped an empty string — the server rejects an
-      // empty value with an honest 400 rather than the client inventing a
-      // different query).
-      const query: ConsoleGetQuery<typeof SESSION_EVENTS_PATH> = options?.after !== undefined ? { after: options.after, tail } : { tail };
+      // Only UNDEFINED after/cursor omit their params (gate finding: the
+      // falsy check silently dropped an empty string — the server rejects
+      // an empty value with an honest 400 rather than the client inventing
+      // a different query). The cursor composes after-floor → cursor bound
+      // → tail per the #2952 pin; the WIRE order of the keys is the
+      // generated client's detail.
+      const query: ConsoleGetQuery<typeof SESSION_EVENTS_PATH> =
+        options?.after !== undefined && options?.cursor !== undefined ? { after: options.after, tail, cursor: options.cursor }
+        : options?.after !== undefined ? { after: options.after, tail }
+        : options?.cursor !== undefined ? { tail, cursor: options.cursor }
+        : { tail };
       // One deadline across token acquisition, the whole generated-client
       // call (transport plus the client's non-ok body consumption) AND the
       // success-body read: a stalled token provider, a stalled error body or
