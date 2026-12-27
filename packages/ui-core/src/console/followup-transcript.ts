@@ -173,9 +173,9 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
  *   requires both parseable, so two -Infinity keys must not masquerade as
  *   the same instant), beyond what the string order itself yields for
  *   strings it compares equal (identical strings, and any distinct
- *   strings the default collation treats as equal — case and diacritics
- *   are distinguished under it); the -Infinity subtraction NaN never
- *   leaks into a boolean.
+ *   strings the localeCompare collation compares equal — collation
+ *   equality is environment-dependent and never assumed by a cell);
+ *   the -Infinity subtraction NaN never leaks into a boolean.
  *
  * Identity authority order (shared with #438/#406): a NONEMPTY
  * followup_exchange_id is the server's exact link and bypasses temporal
