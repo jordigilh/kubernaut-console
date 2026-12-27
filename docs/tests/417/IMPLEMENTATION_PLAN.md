@@ -34,7 +34,7 @@ Two distinct orders govern the transcript projection. Conflating them is the def
 ## 3. Cells
 
 - `UT-CONSOLE-397-020` new arm — **equal-precision mutual eligibility**: query and outcome both `"2026-02-01T10:00:00Z"`; textless outcome pairs with its query; the outcome is listed FIRST in the input array so the sort cannot mask a position-leaning predicate (defect caught: an eligibility predicate that orders equal instants by input or string position).
-- Existing different-precision arm (CR PR #407 round 2) pins the `sameInstant` bridge; existing both-unparseable arm (grounded round-10) pins the string-order one-way rule; existing O7 arm pins the unparseable-outcome fail-closed.
+- Existing different-precision arm (CR PR #407 round 2) pins the `sameInstant` bridge; existing both-unparseable arm (grounded round-10) pins the string-order one-way rule; existing O7 arm pins the unparseable-outcome fail-closed. **OCR ensemble round-2 extension (1/4 LOW, verified):** the identical-unparseable-strings boundary the contract documents (string order compares them equal → mutual eligibility without the parseability-gated bridge) is pinned by a sibling cell — identical malformed strings pair; distinct ones stay one-way (orphan + answerNotRecorded).
 - No new production code ⇒ no RED receipt required; the new cell is GREEN-pinned as a guard (matching how UT-…-030/032 were pinned in #397 §5).
 
 ## 4. Gates
