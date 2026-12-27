@@ -800,6 +800,76 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     });
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
   });
+
+  // followupBlocked renders exactly ONCE — the composer-level
+  // alert. The per-exchange transcript note is the failed exchange's audit
+  // record (a different surface, a different lifetime); the submit-time
+  // setError duplicate is gone, so Enter-while-blocked mints no second
+  // kn-error (WCAG 4.1.3: the alert is the status-message binding).
+  it("IT-CONSOLE-418-004: a blocking session-class rejection renders the unavailable reason exactly once — and Enter-while-blocked adds no duplicate", async () => {
+    const transport = followupTransport();
+    let toolCalls = 0;
+    // The follow-up wire answers with the typed session-class rejection
+    // (MCP isError content → McpResult.error.message).
+    const fetchMock = vi.fn(async (url: string | URL | RequestInfo, init?: RequestInit) => {
+      const method = String(init?.method ?? "POST");
+      if (method === "DELETE" || !init?.body) return transport.fetchMock(url, init);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (body.method === "tools/call") {
+        toolCalls += 1;
+        return new Response(JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { isError: true, content: [{ type: "text", text: "followup_unavailable: session ended" }] },
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return transport.fetchMock(url, init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "what happened?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+
+    // The per-exchange audit record keeps the failed exchange's history.
+    await waitFor(() => expect(screen.getByText(/Follow-up query failed: followup_unavailable: session ended/)).toBeVisible());
+    // The composer alert is the ONE renderer of the blocked reason.
+    expect(screen.getAllByText(/The follow-up session is unavailable/)).toHaveLength(1);
+    expect(document.querySelector('[data-followup-blocked="followup_unavailable: session ended"]')).not.toBeNull();
+    // The blocked latch gates the affordance.
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+
+    // Enter-while-blocked is a no-op: the alert (rendered under the
+    // identical followupArmed && followupBlocked condition) is the single
+    // surface — a second kn-error must NOT appear.
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "try again anyway" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(screen.getAllByText(/The follow-up session is unavailable/)).toHaveLength(1);
+    // And the blocked no-op dispatched nothing — observable: no second user
+    // bubble enters the transcript. The TEXTAREA filter is load-bearing BY
+    // PROBE, not by theory: removing it fails this cell in this harness
+    // (ByText matches the draft-holding textarea here — ensemble-4/5's
+    // dead-logic claims are refuted by that observed failure), and the wire
+    // saw exactly one tools/call (the file's wire-fact pin style).
+    expect(screen.queryAllByText("try again anyway").filter((el) => el.tagName !== "TEXTAREA")).toHaveLength(0);
+    // The blocked no-op preserves the draft — the composer still holds the
+    // un-sent text (the other half of the deliberate no-op contract).
+    expect(input).toHaveValue("try again anyway");
+    expect(toolCalls).toBe(1);
+  });
 });
 
 describe("UT-CONSOLE-397-042: the armed follow-up client survives a status reconnect blip", () => {

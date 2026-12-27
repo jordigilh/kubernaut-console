@@ -1,6 +1,6 @@
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FRESH_CONTEXT_ERROR, isSettledMergingOutcome, useChatWithSession, type ApprovalRequest, type ApprovalResolution, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
+import { A2A_DISPATCH_FAILED_MESSAGE, FRESH_CONTEXT_ERROR, FOLLOWUP_DISPATCH_FAILED_MESSAGE, isSettledMergingOutcome, useChatWithSession, type ApprovalRequest, type ApprovalResolution, type ChatMessage, type FollowupSendOutcome } from "../hooks/useChat";
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isBodyQuotingMcpError, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
@@ -948,12 +948,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // Grounded round-11 (O3): the shared dispatch tail. Clears the composer,
   // anchors the scroll, restores the draft when the send did NOT dispatch
   // (pre-dispatch bail: rate limit, stale lifecycle, the SI-10 byte
-  // refusal) AND when the dispatch REJECTS (wired-callback failures —
-  // never unhandled, always logged for diagnosability before the
-  // user-facing message). logLabel/userMessage are parameterized so the
-  // follow-up and A2A branches keep their distinct surfaces without
+  // refusal). A REJECTION reaching the catch is an unexpected
+  // throw the hook did not settle itself (every wire failure settles in the
+  // hook) — nothing specific was surfaced, so the generic message is the
+  // first and only error, and the draft is NOT restored over the
+  // already-published user bubble. (A future PRE-publication throw would
+  // also drop the draft — accepted residual: every current throw site is
+  // post-publication.) logLabel/userMessage are parameterized so
+  // the follow-up and A2A branches keep their distinct surfaces without
   // duplicating the contract.
   const dispatchWithDraftRestore = (text: string, dispatch: () => Promise<boolean>, logLabel: string, userMessage: string): void => {
+    setInvestigationCancelled(false);
+    // An explicit send ends the restored read-only state — the live stream
+    // (not cached content) re-establishes status and actions (D7 /
+    // wiring finding 3: a LIVE-observed armed pane is live again; kept
+    // in the shared tail so a future arming path cannot leave the flag
+    // latched on a dispatched send — the pre-dispatch preparing bail above
+    // intentionally does NOT unfence: nothing was sent).
+    if (restoredReadOnly) {
+      setRestoredReadOnly(false);
+      setCurrentPhase(undefined);
+    }
     setInput("");
     if (inputRef.current) inputRef.current.style.height = "auto";
     userScrolledUpRef.current = userScrolledUpAfterSubmit(userScrolledUpRef.current, text);
@@ -961,7 +976,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       .then((dispatched) => { if (!dispatched) setInput(text); })
       .catch((err: unknown) => {
         console.error(logLabel, err);
-        setInput(text);
         setError(userMessage);
       });
     requestAnimationFrame(() => {
@@ -982,43 +996,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // preparing state instead of falling through to A2A or dropping the
     // message silently.
     if (followupArmed) {
-      if (followupBlocked) {
-        setError(followupBlockedMessage(followupBlocked));
-        return;
-      }
+      // the blocked reason renders exactly ONCE — the
+      // composer-level alert (role=alert, rendered under the identical
+      // followupArmed && followupBlocked condition, WCAG 4.1.3-bound to the
+      // composer it gates). The submit attempt is a deliberate no-op: a
+      // second setError mint would duplicate the alert.
+      if (followupBlocked) return;
       if (!followupClient) {
         setError("Preparing the follow-up session — ask again in a moment.");
         return;
       }
-      setInvestigationCancelled(false);
-      // #397 (post-implementation review, wiring finding 3): a LIVE-observed
-      // armed pane is live again — end the restored read-only state so the
-      // operational affordances unfence. Defense-in-depth: unreachable today
-      // (the A2A send that live-observes the rrId clears the flag first,
-      // below), kept so a future arming path cannot leave the flag latched.
-      if (restoredReadOnly) {
-        setRestoredReadOnly(false);
-        setCurrentPhase(undefined);
-      }
       // Grounded round-11 (O3): ONE dispatch tail — the follow-up and A2A
       // branches share dispatchWithDraftRestore (clear, scroll, draft
-      // restore on pre-dispatch bail AND on rejection, diagnosable error
-      // logging) so the contract cannot drift between siblings.
+      // restore on pre-dispatch bail, diagnosable error logging) so the
+      // contract cannot drift between siblings.
       dispatchWithDraftRestore(
         text,
         () => sendMessage(text, { followup: { client: followupClient, rrId: terminalRrId!, onOutcome: handleFollowupOutcome } }),
         "follow-up dispatch failed",
-        "The follow-up query failed unexpectedly; ask again in a moment.",
+        FOLLOWUP_DISPATCH_FAILED_MESSAGE,
       );
       return;
-    }
-    setInvestigationCancelled(false);
-    // #167 (D7): an explicit send ends the restored read-only state — the
-    // live stream (not cached content) re-establishes status and actions.
-    // The restored phase is cached, not live: drop it with the flag.
-    if (restoredReadOnly) {
-      setRestoredReadOnly(false);
-      setCurrentPhase(undefined);
     }
     // Grounded round-11 (O3): the A2A sibling routes through the SAME
     // dispatchWithDraftRestore — one contract, two branch-specific
@@ -1027,7 +1025,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       text,
       () => sendMessage(text),
       "message dispatch failed",
-      "The message failed to send; try again.",
+      A2A_DISPATCH_FAILED_MESSAGE,
     );
   };
 

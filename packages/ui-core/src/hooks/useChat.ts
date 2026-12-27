@@ -397,6 +397,23 @@ const STREAM_INTERRUPTED_MESSAGE =
   "Connection to the investigation was lost. It may still be running in the background -- " +
   "check its status above before resending, since resending now could start a duplicate investigation.";
 
+// ONE literal for the follow-up dispatch-tail failure — shared by the
+// wire-catch, the branch's fence-first catch, and the container's dispatch
+// fallback so the sibling shapes cannot drift.
+export const FOLLOWUP_DISPATCH_FAILED_MESSAGE =
+  "The follow-up query failed unexpectedly; ask again in a moment.";
+// the not-delivered note for a contentless follow-up
+// placeholder — shared by the finally's ownership settle and the branch
+// catch's surfaced arm.
+const FOLLOWUP_NOT_DELIVERED_MESSAGE = "The follow-up question was not delivered.";
+// the A2A sibling's note — named so the two branch
+// literals cannot drift in silence.
+const A2A_NOT_DELIVERED_MESSAGE = "The message was not delivered.";
+// the A2A branch's generic dispatch-failure message —
+// shared by the container's dispatch fallback parameter and the hook-level
+// negative pins so the sibling literal cannot drift.
+export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try again.";
+
 function parseDuration(value: string | number): number {
   if (typeof value === "number") return value;
   const match = value.match(/^(\d+)(s|m|h)?$/);
@@ -997,6 +1014,25 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     setError(null);
 
+    // the flag marks that THIS send
+    // already surfaced a specific error (stream onError/onStreamInterrupted,
+    // or a malformed-payload setError mid-stream). The A2A catch below must
+    // never overwrite a surfaced error with a generic fallback — the
+    // container's dispatch fallback stays last-resort only.
+    let streamErrorSurfaced = false;
+    // a degraded connection indication (lost/reconnecting) the
+    // stream already surfaced survives the unexpected-rejection settle.
+    let connectionDegraded = false;
+    // The interrupted state is AMBIGUOUS (the investigation may still be
+    // running server-side, per STREAM_INTERRUPTED_MESSAGE) — the not-delivered
+    // note is never written for it; definite failures only.
+    let streamInterrupted = false;
+    // Delivery evidence: any event this send's stream processed proves the
+    // request was delivered and produced output — an empty text field is
+    // then never read as non-delivery (rr_update, approval markers, thinking
+    // and artifacts all count; mock-mode events count by parity).
+    let streamDelivered = false;
+
     if (!options?.silent) {
       const userMsg: ChatMessage = {
         id: nextId(),
@@ -1179,6 +1215,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       });
     };
 
+    // ONE contentless-placeholder settle — the follow-up
+    // catch and the A2A catch share it; existing content stands.
+    const noteContentless = (note: string): void => {
+      setMessages((prev) => prev.map((m) =>
+        m.id === agentMsgId && !m.text
+          ? { ...m, text: note }
+          : m));
+    };
+
     // #397: the terminal follow-up branch (ADR-014 Rev 1 rule 11). It
     // splits AFTER the placeholder agent message exists but BEFORE the
     // pendingContext merge — deferred investigation context must never
@@ -1192,6 +1237,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       const { client, rrId, onOutcome } = options.followup;
       const controller = new AbortController();
       abortRef.current = controller;
+      // Parity with the A2A branch catch:
+      // true once the wire-catch REPORTED the error outcome (a specific
+      // surface, e.g. the blocked alert, may exist); a throw from the settle
+      // below keeps it. A throw from onOutcome itself never sets the flag —
+      // the generic fallback is then correct (UT-CONSOLE-418-003 pins it).
+      let followupErrorSurfaced = false;
+      // Ensemble 2/4 (run4 sibling sweep): ONE reporting helper — every
+      // outcome report routes through it; an ERROR report marks a specific
+      // surface, so a later tail throw keeps it (A2A catch parity).
+      // Ensemble 3 MEDIUM 2/4: only ERROR outcomes mark a specific error
+      // surface — refused/answered surface no error, so a later tail throw
+      // after them correctly takes the generic fallback.
+      const reportOutcome = (outcome: FollowupSendOutcome): void => {
+        onOutcome?.(outcome);
+        if (outcome.kind === "error") followupErrorSurfaced = true;
+      };
       try {
         // Grounded round-8 (connectionStatus parity): the follow-up wire
         // exchange manages connectionStatus like every sibling send path —
@@ -1221,8 +1282,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // Grounded round-8: a wired callback can throw a non-Error —
               // normalize so the outcome contract always carries a string.
               const message = err instanceof Error ? err.message : String(err);
-              onOutcome?.({ kind: "error", message });
-              updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
+              reportOutcome({ kind: "error", message });
+              updateAgent({ isStreaming: false, text: FOLLOWUP_DISPATCH_FAILED_MESSAGE });
               return "settled";
             });
         let result: McpResult;
@@ -1261,7 +1322,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (isDeadSend()) return true;
         }
         if (result.stale) {
-          onOutcome?.({ kind: "error", message: "session-expired" });
+          reportOutcome({ kind: "error", message: "session-expired" });
           updateAgent({
             isStreaming: false,
             text: "The follow-up session is no longer active; ask again to open a new one.",
@@ -1269,32 +1330,32 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return true;
         }
         if (result.authenticationRequired) {
-          onOutcome?.({ kind: "error", message: "unauthenticated" });
+          reportOutcome({ kind: "error", message: "unauthenticated" });
           updateAgent({ isStreaming: false, text: "The follow-up query was rejected: authentication is required." });
           return true;
         }
         if (result.error) {
-          onOutcome?.({ kind: "error", message: result.error.message });
+          reportOutcome({ kind: "error", message: result.error.message });
           updateAgent({ isStreaming: false, text: `Follow-up query failed: ${result.error.message}` });
           return true;
         }
         const parsed = parseFollowupQueryResult(result.result);
         if (!parsed) {
-          onOutcome?.({ kind: "error", message: "malformed-response" });
+          reportOutcome({ kind: "error", message: "malformed-response" });
           updateAgent({ isStreaming: false, text: "Follow-up query failed: the server returned a malformed response." });
           return true;
         }
         if (parsed.refused) {
           // AC-6: the marker-anywhere refusal renders verbatim with its
           // reason; the composer stays enabled for the next question.
-          onOutcome?.({ kind: "refused" });
+          reportOutcome({ kind: "refused" });
           updateAgent({
             isStreaming: false,
             text: `Refused: ${parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context."}`,
           });
           return true;
         }
-        onOutcome?.({ kind: "answered" });
+        reportOutcome({ kind: "answered" });
         // Grounded round-5: parseFollowupQueryResult extracts the server's
         // asOfTerminal marker — surface it under the answer instead of
         // discarding it (the audit trail's "Context as of" is the
@@ -1303,6 +1364,27 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           isStreaming: false,
           text: parsed.asOfTerminal ? `${parsed.answer ?? ""}\n\nAs of terminal: ${parsed.asOfTerminal}` : (parsed.answer ?? ""),
         });
+        return true;
+      } catch (err) {
+        // Fence-first, mirroring callFollowupQuery's catch: an unexpected
+        // throw in the follow-up tail (a throwing outcome
+        // callback, a parser/updater bug) settles HERE, never by rejecting
+        // to the container's generic fallback over the published bubble.
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
+        console.error("follow-up dispatch tail failed", err);
+        // a fully-surfaced specific error
+        // stands — the generic message is last-resort only (A2A parity).
+        if (followupErrorSurfaced) {
+          updateAgent({ isStreaming: false });
+          // a throw before
+          // the wire-catch's note leaves the placeholder contentless — the
+          // finally's not-delivered note is written here, existing content
+          // stands.
+          noteContentless(FOLLOWUP_NOT_DELIVERED_MESSAGE);
+          return true;
+        }
+        setError(FOLLOWUP_DISPATCH_FAILED_MESSAGE);
+        updateAgent({ isStreaming: false, text: FOLLOWUP_DISPATCH_FAILED_MESSAGE });
         return true;
       } finally {
         // Ownership check (post-implementation review, async-lifecycle
@@ -1324,7 +1406,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // was applied (a completed arm already wrote its text).
           setMessages((prev) => prev.map((m) =>
             m.id === agentMsgId && m.isStreaming
-              ? { ...m, isStreaming: false, text: m.text || "The follow-up question was not delivered." }
+              ? { ...m, isStreaming: false, text: m.text || FOLLOWUP_NOT_DELIVERED_MESSAGE }
               : m));
           // Grounded round-9/11 (CR3): a send that ends non-owner because
           // the LIFECYCLE RETIRED mid-flight (no supersede, no cancelStream)
@@ -1363,7 +1445,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     const DISCOVERY_PHASE_PATTERN = /discover.*workflow|remediation option|available workflow|searching.*workflow/i;
 
     const handleEvent = (event: A2AEvent) => {
-      if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+      // Ensemble 2/4 (abort-fence sweep completion): a superseded/cancelled
+      // send's late event must not write state (the error banner included)
+      // into the successor's live conversation.
+      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+      // Delivery evidence for the not-delivered note gate.
+      streamDelivered = true;
 
       if (event.kind === "artifact-update") {
         const dataPart = event.artifact.parts.find(
@@ -1390,6 +1477,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const rawData = dataPart.data;
           if (!isInvestigationSummary(rawData)) {
             console.error("[a2a] investigation_summary artifact failed shape validation; discarding structured fields", rawData);
+            // a specific error surfaced — the dispatch catch must not overwrite it.
+            streamErrorSurfaced = true;
             setError("Received a malformed investigation summary from the server. Some details may be missing.");
             setCurrentPhase((prev) => maxChatPhase(prev, "decision") ?? "decision");
             updateAgent({
@@ -1684,6 +1773,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // wrong-shape payload must surface visibly, not silently vanish.
           if (!isApprovalRequest(parsed)) {
             console.error("[a2a] approval_request payload failed shape validation", parsed);
+            // a specific error surfaced — the dispatch catch must not overwrite it.
+            streamErrorSurfaced = true;
             setError("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
             return;
           }
@@ -1728,6 +1819,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const parsed = JSON.parse(msgText);
           if (!isApprovalResolution(parsed)) {
             console.error("[a2a] approval_request_resolved payload failed shape validation", parsed);
+            // a specific error surfaced — the dispatch catch must not overwrite it.
+            streamErrorSurfaced = true;
             setError("Received a malformed approval resolution from the server.");
             return;
           }
@@ -2049,9 +2142,38 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     setConnectionStatus("connected");
 
+    // ONE settle for the stream-failure paths —
+    // onError, both catch arms, and the USE_MOCK path share it so they
+    // cannot drift (the malformed-payload sites surface WITHOUT
+    // settling — settle unconditionally; a degraded indication the stream
+    // already surfaced survives the settle — guarded in onError too).
+    const settleStreamFailure = (): void => {
+      updateAgent({ isStreaming: false });
+      // a contentless placeholder renders
+      // an honest not-delivered note (mirrors the follow-up branch's
+      // finally); existing content stands. NEVER for the interrupted state —
+      // STREAM_INTERRUPTED_MESSAGE is that ambiguous state's single surface.
+      if (!streamInterrupted && !streamDelivered) noteContentless(A2A_NOT_DELIVERED_MESSAGE);
+      setIsStreamingTracked(false);
+      if (!connectionDegraded) setConnectionStatus("idle");
+    };
+
     if (USE_MOCK) {
-      await mockStreamA2A(text, handleEvent, controller.signal);
-      if (!isCurrentConversation()) return true;
+      // Sibling parity: the mock stream gets the same fence-first catch —
+      // a rejecting mock never escapes to the container's generic fallback.
+      try {
+        await mockStreamA2A(text, handleEvent, controller.signal);
+      } catch (err) {
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
+        console.error("mock stream dispatch failed", err);
+        if (!streamErrorSurfaced) setError(friendlyError(err instanceof Error ? err.message : String(err)));
+        settleStreamFailure();
+        return true;
+      }
+      // The success settle carries the same fence as the catch arm and the
+      // real onComplete (all three legs) — a superseded or retired send's
+      // late mock return must not clear its successor's streaming state.
+      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
       updateAgent({ isStreaming: false });
       setIsStreamingTracked(false);
       setConnectionStatus("idle");
@@ -2064,55 +2186,110 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     } catch { /* proceed without token */ }
     if (!isCurrentConversation()) return true;
 
-    await streamA2A(request, {
-      baseUrl: configCtx?.backendUrl,
-      fetchFn: configCtx?.fetchFn,
-      token,
-      onEvent: handleEvent,
-      onAuthenticationRequired: authCtx?.lifecycle
-        ? () => {
-            if (isCurrentConversation()) authCtx.lifecycle?.invalidate("authentication-required");
-          }
-        : undefined,
-      onError: (err) => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        setError(friendlyError(err.message));
-        updateAgent({ isStreaming: false });
-        setIsStreamingTracked(false);
-        setConnectionStatus("idle");
-      },
-      onComplete: () => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        updateAgent({ isStreaming: false });
-        setIsStreamingTracked(false);
-        setConnectionStatus("idle");
-      },
-      onConnectionLost: () => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        if (terminalReceivedRef.current) return;
-        setConnectionStatus("lost");
-      },
-      onReconnecting: () => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        if (terminalReceivedRef.current) return;
-        setConnectionStatus("reconnecting");
-      },
-      onStreamInterrupted: () => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        setConnectionStatus("interrupted");
-        setError(STREAM_INTERRUPTED_MESSAGE);
-        updateAgent({ isStreaming: false });
-        setIsStreamingTracked(false);
-      },
-      isCurrent: () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation(),
-      requireBackendIncarnation: configCtx?.requireBackendIncarnation,
-      onBackendIncarnation: (incarnation) => {
-        if (isCurrentConversation()) authCtx?.lifecycle?.observeBackendIncarnation?.(incarnation);
-      },
-      signal: controller.signal,
-    });
+    // the hook owns its stream-failure surfacing — the same
+    // fence-first contract as the follow-up branch's wire-catch. A rejection
+    // can never overwrite a specific error this send already surfaced, and
+    // post-publication failures never reject to the container's generic
+    // dispatch fallback (which would restore the draft over the published
+    // user bubble).
+
+    try {
+      await streamA2A(request, {
+        baseUrl: configCtx?.backendUrl,
+        fetchFn: configCtx?.fetchFn,
+        token,
+        onEvent: handleEvent,
+        onAuthenticationRequired: authCtx?.lifecycle
+          ? () => {
+              // Ensemble tail (uniform guard): the sixth callback carries
+              // the full triple — an aborted send's late auth event does not
+              // fence the live UI (the successor's own 401 will), and a
+              // retired lifecycle is never invalidated by a stale stream.
+              if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+              authCtx.lifecycle?.invalidate("authentication-required");
+            }
+          : undefined,
+        onError: (err) => {
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          // specific error surfaced — the catch below must not overwrite it.
+          streamErrorSurfaced = true;
+          setError(friendlyError(err.message));
+          settleStreamFailure();
+        },
+        onComplete: () => {
+          // the abort fence mirrors the catch —
+          // a superseded/cancelled send's late completion must not settle its
+          // successor's live streaming state.
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          updateAgent({ isStreaming: false });
+          setIsStreamingTracked(false);
+          setConnectionStatus("idle");
+        },
+        onConnectionLost: () => {
+          // Sibling sweep: all five stream
+          // callbacks share the abort fence — a superseded/cancelled send's
+          // late degraded indication must not clobber its successor's status.
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          if (terminalReceivedRef.current) return;
+          connectionDegraded = true;
+          setConnectionStatus("lost");
+        },
+        onReconnecting: () => {
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          if (terminalReceivedRef.current) return;
+          connectionDegraded = true;
+          setConnectionStatus("reconnecting");
+        },
+        onStreamInterrupted: () => {
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          // specific error surfaced — the catch below must not overwrite it.
+          streamErrorSurfaced = true;
+          // "interrupted" is a degraded
+          // indication too — if THIS callback throws, the catch's settle must
+          // preserve it like lost/reconnecting.
+          connectionDegraded = true;
+          // The interrupted state is ambiguous — the catch's settle must
+          // not write the not-delivered note for it either (single flag
+          // shared with settleStreamFailure below).
+          streamInterrupted = true;
+          setConnectionStatus("interrupted");
+          // The interrupted banner is the single surface
+          // for this ambiguous state (the investigation may still be running
+          // server-side) — NO not-delivered note on the placeholder, which
+          // would contradict it.
+          setError(STREAM_INTERRUPTED_MESSAGE);
+          updateAgent({ isStreaming: false });
+          setIsStreamingTracked(false);
+        },
+        isCurrent: () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation(),
+        requireBackendIncarnation: configCtx?.requireBackendIncarnation,
+        onBackendIncarnation: (incarnation) => {
+          // Ensemble 2/4 (abort-fence sweep completion) + tail (uniform guard
+          // shape): a superseded send's late incarnation observation is
+          // fenced with the same legs as every other callback.
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          authCtx?.lifecycle?.observeBackendIncarnation?.(incarnation);
+        },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      // Fences first: an aborted (superseded/cancelled) or retired send
+      // settles via its own ownership logic, never here.
+      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
+      console.error("a2a stream dispatch failed", err);
+      // A specific error already surfaced: it stands, and the settle
+      // guarantees the streaming state cannot be left latched.
+      if (streamErrorSurfaced) {
+        settleStreamFailure();
+        return true;
+      }
+      setError(friendlyError(err instanceof Error ? err.message : String(err)));
+      settleStreamFailure();
+      return true;
+    }
     // The A2A stream was dispatched: report dispatched=true (#397 draft-
-    // restore contract; the stream callbacks own the streaming settle).
+    // restore contract; the stream callbacks and the catch's settle own the
+    // streaming settle).
     return true;
   }, [authCtx, configCtx, storage, canSendMessage, isConversationCurrent, recordLiveRrId]);
 
