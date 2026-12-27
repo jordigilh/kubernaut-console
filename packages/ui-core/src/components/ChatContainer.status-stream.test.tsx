@@ -2169,6 +2169,25 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
   });
 
+  // #475: shared read payload for the discriminator cells — every round
+  // reports Pending with its OWN token (v<readSeq>), so a decision must
+  // bind to the CURRENT round's read.
+  const pendingBindingRead = (token: string) => ({
+    result: {
+      content: [{ type: "text", text: JSON.stringify({
+        name: "rar-binding",
+        namespace: "kubernaut-system",
+        review_token: token,
+        reason: "Production approval required",
+        confidence: 0.95,
+        confidence_level: "High",
+        required_by: new Date(Date.now() + 300_000).toISOString(),
+        decision: "Pending",
+        decided_by: "",
+      }) }],
+    },
+  });
+
   // #475: approval-round discriminator. The re-arm's fresh Pending read
   // lands INSIDE the round-1 decision's latency window; the late round-1
   // response must never resolve the re-armed round-2 card (the stamping is
@@ -2180,25 +2199,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     let readSeq = 0;
     let approveSeq = 0;
     let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
-    const pendingRead = (token: string) => ({
-      result: {
-        content: [{ type: "text", text: JSON.stringify({
-          name: "rar-binding",
-          namespace: "kubernaut-system",
-          review_token: token,
-          reason: "Production approval required",
-          confidence: 0.95,
-          confidence_level: "High",
-          required_by: new Date(Date.now() + 300_000).toISOString(),
-          decision: "Pending",
-          decided_by: "",
-        }) }],
-      },
-    });
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
-        return Promise.resolve(pendingRead(`v${readSeq}:` + "aa".repeat(32)));
+        return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
       }
       if (toolName === "kubernaut_approve") {
         approveSeq += 1;
@@ -2286,25 +2290,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     let readSeq = 0;
     let decisionSeq = 0;
     let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
-    const pendingRead = (token: string) => ({
-      result: {
-        content: [{ type: "text", text: JSON.stringify({
-          name: "rar-binding",
-          namespace: "kubernaut-system",
-          review_token: token,
-          reason: "Production approval required",
-          confidence: 0.95,
-          confidence_level: "High",
-          required_by: new Date(Date.now() + 300_000).toISOString(),
-          decision: "Pending",
-          decided_by: "",
-        }) }],
-      },
-    });
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
-        return Promise.resolve(pendingRead(`v${readSeq}:` + "aa".repeat(32)));
+        return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
       }
       if (toolName === "kubernaut_approve") {
         decisionSeq += 1;
@@ -2386,25 +2375,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     let readSeq = 0;
     let approveSeq = 0;
     let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
-    const pendingRead = (token: string) => ({
-      result: {
-        content: [{ type: "text", text: JSON.stringify({
-          name: "rar-binding",
-          namespace: "kubernaut-system",
-          review_token: token,
-          reason: "Production approval required",
-          confidence: 0.95,
-          confidence_level: "High",
-          required_by: new Date(Date.now() + 300_000).toISOString(),
-          decision: "Pending",
-          decided_by: "",
-        }) }],
-      },
-    });
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
-        return Promise.resolve(pendingRead(`v${readSeq}:` + "aa".repeat(32)));
+        return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
       }
       if (toolName === "kubernaut_approve") {
         approveSeq += 1;
