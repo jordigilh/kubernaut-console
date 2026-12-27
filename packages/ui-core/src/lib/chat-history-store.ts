@@ -315,6 +315,14 @@ export interface RestoredChatHistory {
    */
   stitchingProvenance?: "bridge";
   /**
+   * Set when a truncated resync left a
+   * permanent gap (window-cut events the floor can no longer reach) —
+   * the incomplete-history note renders from this across remounts,
+   * independent of the latest read's completeness, until backward paging
+   * recovers the gap.
+   */
+  historyIncomplete?: true;
+  /**
    * #340 M-6: rr_ids whose investigation had a cancellation REQUESTED on
    * page abandonment (kubernaut#2370 contract; best-effort delivery, server
    * is the source of truth). Presentation honesty only — a restored
@@ -346,6 +354,14 @@ interface StoredSnapshot {
    * stitching mode — it is not presentation-only).
    */
   stitchingProvenance?: "bridge";
+  /**
+   * Sticky on saves whose conversation has an unresolved recorded-
+   * progress gap (a truncated resync); the incomplete-history note renders
+   * from it across remounts. Optional and load-compatible: absent on every
+   * legacy snapshot; a wrong-typed value rejects the field (presentation-
+   * only, never fatal).
+   */
+  historyIncomplete?: true;
 }
 
 /** Fields persisted per message — the exhaustive D7 allowlist. */
@@ -429,6 +445,86 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
     return keyed.length > 0 && keyed.every((message) => isCompleteBridgePair(message));
   }
   return keyed.length === 0;
+}
+
+/**
+ * Floor anchor: the index of the COMPLETE bridge pair carrying the
+ * MAXIMUM serverTime (string compare — RFC3339 UTC from the same wire
+ * family; ties resolve to the LAST in array order), or -1 when no
+ * complete pair exists. Computed per trim invocation.
+ */
+function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
+  let anchor = -1;
+  let anchorTime = "";
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!;
+    if (!isCompleteBridgePair(message)) continue;
+    if (anchor === -1 || message.serverTime! >= anchorTime) {
+      anchor = i;
+      anchorTime = message.serverTime!;
+    }
+  }
+  return anchor;
+}
+
+/**
+ * Count-cap trim in two sweeps, both in array order: SERVER-KEYED messages
+ * first — their CONTENT is re-readable through the resync read while it
+ * stays newer than the retained floor, which re-derives from whatever
+ * survives — keyless browser-only entries only when no
+ * keyed message remains to sacrifice. The FLOOR ANCHOR — the complete
+ * pair with the MAXIMUM serverTime — is exempt from BOTH sweeps: evicting
+ * it orphans keyed events older than the surviving floor (partial loss
+ * the degrade ladder does not cover). Degenerate exception: when the cap
+ * cannot be met without the anchor, the anchor goes — the degrade path
+ * already covers total loss. Shared by the save-side count cap and both
+ * restore-side trims so the retained windows cannot diverge.
+ */
+function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): T[] {
+  if (messages.length <= CHAT_HISTORY_MAX_MESSAGES) return messages;
+  const excess = messages.length - CHAT_HISTORY_MAX_MESSAGES;
+  const anchor = floorAnchorIndex(messages);
+  const drop = new Set<number>();
+  for (let i = 0; i < messages.length && drop.size < excess; i++) {
+    if (i !== anchor && isCompleteBridgePair(messages[i]!)) drop.add(i);
+  }
+  for (let i = 0; i < messages.length && drop.size < excess; i++) {
+    if (!drop.has(i) && i !== anchor && !isCompleteBridgePair(messages[i]!)) drop.add(i);
+  }
+  // Degenerate exception: the cap cannot be met without the anchor.
+  if (drop.size < excess && anchor !== -1) drop.add(anchor);
+  return messages.filter((_, i) => !drop.has(i));
+}
+
+/**
+ * One byte-trim eviction step: same preference, per-iteration (the loop's
+ * exit is the serialized byte length). The FLOOR ANCHOR — the complete
+ * pair with the MAXIMUM serverTime — is never evicted: non-anchor keyed
+ * entries go first (oldest in array order), keyless entries only when no
+ * non-anchor keyed message remains. Degenerate exception: when the anchor
+ * is the only eviction candidate left, it goes — the degrade path already
+ * covers total loss.
+ */
+function evictOneByReplayability<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): T[] {
+  const anchor = floorAnchorIndex(messages);
+  let drop = -1;
+  for (let i = 0; i < messages.length && drop === -1; i++) {
+    if (i !== anchor && isCompleteBridgePair(messages[i]!)) drop = i;
+  }
+  for (let i = 0; i < messages.length && drop === -1; i++) {
+    if (i !== anchor && !isCompleteBridgePair(messages[i]!)) drop = i;
+  }
+  if (drop === -1) drop = anchor === -1 ? 0 : anchor;
+  return [...messages.slice(0, drop), ...messages.slice(drop + 1)];
+}
+
+/** Halve a message's text with the explicit storage-limit marker (shared by the byte loop and the single-message fallback). The cut backs off a low surrogate so it never splits a pair; text at most marker-length passes through (the bare marker would GROW it). */
+function truncateMessageText<T extends { text: string }>(message: T, marker: string): T {
+  if (message.text.length <= marker.length) return message;
+  let cut = Math.max(0, Math.floor((message.text.length - marker.length) / 2));
+  const unit = message.text.charCodeAt(cut);
+  if (unit >= 0xdc00 && unit <= 0xdfff) cut = Math.max(0, cut - 1);
+  return { ...message, text: message.text.slice(0, cut) + marker };
 }
 
 /**
@@ -1499,11 +1595,10 @@ export function discoverDrawerByRrId(
       if (now - snapshot.savedAt >= CHAT_HISTORY_TTL_MS || snapshot.savedAt > now + CLOCK_SKEW_MS) continue;
       // CodeRabbit #391 round 2: match only inside the RETAINED window the
       // reader projects — a drawer whose only referencing message falls
-      // outside the newest CHAT_HISTORY_MAX_MESSAGES would restore a
-      // transcript that omits the match (an AU-2/AU-3 label-honesty gap).
-      const retainedMessages = snapshot.messages.length > CHAT_HISTORY_MAX_MESSAGES
-        ? snapshot.messages.slice(-CHAT_HISTORY_MAX_MESSAGES)
-        : snapshot.messages;
+      // outside the retained window would restore a transcript that omits
+      // the match (an AU-2/AU-3 label-honesty gap). The reader and this
+      // discovery share trimToCountCap so the windows cannot diverge.
+      const retainedMessages = trimToCountCap(snapshot.messages);
       if (!snapshotReferencesRrId({ ...snapshot, messages: retainedMessages }, rrId)) continue;
       if (!best || snapshot.savedAt > best.savedAt) {
         best = { key, conversationId: snapshot.conversationId, savedAt: snapshot.savedAt };
@@ -1526,7 +1621,8 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
   }
   let restoredMessages = snapshot.messages;
   if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
-    restoredMessages = restoredMessages.slice(-CHAT_HISTORY_MAX_MESSAGES);
+    // Same replayability preference as the save-side count trim.
+    restoredMessages = trimToCountCap(restoredMessages);
   }
   const projected: HistorySnapshotMessage[] = [];
   for (const message of restoredMessages) {
@@ -1560,6 +1656,10 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     // falls back to pre-change semantics (gate round: passing the raw stamp
     // through armed exact mode with no floor).
     stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
+    // Presentation-only — a wrong-typed stored value drops the field
+    // rather than rejecting the snapshot (unlike the stitching stamp, it
+    // decides no mode).
+    historyIncomplete: snapshot.historyIncomplete === true ? true : undefined,
   };
 }
 
@@ -1708,6 +1808,13 @@ export interface ChatHistorySaveInput {
   messages: ChatMessage[];
   draft: string;
   phase: ChatMessage["phase"] | undefined;
+  /**
+   * The gap marker. `true` persists it, `false` clears it, and
+   * `undefined` CARRIES FORWARD the same conversation's stored value (the
+   * M-6 rule — the draft/pagehide flushes omit the field and must never
+   * drop the marker).
+   */
+  historyIncomplete?: boolean;
   /**
    * #340 M-6: the abandonment-cancellation record. `undefined` carries
    * forward the record currently stored for the SAME conversation (the
@@ -2038,7 +2145,11 @@ export function createChatHistoryStore(options: {
    * conversationId, empty or malformed record). Best-effort by design: it
    * must never throw, degrade, or fail the save that called it.
    */
-  const carriedAbandonmentCancelledRrIds = (conversationId: string): readonly string[] | undefined => {
+  // The shared carry-forward reader: the same-conversation, parseable,
+  // in-budget stored snapshot — the M-6 rule's guards, one definition for
+  // both carried fields (a second tab's snapshot must never bleed a
+  // marker into this conversation's save).
+  const readCarryableSnapshot = (conversationId: string): StoredSnapshot | undefined => {
     try {
       const raw = storage.getItem(keys.snapshot);
       if (raw === null) return undefined;
@@ -2046,16 +2157,19 @@ export function createChatHistoryStore(options: {
       const parsed: unknown = JSON.parse(raw);
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
       const snapshot = parsed as StoredSnapshot;
-      // Same-conversation guard: a failed clear (denied removal) or a second
-      // tab's snapshot must not bleed a marker into this conversation's save.
       if (snapshot.version !== CHAT_HISTORY_VERSION || snapshot.conversationId !== conversationId) return undefined;
-      const wire = snapshot.abandonmentCancelledRrIds;
-      if (!Array.isArray(wire)) return undefined;
-      const ids = wire.filter((id): id is string => typeof id === "string");
-      return ids.length > 0 ? ids : undefined;
+      return snapshot;
     } catch {
       return undefined;
     }
+  };
+
+  // The M-6 ids extractor for the carry rule above.
+  const carriedIdsFrom = (snapshot: StoredSnapshot | undefined): readonly string[] | undefined => {
+    const wire = snapshot?.abandonmentCancelledRrIds;
+    if (!Array.isArray(wire)) return undefined;
+    const ids = wire.filter((id): id is string => typeof id === "string");
+    return ids.length > 0 ? ids : undefined;
   };
 
   const load = (): RestoredChatHistory | null => {
@@ -2070,7 +2184,7 @@ export function createChatHistoryStore(options: {
     if (raw === null) return null;
     // Restore-side limits (CodeRabbit review): an oversized payload is
     // rejected before parsing; a snapshot with more messages than the save
-    // cap is trimmed to the newest window.
+    // cap is trimmed by the replayability preference.
     if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) {
       try { storage.removeItem(keys.snapshot); } catch { /* denied */ }
       return null;
@@ -2103,8 +2217,8 @@ export function createChatHistoryStore(options: {
     if (provisionalFenceActive(storage, keys.snapshot, now())) return null;
     if (fenceBlocksAndNotifies()) return null;
     // D7 restore-side rejection runs BEFORE the retention trim: a
-    // decision-critical field hidden on an old message (outside the newest
-    // 200-message window) still rejects the whole snapshot. The projection
+    // decision-critical field hidden on an old message (outside the
+    // retained window) still rejects the whole snapshot. The projection
     // itself is the shared core (projectStoredSnapshot — #389: the
     // non-destructive reader uses the same sequence); load() keeps its
     // delete-on-reject behavior on every reject path.
@@ -2152,7 +2266,7 @@ export function createChatHistoryStore(options: {
       return false;
     }
     const interruptedAtSave = input.messages.some((m) => m.isStreaming === true);
-    let messages = input.messages.slice(-CHAT_HISTORY_MAX_MESSAGES).map(toSnapshotMessage);
+    let messages = trimToCountCap(input.messages).map(toSnapshotMessage);
     let draft = input.draft;
     // #340 M-6 (CodeRabbit final pass): the #167 automatic saves
     // (useChatWithSession's message-change effect) omit the marker, so an
@@ -2167,9 +2281,15 @@ export function createChatHistoryStore(options: {
     // id (the drawer key's lineage) — the successor id would be the exact
     // wrong-lineage artifact the suspension exists to prevent.
     const persistedConversationId = allowedPredecessorWrite ? expectedConversationId! : input.conversationId;
+    // One stored-snapshot read carries both M-6 fields when their inputs
+    // are omitted (the double parse of two independent readers was a
+    // review finding — saves fire per message-change).
     let abandonmentCancelledRrIds: readonly string[] | undefined = input.abandonmentCancelledRrIds;
-    if (abandonmentCancelledRrIds === undefined) {
-      abandonmentCancelledRrIds = carriedAbandonmentCancelledRrIds(persistedConversationId);
+    let resolvedHistoryIncomplete = input.historyIncomplete;
+    if (abandonmentCancelledRrIds === undefined || resolvedHistoryIncomplete === undefined) {
+      const carryable = readCarryableSnapshot(persistedConversationId);
+      if (abandonmentCancelledRrIds === undefined) abandonmentCancelledRrIds = carriedIdsFrom(carryable);
+      if (resolvedHistoryIncomplete === undefined) resolvedHistoryIncomplete = (carryable?.historyIncomplete === true) ? true : false;
     }
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
@@ -2179,6 +2299,7 @@ export function createChatHistoryStore(options: {
       draft,
       phase: input.phase ?? null,
       interruptedAtSave,
+      ...(resolvedHistoryIncomplete === true ? { historyIncomplete: true as const } : {}),
       ...(abandonmentCancelledRrIds && abandonmentCancelledRrIds.length > 0
         ? { abandonmentCancelledRrIds }
         : {}),
@@ -2194,28 +2315,39 @@ export function createChatHistoryStore(options: {
     } satisfies StoredSnapshot);
     try {
       let serialized = serialize();
-      // Size cap, in eviction-preference order (CodeRabbit round 4): shorten
-      // the draft first (an oversized draft must not evict history that
-      // would fit beside a shortened draft), then trim oldest messages, then
-      // truncate a single oversized message's text (with an explicit marker)
-      // rather than dropping persistence for the live save.
+      // Size cap, in eviction-preference order: shorten the draft first
+      // (an oversized draft must not evict history that would fit beside a
+      // shortened draft), then, while still over the cap and more than one
+      // message remains, either truncate in place a KEYLESS entry whose
+      // text alone exceeds the cap — eviction can never preserve it, and
+      // at or under the cap the preference below keeps it intact — or, for
+      // ordinary overflow, evict by replayability (oldest keyed first;
+      // keyless only when no keyed message remains; the floor
+      // anchor — the max-serverTime pair — is never evicted). A single
+      // remaining oversized message is text-truncated (with an explicit
+      // marker) rather than dropping persistence for the live save.
+      const TRUNCATION_MARKER = "\n\n[message truncated to fit browser storage limits]";
       const DRAFT_MARKER = "…[draft truncated]";
       while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && draft.length > DRAFT_MARKER.length) {
         draft = draft.slice(0, Math.max(0, Math.floor((draft.length - DRAFT_MARKER.length) / 2))) + DRAFT_MARKER;
         serialized = serialize();
       }
       while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length > 1) {
-        messages = messages.slice(1);
+        const hugeIdx = messages.findIndex((message) => !isCompleteBridgePair(message) && BufferLike.byteLength(message.text) > CHAT_HISTORY_MAX_BYTES);
+        messages = hugeIdx === -1
+          ? evictOneByReplayability(messages)
+          : [...messages.slice(0, hugeIdx), truncateMessageText(messages[hugeIdx]!, TRUNCATION_MARKER), ...messages.slice(hugeIdx + 1)];
         serialized = serialize();
       }
       if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length === 1) {
-        const TRUNCATION_MARKER = "\n\n[message truncated to fit browser storage limits]";
-        let text = messages[0].text;
-        // Each step strictly shortens the message (halve the content minus
-        // the marker so the marker cannot stall the loop at a fixed point).
-        while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && text.length > TRUNCATION_MARKER.length) {
-          text = text.slice(0, Math.max(0, Math.floor((text.length - TRUNCATION_MARKER.length) / 2))) + TRUNCATION_MARKER;
-          messages = [{ ...messages[0], text }];
+        // With ALL-keyed content the loop's preference exhausts the older
+        // keyed first, so the last message standing can itself be keyed —
+        // truncating its text beats dropping persistence for the whole
+        // save; eviction has nothing left to protect. Each step strictly
+        // shortens the text (halve the content minus the marker, so the
+        // marker cannot stall the loop at a fixed point).
+        while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages[0]!.text.length > TRUNCATION_MARKER.length) {
+          messages = [truncateMessageText(messages[0]!, TRUNCATION_MARKER)];
           serialized = serialize();
         }
       }
