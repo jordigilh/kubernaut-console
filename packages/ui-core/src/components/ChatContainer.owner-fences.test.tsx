@@ -451,7 +451,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
     // Resolution state persists for the completed decision (only the
     // pending marker cleared; the card renders its resolution).
-    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Approved", { selector: "small" })).toBeInTheDocument());
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
   });
 
@@ -690,7 +690,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       resolveApprove?.({ result: { status: "recorded" } });
       await Promise.resolve();
     });
-    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Approved", { selector: "small" })).toBeInTheDocument());
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(streams[1].signal?.aborted).toBe(false);
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
@@ -1139,7 +1139,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     });
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     // A's fenced settlement recorded nothing on B's card.
-    expect(screen.queryByText(/Approved by/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("Approved", { selector: "small" })).not.toBeInTheDocument();
     // Exactly one dispatch per submission; no third call appears.
     expect(approveResolvers).toHaveLength(2);
 
@@ -1149,7 +1149,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       approveResolvers[1]?.({ result: { status: "recorded" } });
       await Promise.resolve();
     });
-    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Approved", { selector: "small" })).toBeInTheDocument());
     expect(approveResolvers).toHaveLength(2);
   });
 
@@ -1732,7 +1732,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
     });
-    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Approved", { selector: "small" })).toBeInTheDocument());
     expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
 
     // Leg 2 (unrelated error survives the clear): a fresh conversation
@@ -1773,7 +1773,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
     });
-    await waitFor(() => expect(screen.getByText(/Approved by/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Approved", { selector: "small" })).toBeInTheDocument());
     expect(screen.getByText(/stream disconnected/i)).toBeInTheDocument();
     expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
     expect(approveCalls).toHaveLength(1);

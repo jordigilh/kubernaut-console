@@ -2394,6 +2394,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       decidedByFields: { decided_by: "kubernaut-system" },
       expected: "Cancelled by kubernaut-system",
     },
+    // #406 14b: a terminal decision may carry no decided_by (the server's
+    // CRD shape; the DTO maps "" → undefined) — the card renders the
+    // decision with NO dangling "by " attribution, the sibling's guarded
+    // shape (AgentBubble).
+    {
+      cell: "UT-CONSOLE-406-055",
+      summary: "an EMPTY decided_by read renders no dangling attribution",
+      decision: "Approved",
+      decidedByFields: { decided_by: "" },
+      expected: "Approved",
+    },
   ])("$cell: $summary", async ({ decision, decidedByFields, expected }) => {
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let readSeq = 0;
