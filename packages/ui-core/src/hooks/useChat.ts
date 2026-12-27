@@ -458,7 +458,7 @@ function rekeyStoreAfterRotation(
   /** Latest transcript/phase read at the ASYNC retarget completion — the
    * re-save must persist the state the hook holds when the successor keys
    * arrive, never a stale closure from the rotation call site. */
-  persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined } },
+  persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined }; historyIncompleteRef: { current: boolean } },
   /** Round 9: automatic (terminal-status rotation) preserves the last
    * transcript; explicit (New conversation) discards it. */
   mode: "explicit" | "automatic",
@@ -523,6 +523,10 @@ function rekeyStoreAfterRotation(
               messages,
               draft,
               phase: persistState.phaseRef.current,
+              // Explicit true/false — the automatic rotation carries
+              // the marker with the retained transcript; the explicit clear
+              // has already reset the ref, so its successor drops it.
+              historyIncomplete: persistState.historyIncompleteRef.current,
               // Round 18: carry the M-6 markers across the rotation.
               ...(carriedMarkers.length > 0 ? { abandonmentCancelledRrIds: carriedMarkers } : {}),
             });
@@ -730,6 +734,21 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // state (clearHistory below resets it; the resync effect settles it).
   const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
   const resyncSettledRef = useRef<unknown>(null);
+  // The unresolved-gap marker — sticky past
+  // the latest read's completeness so the incomplete-history note survives
+  // remounts. Seeded from the restored snapshot; set when a truncated
+  // outcome lands; cleared only with the conversation (rotation/clear) —
+  // recovery is the backward-paging follow-up.
+  // Initialized FROM THE RESTORED SNAPSHOT (not false): the persist
+  // effect below is declared BEFORE the resync effect that reads
+  // `restored`, so a false-initialized ref would clear the stored marker
+  // in the first mount's save before the seed could rewrite it.
+  const historyIncompleteRef = useRef(restored?.historyIncomplete === true);
+  const [historyIncomplete, setHistoryIncompleteState] = useState(restored?.historyIncomplete === true);
+  const setHistoryIncomplete = useCallback((value: boolean) => {
+    historyIncompleteRef.current = value;
+    setHistoryIncompleteState(value);
+  }, []);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? []);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -835,11 +854,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     if (!isStreaming) {
       // #167 (SC-28 minimization): an empty conversation with no draft is
       // not persisted — nothing to restore.
+      // historyIncomplete rides the dep array below — a zero-delta
+      // truncated merge changes NO messages, so without the flag there the
+      // save would never fire and the marker would be lost. The explicit
+      // ref value (never undefined) means false CLEARS the stored marker
+      // (the rotation/clear resets rely on that); the ChatContainer flush
+      // omits the field and rides the store's M-6 carry instead.
       if (history && contextIdRef.current && (messages.length > 0 || history.getDraft() !== "")) {
-        history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase });
+        history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase, historyIncomplete: historyIncompleteRef.current });
       }
     }
-  }, [messages, isStreaming, history, currentPhase]);
+  }, [messages, isStreaming, history, currentPhase, historyIncomplete]);
 
   useEffect(() => {
     savePersistedPhase(currentPhase, storage);
@@ -862,6 +887,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // settled ref deliberately does NOT reset here: the resync is once per
     // owner mount by design; a re-restored conversation gets a fresh mount.)
     setResyncOutcome({ kind: "none" });
+    // The GAP MARKER deliberately does NOT reset here — it is a
+    // property of the retained transcript (the automatic rotation keeps
+    // the content, so the gap survives), separate from the read outcome
+    // per the persisted-gap contract; only the explicit clear drops it.
     // CodeRabbit #360 round 3 (terminal-status alignment): rotateContext is
     // the OTHER path that changes the conversation id. The retained
     // transcript survives, but the drawer must follow the identity — the
@@ -873,7 +902,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // only stale rekey completions are rejected.
     rekeyEpochRef.current += 1;
     if (history?.scope && history.store && contextIdRef.current) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "automatic");
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef }, "automatic");
     }
   }, [session, history]);
 
@@ -2049,6 +2078,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // resync, and a re-fire would read the retired conversation's data
     // against the new context (the session-id fence would waste the call).
     setResyncOutcome({ kind: "none" });
+    // The explicit clear DISCARDS the transcript — the gap marker
+    // retires with it (unlike the automatic rotation, which carries it).
+    setHistoryIncomplete(false);
     // An EXPLICIT clear retires streams (the conversationGeneration fence
     // the terminal reset deliberately does not touch — round 5). The
     // REKEY epoch is NOT bumped here: round 10 (r4949584068) — a FAILED
@@ -2118,7 +2150,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // the predecessor drawer stays — the rekey must not evaluate its
       // lease again (no retarget removal, no failure-path clear retry).
       const predecessorKept = discard === "skipped-peer" || discard === "skipped-unreadable";
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "explicit", { predecessorKept });
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef }, "explicit", { predecessorKept });
     }
     return true;
   }, [session, history, storage]);
@@ -2291,6 +2323,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // the events are withheld rather than merged — a partial merge
           // could append a half-window, and the incomplete-history note is
           // the honest rendering either way (the discard is deliberate).
+          // No sticky marker here — nothing merged, the floor is
+          // unchanged, and the next mount re-reads the interval.
           setResyncOutcome({ kind: "truncated" });
           return;
         }
@@ -2359,11 +2393,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const ordered = [...(result.events ?? [])].sort(compareTranscriptEvents);
         // EVICTION GUARD (CodeRabbit Major, #447 review): the resync must
         // never EVICT pre-existing browser-only history. The store's count
-        // cap keeps the NEWEST CHAT_HISTORY_MAX_MESSAGES entries at save,
-        // so an unbounded tail append (a full tail is the cap itself) would
+        // cap bounds the save to CHAT_HISTORY_MAX_MESSAGES entries, so an
+        // unbounded tail append (a full tail is the cap itself) would
         // let one ordinary restore evict every original entry and the seam
-        // marker — including the last bridge pair — and repeated unkeyed
-        // tails would displace originals without advancing the saved read
+        // marker — including the last bridge pair — and repeated pre-change
+        // tails (a pre-change snapshot carries no read floor, so its
+        // appends displace originals every mount — retained stamps arm
+        // mode escalation only after the first save) would
+        // displace originals without advancing the saved read
         // floor. Server content is RE-READABLE; evicted browser-only
         // content is not — the asymmetry the guard enforces. The append is
         // bounded to the cap budget the pre-existing entries leave: the
@@ -2377,7 +2414,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // read reaches the dropped part again.
         const evictionGuardBudget = Math.max(0, CHAT_HISTORY_MAX_MESSAGES - restored.messages.length);
         const appendBudget = Math.max(0, evictionGuardBudget - 1); // the seam marker's slot
-        const seenOutside = exact && result.completeness !== "truncated"
+        const seenOutside = exact
           ? new Set(restored.messages.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
           : undefined;
         const unknownOutside = seenOutside ? ordered.filter((ev) => !seenOutside.has(ev.messageId)) : ordered;
@@ -2388,49 +2425,50 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // is allocated ONCE outside the updater; the updater only indexes.
         // The marker's display timestamp is likewise computed OUTSIDE (Date.now()
         // inside an updater is impure under double-invocation).
-        // Index mapping (gate round): projectedIds[i] serves unknown[i] (the
-        // projections index their own loop counter) and the LAST slot is the
-        // marker's dedicated id — when unknown ⊂ ordered (exact-mode skips),
-        // the ordered-allocated ids the projections never consumed are simply
-        // unused, never aliased.
+        // Index mapping (gate round): the ids are mere unique tokens — the
+        // projections consume a TAIL SLICE of projectedIds sized to
+        // unknownCapped (exact-mode skips can shrink it below ordered) and
+        // the LAST slot is the marker's dedicated id; the ordered-allocated
+        // ids the projections never consumed are simply unused, never
+        // aliased.
         const projectedIds = ordered.map(() => nextId());
         projectedIds.push(nextId());
         const markerId = projectedIds[projectedIds.length - 1]!;
         const markerTimestamp = Date.now();
         setMessages((prev) => {
-          // Precedence stream > snapshot > tail: events whose key the snapshot
-          // already holds were stream-received — the snapshot copy stays, only
-          // unknown keys append. Pre-change snapshots hold no keys, so the
-          // whole tail appends (labeled recorded append).
-          //
-          // kubernaut#2908 CodeRabbit finding C (owner-dispositioned): on a
-          // TRUNCATED page the tail window can split a same-timestamp tie
-          // group, giving a surviving later part the earlier part's
-          // message_id — exact-key conclusions are INVALID there (in EITHER
-          // mode). Truncated pages append EVERYTHING (visible duplication is
-          // recoverable; a silently skipped later part is not), and appended
-          // events carry no key (every key can name a CUT part): recorded
-          // content, no collision with the live projection, and a later
-          // complete re-read appends again visibly rather than silently
-          // skipping a part that was never seen. The truncated note carries
-          // the overlap wording.
-          const keysInvalid = result.completeness === "truncated";
-          // Exact mode with valid keys: skip events whose key the snapshot
-          // already holds (stream > snapshot > tail — the snapshot's copy was
+          // A truncated page's message_ids are genuine identities (stable
+          // across reads with different tail sizes per the upstream spec
+          // amendment): truncated pages stitch by exact key
+          // exactly like complete pages. The cut events are the incomplete
+          // note's own — when the budget admits the whole tail, retained
+          // stamps advance the next mount's floor past them until backward
+          // paging exists (owner-dispositioned, ticketed upstream);
+          // when the guard ALSO caps the tail, the strip below keeps the
+          // floor at the restored max and even the cut events stay
+          // re-fetchable.
+          // Exact mode: skip events whose key the snapshot already holds
+          // (stream > snapshot > tail — the snapshot's copy was
           // stream-received and wins). Pre-change mode holds NO keys (the
-          // load-side cross-check rejects an unstamped snapshot carrying ids),
-          // so there is nothing to skip — the whole tail appends. Truncated
-          // pages invalidate every key (the tie-group renumbering), so they
-          // append everything too, unkeyed. The skip domain is ALL previous
-          // messages DELIBERATELY (gate round): an id already carried by ANY
+          // load-side cross-check rejects an unstamped snapshot carrying
+          // ids), so there is nothing to skip — the whole tail appends
+          // (labeled recorded append). The skip domain is ALL previous
+          // messages DELIBERATELY: an id already carried by ANY
           // entry — restored OR live-stamped by the stream — means that
           // event's content is already rendered, whichever path recorded it;
           // skipping on both paths is what makes the merge idempotent.
-          const seen = exact && !keysInvalid
+          const seen = exact
             ? new Set(prev.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
             : undefined;
           const unknown = seen ? ordered.filter((ev) => !seen.has(ev.messageId)) : ordered;
           if (unknown.length === 0) return prev; // zero-delta: nothing changes (idempotent)
+          // When the guard WITHHELD the oldest tail events locally, the
+          // kept events' pair must not advance the next mount's floor
+          // past them: strip it (both halves — pair-atomicity) so the
+          // floor stays at the restored max and a re-read re-fetches the
+          // withheld events. The floor may
+          // advance past server-CUT events (the owner-dispositioned
+          // residual) — never past locally-withheld ones.
+          const withheldLocally = unknown.length > appendBudget;
           // The eviction guard's in-updater half: cap the append against the
           // budget computed from the restored snapshot (the fences make
           // prev === restored.messages; this slice against the SAME bound is
@@ -2444,13 +2482,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           for (let i = 0; i < unknownCapped.length; i++) {
             const ev = unknownCapped[i]!;
             const projected = projectTranscriptEvent(ev, () => cappedIds[i]!);
-            // keysInvalid strips BOTH the key AND the serverTime floor
-            // contribution: an unkeyed recorded event that kept its serverTime
-            // would advance the next mount's after floor past the truncated-
-            // away part, burying it permanently (store-review finding 1). With
-            // neither field, the next resync's floor stays at the last keyed
-            // event and a complete re-read reaches the cut part again.
-            if (keysInvalid) {
+            if (withheldLocally) {
               delete projected.serverMessageId;
               delete projected.serverTime;
             }
@@ -2474,6 +2506,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // OLDEST tail part was withheld to protect browser-only history),
         // and a later read reaches the dropped part again.
         setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(result, exact));
+        // Only a SERVER-CUT page leaves a permanent gap. Local
+        // withholding alone never sets the sticky marker (the strip keeps
+        // the floor, the events stay re-fetchable) — but a server-cut page
+        // sets it even when the tail is ALSO capped (the cut is permanent
+        // regardless of the cap).
+        if (result.completeness === "truncated") setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
         // surface as the honest unavailable note, never an unhandled
@@ -2536,5 +2574,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     restoredFromHistory: restored !== null,
     /** #402 (D2/D5/D7): the resync outcome — drives the honest notes. */
     resyncOutcome,
+    /** The sticky unresolved-gap marker — the incomplete note renders from it across remounts. */
+    historyIncomplete,
   };
 }
