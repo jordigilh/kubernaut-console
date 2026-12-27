@@ -123,6 +123,35 @@ function submit(text: string) {
 // validated, scope-partitioned content and performs NO replay activity —
 // the #402 amendment adds exactly ONE bounded resync read, never a resend,
 // RR status stream, or MCP call.
+it("UT-CONSOLE-406-064 [CR #5]: a restored decided approval renders status-NEUTRAL marker copy", async () => {
+  // CR round-1 finding 5: restore strips approvalResolution (D7
+  // RESTORE_REJECTED) while the marker survives, so pending-inferring copy
+  // ("Approval required … Review and decide") misstated DECIDED approvals
+  // after reload. The no-resolution branch is historical fact only; the
+  // action surface is the side card (ADR-014 rule 6).
+  await seedSnapshot(SCOPE_A, {
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },
+      {
+        id: "approval-rar-restored",
+        role: "agent",
+        text: "",
+        timestamp: 2,
+        rrId: "fixture/rr-1",
+        phase: "decision",
+        approvalRef: { ref: "rar-restored-decided", source: "live-rar" },
+      },
+    ],
+  });
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument());
+  expect(screen.getByText("Approval requested")).toBeInTheDocument();
+  expect(screen.getByText(/An approval was requested on this decision/)).toBeInTheDocument();
+  expect(screen.getByText("rar-restored-decided")).toBeInTheDocument();
+  expect(screen.queryByText(/Review and decide/)).not.toBeInTheDocument();
+  expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+});
+
 it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only network activity is the ONE bounded resync read", async () => {
   const keys = await seedSnapshot(SCOPE_A, { draft: "unsent draft text", interruptedAtSave: true });
   // Stubbed transport pins the one-read bound the title claims (gate finding:

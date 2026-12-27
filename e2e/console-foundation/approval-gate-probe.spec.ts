@@ -26,7 +26,7 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // resolved card's DISABLED buttons — the enabled-only probe must not count
 // them (a decided RAR is not an actionable gate).
 const DENIED_MARKER_TEXT =
-  "Approval required — This decision requires human approval. Reference: rar-fixture.";
+  "Approval requested — An approval was requested on this decision. Reference: rar-fixture.";
 
 /** Schedules the transcript `approval-ref-marker` render at `delayMs` (no marker if undefined). */
 async function scheduleDeniedSymptom(page: import("@playwright/test").Page, delayMs?: number) {

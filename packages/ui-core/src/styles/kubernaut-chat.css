@@ -1343,6 +1343,14 @@
 .kn-chat .kn-approval-side-card {
   margin: 0.5rem 0;
   padding: 0 0.75rem;
+  /* CR #2: the card sits outside the transcript's scroll region; without
+     its own bound, long approval content (summaries + evidence) clipped
+     below the height-constrained parent. Bounded + scrolling per the
+     file's fixed-px convention (kn-thinking-body); overflow-y:auto makes
+     the flex automatic min-size 0, so the card yields space to the
+     transcript and composer before clipping its own content. */
+  max-height: 18rem;
+  overflow-y: auto;
 }
 
 /* CR #9 + owner ruling: the neutral access-changed notice rendered where
