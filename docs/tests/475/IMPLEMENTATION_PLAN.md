@@ -153,6 +153,12 @@ CONSECUTIVE rounds with findings_new == 0.
   and if the operator never decides round 2 the marker shows nothing for
   the episode. Server-side is authoritative and the card is the live
   surface; accepted by design.
+- Server-push marker + unchanged-round response (post-implementation review
+  finding 1): a round-2 marker minted by useChat's SSE `approval_request`
+  artifact BEFORE any round-2 read lands is stamped by a round-1 response
+  (round unchanged — no read yet). The blocking symptom does not recur: the
+  subsequent Pending read freezes the stamped resolution, the identity
+  matches, and fresh-read precedence keeps the card decidable.
 - A fresh same-RAR read landing between dispatch and response of a decision
   for the SAME server-side round is nearly unreachable (review F5): while a
   card is rendered the pickup watchdog is disarmed and the fetch latch

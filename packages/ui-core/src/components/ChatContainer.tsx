@@ -580,7 +580,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalFetchedRef.current = null;
       lastRarFetchErrorRef.current = null;
       approvalReviewTokensRef.current = {};
-      // The new conversation owes no approval rounds.
+      // The new conversation owes no approval rounds. The
+      // conversation-generation fence in dispatchApprovalDecision is
+      // LOAD-BEARING for the round numbers this map reuses after the
+      // reset: a stale cross-conversation response is discarded there
+      // before any handler can stamp (adversarial review #475 finding 3).
       approvalRoundByRarRef.current = {};
       // The new conversation owes no side card.
       setSideCardApproval(null);
@@ -1796,8 +1800,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // newest matching marker (a later-turn re-arm minted a round-2 marker —
   // round 1's marker keeps its own resolution). When the captured marker
   // IS still the newest (same-turn re-arm converged onto the shared
-  // marker), skip entirely — an older round's response never resolves a
-  // newer round's marker.
+  // marker), skip entirely — a fresh READ defines a new round, so an older
+  // round's response never resolves the newer round's marker. Residual: a
+  // round-2 marker minted by the SERVER-PUSH path (useChat's
+  // approval_request artifact) before any round-2 read lands is still
+  // stamped by an unchanged-round response; the card self-heals via
+  // fresh-read precedence when the read freezes the stamped resolution.
   const stampRoundGuardedResolution = useCallback((rarName: string, round: number, markerId: string | undefined, resolution: ApprovalResolution) => {
     setMessages((prev) => {
       if ((approvalRoundByRarRef.current[rarName] ?? 0) === round) {

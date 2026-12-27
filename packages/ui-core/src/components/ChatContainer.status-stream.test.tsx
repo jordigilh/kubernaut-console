@@ -2446,7 +2446,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    // Pin the DIRECTION, not just the count (adversarial review finding 2):
+    // round 1's OWN marker keeps its resolution; the round-2 marker stays
+    // unresolved ("Approval requested"), never the inverse.
     expect(screen.getAllByTestId("approval-ref-resolution")).toHaveLength(1);
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+    expect(screen.getByText("Approval requested")).toBeInTheDocument();
   });
 
   // Fresh-read precedence, the decided direction: the precedence
