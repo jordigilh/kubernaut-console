@@ -3766,9 +3766,11 @@ describe("useChat #402 keyed merge (D4)", () => {
       vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
         onError?: (err: Error) => void;
       }) => {
-        // The stream surfaces its own specific transport error, then the
+        // The stream surfaces its own specific transport error (an
+        // un-mapped message friendlyError passes through VERBATIM, so the
+        // pin is the specific text, not a shared 5xx mapping), then the
         // call rejects anyway (the onError-then-throw class).
-        options.onError?.(new Error("HTTP 503: overloaded"));
+        options.onError?.(new Error("kubernaut backend exploded mid-stream"));
         throw new Error("boom after onError");
       });
       const { result } = renderHook(() => useTestChat());
@@ -3777,8 +3779,11 @@ describe("useChat #402 keyed merge (D4)", () => {
       let dispatched: boolean | undefined;
       await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
       expect(dispatched).toBe(true);
-      // The SPECIFIC error stands (friendlyError of the 503), streaming settles.
-      expect(result.current.error).toBe("The server encountered an error. Please try again in a moment.");
+      // The SPECIFIC error stands verbatim (ensemble run1 assertion-strength:
+      // an un-mapped message, never friendlyError's generic 5xx text), and
+      // the generic fallback never appears.
+      expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
+      expect(result.current.error).not.toBe("The message failed to send; try again.");
       expect(result.current.isStreaming).toBe(false);
     });
 

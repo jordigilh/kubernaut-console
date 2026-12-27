@@ -406,6 +406,9 @@ export const FOLLOWUP_DISPATCH_FAILED_MESSAGE =
 // placeholder — shared by the finally's ownership settle and the branch
 // catch's surfaced arm.
 const FOLLOWUP_NOT_DELIVERED_MESSAGE = "The follow-up question was not delivered.";
+// #418 (ensemble 4/4): the A2A sibling's note — named so the two branch
+// literals cannot drift in silence.
+const A2A_NOT_DELIVERED_MESSAGE = "The message was not delivered.";
 
 function parseDuration(value: string | number): number {
   if (typeof value === "number") return value;
@@ -1199,6 +1202,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       });
     };
 
+    // #418 (ensemble 4/4): ONE contentless-placeholder settle — the follow-up
+    // catch and the A2A catch share it; existing content stands.
+    const noteContentless = (note: string): void => {
+      setMessages((prev) => prev.map((m) =>
+        m.id === agentMsgId && !m.text
+          ? { ...m, text: note }
+          : m));
+    };
+
     // #397: the terminal follow-up branch (ADR-014 Rev 1 rule 11). It
     // splits AFTER the placeholder agent message exists but BEFORE the
     // pendingContext merge — deferred investigation context must never
@@ -1218,6 +1230,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // below keeps it. A throw from onOutcome itself never sets the flag —
       // the generic fallback is then correct (UT-CONSOLE-418-003 pins it).
       let followupErrorSurfaced = false;
+      // Ensemble 2/4 (run4 sibling sweep): ONE reporting helper — every
+      // outcome the wire reports marks a specific surface, so a later tail
+      // throw keeps it (the branch catch honors the flag; A2A parity).
+      const reportOutcome = (outcome: FollowupSendOutcome): void => {
+        onOutcome?.(outcome);
+        followupErrorSurfaced = true;
+      };
       try {
         // Grounded round-8 (connectionStatus parity): the follow-up wire
         // exchange manages connectionStatus like every sibling send path —
@@ -1247,10 +1266,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // Grounded round-8: a wired callback can throw a non-Error —
               // normalize so the outcome contract always carries a string.
               const message = err instanceof Error ? err.message : String(err);
-              onOutcome?.({ kind: "error", message });
-              // The outcome was REPORTED — a specific surface may exist (the
-              // blocked alert); a throw from the settle below keeps it.
-              followupErrorSurfaced = true;
+              reportOutcome({ kind: "error", message });
               updateAgent({ isStreaming: false, text: FOLLOWUP_DISPATCH_FAILED_MESSAGE });
               return "settled";
             });
@@ -1290,7 +1306,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (isDeadSend()) return true;
         }
         if (result.stale) {
-          onOutcome?.({ kind: "error", message: "session-expired" });
+          reportOutcome({ kind: "error", message: "session-expired" });
           updateAgent({
             isStreaming: false,
             text: "The follow-up session is no longer active; ask again to open a new one.",
@@ -1298,32 +1314,32 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return true;
         }
         if (result.authenticationRequired) {
-          onOutcome?.({ kind: "error", message: "unauthenticated" });
+          reportOutcome({ kind: "error", message: "unauthenticated" });
           updateAgent({ isStreaming: false, text: "The follow-up query was rejected: authentication is required." });
           return true;
         }
         if (result.error) {
-          onOutcome?.({ kind: "error", message: result.error.message });
+          reportOutcome({ kind: "error", message: result.error.message });
           updateAgent({ isStreaming: false, text: `Follow-up query failed: ${result.error.message}` });
           return true;
         }
         const parsed = parseFollowupQueryResult(result.result);
         if (!parsed) {
-          onOutcome?.({ kind: "error", message: "malformed-response" });
+          reportOutcome({ kind: "error", message: "malformed-response" });
           updateAgent({ isStreaming: false, text: "Follow-up query failed: the server returned a malformed response." });
           return true;
         }
         if (parsed.refused) {
           // AC-6: the marker-anywhere refusal renders verbatim with its
           // reason; the composer stays enabled for the next question.
-          onOutcome?.({ kind: "refused" });
+          reportOutcome({ kind: "refused" });
           updateAgent({
             isStreaming: false,
             text: `Refused: ${parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context."}`,
           });
           return true;
         }
-        onOutcome?.({ kind: "answered" });
+        reportOutcome({ kind: "answered" });
         // Grounded round-5: parseFollowupQueryResult extracts the server's
         // asOfTerminal marker — surface it under the answer instead of
         // discarding it (the audit trail's "Context as of" is the
@@ -1348,10 +1364,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // the wire-catch's note leaves the placeholder contentless — the
           // finally's not-delivered note is written here, existing content
           // stands.
-          setMessages((prev) => prev.map((m) =>
-            m.id === agentMsgId && !m.text
-              ? { ...m, text: FOLLOWUP_NOT_DELIVERED_MESSAGE }
-              : m));
+          noteContentless(FOLLOWUP_NOT_DELIVERED_MESSAGE);
           return true;
         }
         setError(FOLLOWUP_DISPATCH_FAILED_MESSAGE);
@@ -2140,7 +2153,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         onEvent: handleEvent,
         onAuthenticationRequired: authCtx?.lifecycle
           ? () => {
-              if (isCurrentConversation()) authCtx.lifecycle?.invalidate("authentication-required");
+              // Ensemble 3/4 (abort-fence sweep completion): the sixth callback
+              // shares the uniform guard — an aborted send's late auth event
+              // does not fence the live UI (the successor's own 401 will).
+              if (controller.signal.aborted || !isCurrentConversation()) return;
+              authCtx.lifecycle?.invalidate("authentication-required");
             }
           : undefined,
         onError: (err) => {
@@ -2192,9 +2209,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         isCurrent: () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation(),
         requireBackendIncarnation: configCtx?.requireBackendIncarnation,
         onBackendIncarnation: (incarnation) => {
-          // Ensemble 2/4 (abort-fence sweep completion): a superseded send's
-          // late incarnation observation is fenced with the same guard.
-          if (!controller.signal.aborted && isCurrentConversation()) authCtx?.lifecycle?.observeBackendIncarnation?.(incarnation);
+          // Ensemble 2/4 (abort-fence sweep completion) + tail (uniform guard
+          // shape): a superseded send's late incarnation observation is
+          // fenced with the same legs as every other callback.
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          authCtx?.lifecycle?.observeBackendIncarnation?.(incarnation);
         },
         signal: controller.signal,
       });
@@ -2213,10 +2232,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // OCR round-3 LOW 95416814624c242f: a contentless placeholder renders
         // an honest not-delivered note (mirrors the follow-up branch's
         // finally); existing content stands.
-        setMessages((prev) => prev.map((m) =>
-          m.id === agentMsgId && !m.text
-            ? { ...m, text: "The message was not delivered." }
-            : m));
+        noteContentless(A2A_NOT_DELIVERED_MESSAGE);
         setIsStreamingTracked(false);
         if (!connectionDegraded) setConnectionStatus("idle");
       };
@@ -2231,7 +2247,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       return true;
     }
     // The A2A stream was dispatched: report dispatched=true (#397 draft-
-    // restore contract; the stream callbacks own the streaming settle).
+    // restore contract; the stream callbacks and the catch's settle own the
+    // streaming settle).
     return true;
   }, [authCtx, configCtx, storage, canSendMessage, isConversationCurrent, recordLiveRrId]);
 
