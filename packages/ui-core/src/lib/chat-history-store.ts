@@ -433,9 +433,9 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 
 /**
  * Floor anchor: the index of the COMPLETE bridge pair carrying the
- * MAXIMUM serverTime (the family floor convention — parsed on the
- * NORMALIZED value with the fraction tie-break, the family floor
- * convention; EXACT ties resolve to the LAST in array order — the #425
+ * MAXIMUM serverTime — parsed on the NORMALIZED value with the fraction
+ * tie-break (the family floor convention); EXACT ties resolve to the
+ * LAST in array order — the #425
  * R6 anchor rule, deliberately DIFFERENT from useChat's resync floor,
  * which keeps the FIRST exact-tie maximum: the anchor's last-wins
  * preserves the pre-#466 eviction behavior the UT-425-002/003 cells
