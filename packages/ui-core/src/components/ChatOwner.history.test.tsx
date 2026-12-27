@@ -123,6 +123,35 @@ function submit(text: string) {
 // validated, scope-partitioned content and performs NO replay activity —
 // the #402 amendment adds exactly ONE bounded resync read, never a resend,
 // RR status stream, or MCP call.
+it("UT-CONSOLE-406-064 [CR #5]: a restored decided approval renders status-NEUTRAL marker copy", async () => {
+  // Restore strips approvalResolution (D7 RESTORE_REJECTED) while the
+  // marker survives, so pending-inferring copy ("Approval required …
+  // Review and decide") misstated DECIDED approvals after reload. The
+  // no-resolution branch is historical fact only; the action surface is
+  // the side card (ADR-014 rule 6).
+  await seedSnapshot(SCOPE_A, {
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },
+      {
+        id: "approval-rar-restored",
+        role: "agent",
+        text: "",
+        timestamp: 2,
+        rrId: "fixture/rr-1",
+        phase: "decision",
+        approvalRef: { ref: "rar-restored-decided", source: "live-rar" },
+      },
+    ],
+  });
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument());
+  expect(screen.getByText("Approval requested")).toBeInTheDocument();
+  expect(screen.getByText(/An approval was requested on this decision/)).toBeInTheDocument();
+  expect(screen.getByText("rar-restored-decided")).toBeInTheDocument();
+  expect(screen.queryByText(/Review and decide/)).not.toBeInTheDocument();
+  expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+});
+
 it("IT-CONSOLE-167-001: scoped restore renders messages and draft; the only network activity is the ONE bounded resync read", async () => {
   const keys = await seedSnapshot(SCOPE_A, { draft: "unsent draft text", interruptedAtSave: true });
   // Stubbed transport pins the one-read bound the title claims (gate finding:
@@ -383,6 +412,34 @@ it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionabl
   // rejected-and-deleted). Never rendered, never actionable either way.
   const remaining = JSON.parse(String(localStorage.getItem(derived.snapshot))) as { messages: { id: string }[] };
   expect(remaining.messages).toEqual([{ id: "evil", role: "agent", text: "looks fine", timestamp: 1, approvalRequest: expect.any(Object) }]);
+});
+
+// The approval reference marker is DURABLE transcript content — it
+// survives restore (validated, inert, candidate-only), while NO action
+// surface resurrects from the snapshot (AC-6/ASVS V4.1: presentation
+// visibility is never authorization; the side card renders only from a
+// live verified read).
+it("IT-CONSOLE-406-003: a restored transcript renders the approval reference marker — never an action surface", async () => {
+  const derived = await deriveChatHistoryKeys(SCOPE_A, CONVERSATION);
+  if (!derived) throw new Error("key derivation unavailable");
+  localStorage.setItem(derived.snapshot, JSON.stringify({
+    version: 1, conversationId: CONVERSATION, savedAt: Date.now(),
+    messages: [
+      { id: "user-1", role: "user", text: "investigate checkout", timestamp: 1 },
+      { id: "marker-1", role: "agent", text: "", timestamp: 2, rrId: "rr-restored-1", approvalRef: { ref: "rar-restored", source: "live-rar" } },
+    ],
+    draft: "", phase: "decision", interruptedAtSave: false,
+  }));
+  render(<ScopedOwner scope={SCOPE_A}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument());
+  expect(screen.getByText("rar-restored")).toBeInTheDocument();
+  // No action surface of any kind resurrects from the snapshot: the side
+  // card renders only from a live verified read, and no approval MCP call
+  // is dispatched for restored content.
+  expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /decline/i })).not.toBeInTheDocument();
+  expect(callMcpTool).not.toHaveBeenCalled();
 });
 
 // Round-2 review finding: owners without history (page-memory, degraded

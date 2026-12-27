@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../hooks/useChat";
+import { isApprovalRefMarker } from "./approval-ref";
 import { generateConversationId } from "./investigation-pane-registry";
 import type { ChatStorage } from "./session-state";
 // #402: the canonical RFC3339 timestamp shape (gate round: this was the
@@ -165,7 +166,7 @@ function principalSegmentOf(key: string): string | undefined {
 // ---------------------------------------------------------------------------
 
 export type HistorySnapshotMessage = Pick<ChatMessage, "id" | "role" | "text" | "timestamp"> & Partial<
-  Pick<ChatMessage, "phase" | "alertName" | "namespace" | "resource" | "clusterId" | "rrId" | "recoverySignal" | "rca" | "serverMessageId" | "serverTime" | "resyncMarker">
+  Pick<ChatMessage, "phase" | "alertName" | "namespace" | "resource" | "clusterId" | "rrId" | "recoverySignal" | "rca" | "approvalRef" | "serverMessageId" | "serverTime" | "resyncMarker">
 >;
 
 const PHASES = new Set(["investigation", "decision", "remediation", "verifying", "failed", "timed_out", "complete"]);
@@ -240,6 +241,11 @@ export function projectRestoredMessage(value: HistorySnapshotMessage): HistorySn
   if (value.rrId !== undefined) out.rrId = value.rrId;
   if (value.recoverySignal !== undefined) out.recoverySignal = value.recoverySignal;
   if (value.rca !== undefined) out.rca = projectRca(value.rca); // validated sub-allowlist
+  // The approval reference marker survives restore
+  // (validated above; inert, candidate-only content). Explicit {ref, source}
+  // projection (D7, mirrors projectRca): extra keys on a tampered snapshot
+  // marker never reach the restored message.
+  if (value.approvalRef !== undefined) out.approvalRef = { ref: value.approvalRef.ref, source: value.approvalRef.source };
   // #402 (D4/D5): bridge identity + server time + the resync marker survive
   // save and restore — the allowlist exists precisely so these are not
   // stripped at rest (adversarial-loop round-1 finding 2).
@@ -262,6 +268,10 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   }
   if (m.recoverySignal !== undefined && !(typeof m.recoverySignal === "string" && RECOVERY_SIGNALS.has(m.recoverySignal))) return false;
   if (m.rca !== undefined && !isRca(m.rca)) return false;
+  // The approval reference marker — validated, non-actionable (a
+  // tampered marker can only influence inert transcript text; it backs no
+  // link or action without live verification against the approvals read).
+  if (m.approvalRef !== undefined && !isApprovalRefMarker(m.approvalRef)) return false;
   // #402: bridge fields validate strictly — a wrong-typed identity must
   // reject the message (and therefore the snapshot), never flow into the
   // exact-key stitching; the marker is true-only (and saves copy TRUE only,
@@ -373,6 +383,15 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   // carry extra properties past the validated shape; only approved fields
   // belong at rest, not just on restore.
   if (message.rca !== undefined) out.rca = projectRca(message.rca);
+  // Persist the approval reference marker (durable lightweight
+  // reference — the transcript's only approval surface). Gated by
+  // isApprovalRefMarker like the restore side: a runtime marker that fails
+  // validation is DROPPED here, never persisted — an unvalidatable marker
+  // at rest would reject the whole snapshot at load. Valid markers get the
+  // explicit {ref, source} projection (D7, mirrors the projectRca
+  // precedent above): runtime objects can carry extra properties past the
+  // validated shape; only approved fields belong at rest.
+  if (message.approvalRef !== undefined && isApprovalRefMarker(message.approvalRef)) out.approvalRef = { ref: message.approvalRef.ref, source: message.approvalRef.source };
   // #402 (D4): the bridge pair (serverMessageId + parseable serverTime) is
   // ATOMIC at rest: the id saves only with a usable time, matching the
   // load-side pair cross-check exactly (a lone id — e.g. the stream stamped

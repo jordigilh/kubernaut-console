@@ -22,6 +22,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 // makes the reference explicit and lint-observable.
 import type { ContextType } from "react";
 import { ChatPresenter, ChatOwnerContext, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { ChatSurfaceModeContext } from "./chat-surface-mode";
 import { followupFetchStub } from "./followup-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import type { A2AEvent } from "../lib/a2a-types";
@@ -121,7 +122,10 @@ const buildStubOwner = (overrides: Record<string, unknown>) => {
     handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
     programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
     cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
-    showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
+    showRawThinking: false, handleToggleRawThinking: () => {},
+    // The presenter reads the permission-gated side-card fields (the
+    // approvalDenied banner was retired with the in-transcript card).
+    sideCardApproval: null, sideCardResolution: undefined,
     handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
     canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
     handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
@@ -554,6 +558,75 @@ describe("UT-CONSOLE-397-010b: the armed-but-unpublished window disables the sen
     );
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
     cleanup();
+  });
+});
+
+describe("UT-CONSOLE-406-004: ADR-014 Rev 1 rule 6 — the approval side card renders on the panel, never in the popover", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("popover mount suppresses the side card (marker-independent decision surface); the panel mount keeps it", () => {
+    const approval = {
+      name: "kubernaut-system/rar-mode",
+      confidence: 0.9,
+      confidenceLevel: "High",
+      reason: "Production approval required",
+      requiredBy: new Date(Date.now() + 300_000).toISOString(),
+    };
+    const owner = buildStubOwner({ sideCardApproval: approval, sideCardResolution: undefined });
+    // The presenter can be portaled into the detached popover body under
+    // ChatSurfaceModeContext "popover" (InvestigationChatHost) — the same
+    // seam AgentBubble's decision controls honor.
+    const view = render(
+      <ChatSurfaceModeContext.Provider value="popover">
+        <ChatOwnerContext.Provider value={owner}>
+          <ChatPresenter />
+        </ChatOwnerContext.Provider>
+      </ChatSurfaceModeContext.Provider>,
+    );
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /decline/i })).not.toBeInTheDocument();
+    view.rerender(
+      <ChatSurfaceModeContext.Provider value="panel">
+        <ChatOwnerContext.Provider value={owner}>
+          <ChatPresenter />
+        </ChatOwnerContext.Provider>
+      </ChatSurfaceModeContext.Provider>,
+    );
+    expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-406-005: replacing the side card with a DIFFERENT RAR remounts it — local decision state never crosses RARs", () => {
+    const approval = (name: string) => ({
+      name,
+      confidence: 0.9,
+      confidenceLevel: "High",
+      reason: `Production approval required (${name})`,
+      requiredBy: new Date(Date.now() + 300_000).toISOString(),
+    });
+    const ownerA = buildStubOwner({ sideCardApproval: approval("kubernaut-system/rar-a"), sideCardResolution: undefined });
+    const view = render(
+      <ChatOwnerContext.Provider value={ownerA}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    // The operator starts typing a decision reason for RAR A.
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "stale reason typed for rar-a" } });
+
+    // A second RAR's verified read replaces the single-slot card.
+    const ownerB = buildStubOwner({ sideCardApproval: approval("kubernaut-system/rar-b"), sideCardResolution: undefined });
+    view.rerender(
+      <ChatOwnerContext.Provider value={ownerB}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    // The new RAR's card starts fresh: the reason field is back to the
+    // decision-neutral default, never RAR A's in-progress text.
+    expect(screen.getByText("Production approval required (kubernaut-system/rar-b)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Reason")).toHaveValue("Reviewed by Op");
   });
 });
 

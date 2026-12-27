@@ -17,6 +17,7 @@ import { CONVERSATION_ID_SLOT, type PageChatSession } from "../lib/page-chat-ses
 import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, type RestoredChatHistory } from "../lib/chat-history-store";
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
+import type { ApprovalRefMarker } from "../lib/approval-ref";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
 import {
   FOLLOWUP_MAX_QUESTION_BYTES,
@@ -125,26 +126,42 @@ export interface ApprovalRequest {
   policyEvaluation?: { policyName: string; matchedRules: string[]; decision: string };
   requiredBy: string;
   /** Binds the decision to the reviewed RAR instance and content
-   * (kubernaut#2760 / DD-AF-018): kubernaut_approve requires the
-   * review_token returned by kubernaut_get_approval_request. */
+   * (DD-AF-018): kubernaut_approve requires the
+   * review_token returned by kubernaut_get_approval_request. The
+   * side card's token comes from that read — the SSE artifact's copy is
+   * discarded at the marker write. */
   reviewToken?: string;
+  /** The read's own decision record, verbatim from the
+   * kubernaut_get_approval_request DTO: "Pending" while no decision is
+   * recorded, the decision value ("Approved" | "Rejected" | "Expired" |
+   * "Cancelled") once one is. The server is the authority for whether the
+   * request is decidable (AC-12/CC6.1/ASVS V5.1) — the card's offer state
+   * follows THIS field, never a derived heuristic. */
+  decision?: string;
+  /** The deciding principal the read recorded (wire `decided_by`); empty
+   * while pending. Rendered as the resolved card's attribution (AU-3:
+   * attribution is the server's record). */
+  decidedBy?: string;
 }
 
 export interface ApprovalResolution {
   name: string;
-  decision: "Approved" | "Rejected" | "Expired";
+  decision: "Approved" | "Rejected" | "Expired" | "Cancelled";
   decidedBy?: string;
   decidedAt?: string;
   decisionMessage?: string;
   workflowOverride?: { workflowName: string; parameters?: Record<string, string>; rationale?: string };
 }
 
-// kubernaut-console#90 (F-12): approval_request/approval_request_resolved
-// are operator-decision-critical -- a JSON-syntax-valid but wrong-shape
-// payload must not silently render a garbled approval card or resolution.
-// These check only the fields the UI actually depends on being present and
-// correctly typed (see ApprovalCard.tsx); other optional fields are left
-// unchecked, matching the interfaces above.
+// approval_request / approval_request_resolved are
+// operator-decision-critical -- a JSON-syntax-valid but wrong-shape
+// payload must surface visibly, never silently vanish (these events
+// render ONLY the reference marker; the side card is fed solely by the
+// verified kubernaut_get_approval_request read, never by this payload).
+// The full card shape is validated deliberately (the plan of record
+// keeps shape validation), even though the marker write consumes only
+// the name; optional fields are left unchecked, matching the interfaces
+// above.
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
   return (
@@ -160,7 +177,7 @@ export function isApprovalResolution(data: unknown): data is ApprovalResolution 
   if (!isRecord(data)) return false;
   return (
     typeof data.name === "string" &&
-    (data.decision === "Approved" || data.decision === "Rejected" || data.decision === "Expired")
+    (data.decision === "Approved" || data.decision === "Rejected" || data.decision === "Expired" || data.decision === "Cancelled")
   );
 }
 
@@ -224,7 +241,14 @@ export interface ChatMessage {
   isStreaming?: boolean;
   phase?: "investigation" | "decision" | "remediation" | "verifying" | "failed" | "timed_out" | "complete";
   thinkingLabel?: string;
-  approvalRequest?: ApprovalRequest;
+  /**
+   * The durable lightweight approval reference marker — the ONLY approval
+   * surface the transcript carries (never the approval card, live or
+   * resynced). `ref` is a CANDIDATE KEY ONLY, verified against the
+   * authoritative approvals read before any link or action surface (the
+   * permission-gated side card). See lib/approval-ref.ts.
+   */
+  approvalRef?: ApprovalRefMarker;
   approvalResolution?: ApprovalResolution;
   rrId?: string;
   alertName?: string;
@@ -1537,13 +1561,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (event.kind === "status-update") {
         if (event.metadata) console.debug("[useChat] status-update metadata:", JSON.stringify(event.metadata));
-        handleStatusEvent(event, updateAgent);
+        handleStatusEvent(event, updateAgent, { agentMsgId });
       }
     };
 
     const handleStatusEvent = (
       event: StatusUpdateEvent,
-      update: (u: Partial<ChatMessage>) => void
+      update: (u: Partial<ChatMessage>) => void,
+      target: { agentMsgId: string },
     ) => {
       const metaType = event.metadata?.type;
 
@@ -1642,6 +1667,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "keepalive") return;
 
+      // A stale session or retired conversation abstains from every status
+      // branch below — malformed approval payloads included: a dead stream
+      // never raises the error banner in the successor conversation (AC-12).
+      if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+
       if (metaType === "approval_request") {
         try {
           const msgText = (event.status.message?.parts ?? [])
@@ -1651,20 +1681,37 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const parsed = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): approval_request is
           // operator-decision-critical -- a JSON-syntax-valid but
-          // wrong-shape payload must surface visibly, not render a
-          // garbled/partial approval card.
+          // wrong-shape payload must surface visibly, not silently vanish.
           if (!isApprovalRequest(parsed)) {
             console.error("[a2a] approval_request payload failed shape validation", parsed);
             setError("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
             return;
           }
-          // kubernaut#2760: the artifact may carry the reviewed-content
-          // binding; map it onto the card so a later decision can forward it.
-          update({
-            approvalRequest: {
-              ...parsed,
-              reviewToken: (parsed as { review_token?: string }).review_token ?? parsed.reviewToken,
-            },
+          // The transcript carries ONLY the durable lightweight reference
+          // marker — never the approval card. The full payload (including
+          // any review_token) is DISCARDED here: card content and the
+          // decision binding come solely from the authoritative
+          // `kubernaut_get_approval_request` read that gates the
+          // permission-checked side card (a decision binds to the read the
+          // reviewer saw).
+          //
+          // The marker write is IDEMPOTENT — when the status-path fetch
+          // already converged a marker for this RAR (it can append its own
+          // `approval-<rar>` message before this SSE artifact lands), the
+          // artifact must not stamp a SECOND one.
+          setMessages((prev) => {
+            // The dedup is TURN-SCOPED (the current turn is at/after the
+            // last user message): only a marker the CURRENT turn already
+            // set suppresses this write — a re-armed same-name RAR on a
+            // later turn gets a fresh marker.
+            const lastUserIdx = prev.findLastIndex((m) => m.role === "user");
+            if (prev.some((m, i) => i >= lastUserIdx && m.approvalRef?.ref === parsed.name)) return prev;
+            return prev.map((m) => (m.id === target.agentMsgId
+              // CR #6 sibling: writing this RAR's marker drops any prior
+              // RAR's resolution (the dedup above means the target's ref is
+              // absent or different — never this RAR's preserved pair).
+              ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" }, approvalResolution: undefined }
+              : m));
           });
         } catch {
           // Non-JSON approval_request payload
@@ -1684,7 +1731,30 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             setError("Received a malformed approval resolution from the server.");
             return;
           }
-          update({ approvalResolution: parsed });
+          // The resolution converges onto the message carrying the approval
+          // MARKER for this RAR — whichever path created it (the SSE
+          // artifact's turn message or the status-fetch's appended
+          // `approval-<rar>` message) — so the transcript marker AND the
+          // side card (whose resolution derives from the marker message)
+          // both show it and the card stops offering decisions on a decided
+          // request. Falls back to the active agent message when no marker
+          // exists yet (the pre-split behavior).
+          setMessages((prev) => {
+            // findLastIndex (newest) matches sideCardResolution's findLast:
+            // a re-armed RAR converges onto the current turn's marker.
+            const idx = prev.findLastIndex((m) => m.approvalRef?.ref === parsed.name);
+            if (idx !== -1) {
+              const updated = [...prev];
+              updated[idx] = { ...updated[idx], approvalResolution: parsed };
+              return updated;
+            }
+            // Stamp the MARKER together with the resolution. Without it, a
+            // resolution arriving before any marker strands the resolution
+            // on the turn message while the marker later lands elsewhere —
+            // the ref+resolution same-message match (sideCardResolution,
+            // AgentBubble) never converges.
+            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" }, approvalResolution: parsed } : m));
+          });
         } catch {
           // Non-JSON approval_request_resolved payload
         }

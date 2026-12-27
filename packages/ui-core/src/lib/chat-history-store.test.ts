@@ -476,13 +476,16 @@ describe("createChatHistoryStore", () => {
           thinking: [{ id: "t1", type: "reasoning", text: "secret reasoning" }],
           thinkingLabel: "label",
           workflowOptions: [{ workflowId: "wf", name: "n", description: "d", parameters: { evil: "1" } }],
-          approvalRequest: { name: "rar", confidence: 1, confidenceLevel: "High", reason: "r", requiredBy: "x" },
           approvalResolution: { name: "rar", decision: "Approved" },
           alignmentVerdict: { result: "r", summary: "s", findings: [], flagged: 0, total: 0, circuit_breaker_activated: false },
           verificationSteps: [{ step: "alert_check", status: "completed", updatedAt: 1 }],
           targetDivergence: {} as never,
           verifyingStartedAt: 99,
           stabilizationWindow: 60,
+          // The durable lightweight approval reference marker is the
+          // transcript's only approval surface — it is PERSISTED (inert,
+          // candidate-only), unlike the actionable content above.
+          approvalRef: { ref: "rar-1", source: "live-rar" },
         }),
       ],
       draft: "",
@@ -490,9 +493,15 @@ describe("createChatHistoryStore", () => {
     });
     const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: unknown[]; interruptedAtSave: boolean };
     const saved = persisted.messages[0] as Record<string, unknown>;
-    for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalRequest", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
+    // approvalRequest is absent by TYPE (ChatMessage no longer carries it)
+    // — a fixture cannot set it, so a strip assertion for it would be
+    // permanently vacuous; it is removed rather than kept untestable.
+    for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
       expect(saved[stripped]).toBeUndefined();
     }
+    // The marker persists (durable lightweight reference) while the
+    // actionable approval content above never does.
+    expect(saved.approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
     expect(persisted.interruptedAtSave).toBe(true);
   });
 
@@ -811,6 +820,81 @@ describe("restore-side projection (D7)", () => {
       expect(store.load()).toBeNull();
       expect(storage.getItem(keys.snapshot)).toBeNull();
     }
+  });
+
+  // The approval reference marker is DURABLE transcript content —
+  // it survives save/restore (validated), while a MALFORMED marker a
+  // tampered snapshot might carry rejects fail-closed like every other
+  // unvalidatable field. A restored marker is inert candidate-only text:
+  // it backs no link or action without live verification against the
+  // authoritative approvals read.
+  it("UT-CONSOLE-406-020: persists and restores the approval reference marker (both sources)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [
+        message({ approvalRef: { ref: "rar-1", source: "live-rar" } }),
+        message({ id: "m2", approvalRef: { ref: "rr-2", source: "session-approval-ref" } }),
+      ],
+      draft: "", phase: undefined,
+    });
+    const restored = store.load();
+    expect(restored!.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    expect(restored!.messages[1].approvalRef).toEqual({ ref: "rr-2", source: "session-approval-ref" });
+  });
+
+  it("UT-CONSOLE-406-021: a malformed marker in a tampered snapshot rejects the snapshot (fail-closed, no fabricated candidate)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const id = "33333333-3333-4333-8333-333333333333";
+    for (const bad of [null, 5, "rar-1", { ref: "", source: "live-rar" }, { ref: "rar-1", source: "unknown" }, { ref: "rar-1" }, { source: "live-rar" }]) {
+      storage.setItem(keys.snapshot, JSON.stringify({
+        version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now,
+        messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, approvalRef: bad }],
+        draft: "", phase: null, interruptedAtSave: false,
+      }));
+      expect(store.load()).toBeNull();
+    }
+  });
+
+  it("UT-CONSOLE-406-021b: extra keys on the marker never reach rest or restore (D7 projection keeps only {ref, source})", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Save side: a runtime message whose marker carries extra keys.
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [message({ approvalRef: { ref: "rar-1", source: "live-rar", injected: { evil: 1 } } as unknown as ChatMessage["approvalRef"] })],
+      draft: "", phase: undefined,
+    });
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: [{ approvalRef: unknown }] };
+    expect(persisted.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    // Restore side: a tampered snapshot marker with extra keys restores the
+    // validated pair only (isApprovalRefMarker accepts the core; the
+    // projection drops the rest).
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: "33333333-3333-4333-8333-333333333333", savedAt: now,
+      messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, approvalRef: { ref: "rar-1", source: "live-rar", evil: 1 } }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const restored = store.load();
+    expect(restored!.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+  });
+
+  it("UT-CONSOLE-406-046: the save-side projection drops a malformed approvalRef — the snapshot loads with the marker absent, never rejects the whole transcript", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // A runtime message whose marker fails isApprovalRefMarker (no ref) —
+    // the save side must drop the MARKER, never persist an unvalidatable one.
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [
+        message({ id: "m-kept", text: "kept" }),
+        message({ id: "m-bad", approvalRef: { source: "live-rar" } as unknown as ChatMessage["approvalRef"] }),
+      ],
+      draft: "", phase: undefined,
+    });
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages).toHaveLength(2);
+    expect(restored!.messages.find(m => m.id === "m-kept")!.text).toBe("kept");
+    expect(restored!.messages.find(m => m.id === "m-bad")!.approvalRef).toBeUndefined();
   });
 
   it("truncates a single oversized message instead of dropping the save", () => {
