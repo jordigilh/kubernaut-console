@@ -2086,29 +2086,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-406-047: same-turn re-arm — a fresh PENDING read re-opens the card the prior round's resolution closed", async () => {
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let readSeq = 0;
-    // Flat wire shape (the pinned kubernaut_get_approval_request DTO): the
-    // request's decision state travels in the top-level `decision` field.
-    const pendingRead = (token: string) => ({
-      result: {
-        content: [{ type: "text", text: JSON.stringify({
-          name: "rar-binding",
-          namespace: "kubernaut-system",
-          review_token: token,
-          reason: "Production approval required",
-          confidence: 0.95,
-          confidence_level: "High",
-          required_by: new Date(Date.now() + 300_000).toISOString(),
-          decision: "Pending",
-          decided_by: "",
-        }) }],
-      },
-    });
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
         // Each round returns its OWN token: the re-opened card's decision
         // must bind to the CURRENT round's read, never the stale one.
-        return Promise.resolve(pendingRead(`v${readSeq}:` + "aa".repeat(32)));
+        return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
       }
       if (toolName === "kubernaut_approve") return Promise.resolve({ result: { status: "approved" } });
       return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
@@ -2169,9 +2152,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
   });
 
-  // #475: shared read payload for the discriminator cells — every round
+  // #475: shared read payload for the approval-round cells — every round
   // reports Pending with its OWN token (v<readSeq>), so a decision must
-  // bind to the CURRENT round's read.
+  // bind to the CURRENT round's read. Flat wire shape (the pinned
+  // kubernaut_get_approval_request DTO): the request's decision state
+  // travels in the top-level `decision` field.
   const pendingBindingRead = (token: string) => ({
     result: {
       content: [{ type: "text", text: JSON.stringify({
@@ -2221,10 +2206,18 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
     });
     return {
-      statusOpts: () => statusOpts!,
+      // Lazy accessors throw NAMED errors (never bare undefined derefs) so a
+      // broken harness flow fails with its cause, not a TypeError.
+      statusOpts: () => {
+        if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
+        return statusOpts;
+      },
       readSeq: () => readSeq,
       approveCalls: () => mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve"),
-      resolveRound1: (status: string) => resolveRound1!({ result: { status } }),
+      resolveRound1: (status: string) => {
+        if (!resolveRound1) throw new Error("round-1 kubernaut_approve was never dispatched — the harness flow broke before this point");
+        resolveRound1({ result: { status } });
+      },
     };
   }
 
@@ -2290,9 +2283,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const approveCalls = h.approveCalls();
-    await waitFor(() => expect(approveCalls).toHaveLength(2));
-    expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
+    // Re-query inside waitFor (OCR round-4 F3): the accessor is pure — a
+    // captured snapshot would freeze before the round-2 dispatch lands.
+    await waitFor(() => expect(h.approveCalls()).toHaveLength(2));
+    expect(h.approveCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
@@ -2347,9 +2341,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const approveCalls = h.approveCalls();
-    await waitFor(() => expect(approveCalls).toHaveLength(2));
-    expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
+    // Re-query inside waitFor (OCR round-4 F3): the accessor is pure — a
+    // captured snapshot would freeze before the round-2 dispatch lands.
+    await waitFor(() => expect(h.approveCalls()).toHaveLength(2));
+    expect(h.approveCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 

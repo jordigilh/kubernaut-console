@@ -1806,9 +1806,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // approval_request artifact) before any round-2 read lands is still
   // stamped by an unchanged-round response; the card self-heals via
   // fresh-read precedence when the read freezes the stamped resolution.
-  const stampRoundGuardedResolution = useCallback((rarName: string, round: number, markerId: string | undefined, resolution: ApprovalResolution) => {
+  const stampRoundGuardedResolution = useCallback((rarName: string, round: number, markerId: string | undefined, resolution: ApprovalResolution): boolean => {
     // Ref reads hoisted OUT of the updater (updater purity): the reads and
     // the setMessages call are synchronous, so the values cannot drift.
+    // Returns whether the round was STILL CURRENT at stamp time — the
+    // caller's round-dependent local mutations key on the same decision.
     const roundChanged = (approvalRoundByRarRef.current[rarName] ?? 0) !== round;
     setMessages((prev) => {
       if (!roundChanged) {
@@ -1818,11 +1820,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
             : msg,
         );
       }
-      // markerId is always defined here at dispatch (a dispatch requires a
-      // rendered card, and the card's read wrote the marker). If it were
-      // undefined it would match no message id below (ids are always
-      // defined), stamping nothing — the F3 residual outcome, never a
-      // wrong-marker stamp.
+      // markerId is always defined at dispatch (a dispatch requires a
+      // rendered card, whose read wrote the marker); the guard keeps the
+      // no-op intentional and allocation-free.
+      if (markerId === undefined) return prev;
       const newestIdx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
       if (newestIdx === -1 || prev[newestIdx].id === markerId) return prev;
       return prev.map((msg) =>
@@ -1831,6 +1832,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           : msg,
       );
     });
+    return !roundChanged;
   }, [setMessages]);
 
   const handleApprove = useCallback(
@@ -1859,12 +1861,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (out === false) return false;
       if (!out) return undefined;
       // CodeRabbit 4962342051: the resolution is RAR-scoped like Approve…
-      stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Rejected" as const, decidedBy: user.name || user.email });
+      const roundCurrent = stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Rejected" as const, decidedBy: user.name || user.email });
       // …but the LOCAL phase flip stays investigation-fenced AND
       // round-guarded (#475): A's decline must not fail B's live
       // conversation, and a stale round's decline must not fail a same-name
-      // re-arm's round-2 conversation (the same investigation).
-      if (out.sameInvestigation && (approvalRoundByRarRef.current[rarName] ?? 0) === out.round) setCurrentPhase("failed");
+      // re-arm's round-2 conversation (the same investigation) — one
+      // roundChanged derivation shared with the stamp above.
+      if (roundCurrent && out.sameInvestigation) setCurrentPhase("failed");
       clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
       return true;
     },
