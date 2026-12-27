@@ -6,8 +6,8 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // record: docs/tests/469/IMPLEMENTATION_PLAN.md). Control objectives: AU-2/AU-3
 // (an RBAC denial must fire the alarm when due and abstain honestly when not —
 // never the reverse), AC-6 (the permission-denied SYMPTOM — the inert
-// transcript marker with no side-card controls, #406's RAR-08/NAV-04 shape —
-// is the least-privilege symptom the helper exists to surface). Plan §3 lane
+// transcript marker with no side-card controls — is the least-privilege
+// symptom the helper exists to surface). Plan §3 lane
 // note: this is the foundation lane's first setContent-driven spec — the
 // helper is live-lane, but its budget contract is testable source-only
 // against a fully controlled page; no cluster, no served fixture, and no
@@ -99,7 +99,7 @@ test("IT-CONSOLE-469-04: an Approve card landing 0.5s before the budget is caugh
 });
 
 test("IT-CONSOLE-469-05: a slow authorized read is never misread as denial — the side-card re-probe flips the verdict true", async ({ page }) => {
-  // Discriminates the #406 re-probe branch: the marker converges (denied
+  // Discriminates the side-card re-probe branch: the marker converges (denied
   // SYMPTOM at probe time) while the authorized read is still resolving;
   // the side card's Approve button lands inside the re-probe budget and
   // the helper must return TRUE (AU-2/AU-3: the alarm fires when due —

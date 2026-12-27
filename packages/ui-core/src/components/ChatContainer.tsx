@@ -2507,7 +2507,7 @@ export function ChatPresenter() {
                 </div>
               );
             }
-            // #406: the in-transcript approval card is gone — the side card
+            // The in-transcript approval card is gone — the side card
             // outside the transcript owns the decision surface.
             return (
               <AgentBubble
