@@ -24,7 +24,7 @@ import {
 import { isInvestigationEngaged } from "../lib/query-intent";
 import { useChatSurfaceMode } from "./chat-surface-mode";
 import { createAbandonmentCancelSender, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
-import { findApprovalMessageIndex, hasRenderedApprovalMarker } from "../lib/approval-dedup";
+import { findApprovalMessageIndex } from "../lib/approval-dedup";
 import { maxChatPhase } from "../lib/phase-rank";
 import { generateConversationId } from "../lib/investigation-pane-registry";
 import { buildDeferredContext } from "../lib/context-builder";
@@ -247,14 +247,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0);
   const interactiveShapeBlocksWatchdog = currentRrDecisionHasContent
     || (hasWorkflowOptions && lastDecisionMessage !== undefined && lastDecisionMessage.rrId === undefined);
-  // An approval marker already rendered for this RR (either path — SSE
-  // approval_request event or the status-replay fetch). The predicate is
-  // extracted and unit-pinned (approval-dedup.test.ts) so the
-  // restored-marker corner is covered without a live owner.
-  const hasRenderedApproval = useMemo(
-    () => hasRenderedApprovalMarker(messages, effectiveRrId),
-    [messages, effectiveRrId],
-  );
   const alertName = messages.findLast(m => m.role === "agent" && m.alertName)?.alertName
     ?? lastRca?.signalName
     ?? (statusMetadata?.alert_name as string | undefined)
@@ -802,12 +794,24 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
     }
   }, [effectiveRrId]);
+  // The authoritative approval surface for THIS RAR: the side card the
+  // verified read rendered — RAR-scoped against the CURRENT status
+  // metadata, so a retained prior-RAR card never disarms a new RR's
+  // watchdog (the #295 pickup contract) — or a definitive permission
+  // denial. Marker presence alone NEVER disarms: the transcript marker
+  // is inert history (#406 split); a transient read failure must keep
+  // the resync retrying pickup. Accepted residual: an SSE marker whose
+  // status replays never carry approval_request_name keeps the watchdog
+  // armed for the bounded 600s window (~20 resyncs) — noisy, not silent.
+  const approvalSurfaceEstablished =
+    (sideCardApproval?.name !== undefined &&
+      sideCardApproval.name === (statusMetadata?.approval_request_name as string | undefined)) ||
+    approvalDenied;
   const watchdogArmed =
     Boolean(effectiveRrId)
     && !isStreaming
     && !interactiveShapeBlocksWatchdog
-    && !hasRenderedApproval
-    && !approvalDenied
+    && !approvalSurfaceEstablished
     && (!isTerminal || neverConnectedNotFound)
     && (!sawExecutionPhase || statusPhase === "AwaitingApproval");
   useEffect(() => {
@@ -833,11 +837,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     }, APPROVAL_RESYNC_INTERVAL_MS);
     return () => clearInterval(interval);
     // Deliberately lean deps: message identity never enters DIRECTLY — only
-    // through the derived booleans (hasRenderedApproval /
+    // through the derived booleans (approvalSurfaceEstablished /
     // interactiveShapeBlocksWatchdog) whose flips legitimately re-arm — and
     // statusConnection is read through a ref (a reconnect flip around each
     // resync must not reset the 30s countdown).
-  }, [watchdogArmed, effectiveRrId, isStreaming, sawExecutionPhase, statusPhase, isTerminal, neverConnectedNotFound, approvalDenied, interactiveShapeBlocksWatchdog, hasRenderedApproval, resync]);
+  }, [watchdogArmed, effectiveRrId, isStreaming, sawExecutionPhase, statusPhase, isTerminal, neverConnectedNotFound, approvalSurfaceEstablished, interactiveShapeBlocksWatchdog, resync]);
 
   // OCR round-2 25be9c7: both conversation-clear success branches reset the
   // latched follow-up state; one helper keeps them from drifting.

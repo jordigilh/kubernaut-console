@@ -3116,6 +3116,209 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       expect(screen.getByText("Approval Required")).toBeInTheDocument();
     });
   });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-010 [#406 CodeRabbit]: an INERT approval marker rendered before a transiently-failing read does not disarm the pickup watchdog", async () => {
+    // The #406 split made the transcript marker inert history — its presence
+    // no longer implies the action surface. Pre-fix, the disarm keyed on
+    // marker presence, so a transient (non-permission) read failure with the
+    // marker rendered silently killed the #295 resync: no card, no denial,
+    // no retry — the approval was never picked up. The authoritative surface
+    // (the verified read's side card, or a definitive denial) must own the
+    // disarm. Control objectives: AC-12 (operator oversight — the decision
+    // surface must appear when due), CC6.1.
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+      // The SSE artifact renders the marker BEFORE the read resolves —
+      // the exact window where marker-presence disarmed pre-fix.
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t-marker",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: {
+            role: "agent",
+            parts: [{ kind: "text", text: JSON.stringify({
+              name: "rar-295-marker-retry",
+              confidence: 0.9,
+              confidenceLevel: "High",
+              reason: "Production approval required",
+              requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            }) }],
+          },
+        },
+        metadata: { type: "approval_request" },
+      });
+    });
+
+    let fetchCalls = 0;
+    mockCallMcpTool.mockImplementation(async (toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        fetchCalls += 1;
+        if (fetchCalls === 1) {
+          return { error: { code: -32000, message: "database is temporarily unavailable" } };
+        }
+        return {
+          result: {
+            content: [{ type: "text", text: JSON.stringify({
+              metadata: { name: "rar-295-marker-retry", namespace: "kubernaut-system" },
+              spec: {
+                confidence: 0.95,
+                confidenceLevel: "High",
+                reason: "Production approval required",
+                requiredBy: new Date(Date.now() + 300_000).toISOString(),
+              },
+            }) }],
+          },
+        };
+      }
+      return { error: { code: -1, message: "unexpected tool" } };
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-marker-retry" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    // The marker rendered (inert history) and the read failed transiently.
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
+      expect(fetchCalls).toBe(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/database is temporarily unavailable/i)).toBeInTheDocument();
+    });
+
+    // The watchdog must stay armed: the marker is not the surface. The
+    // resync's replay re-runs the fetch against the cleared latch.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await waitFor(() => {
+      expect(fetchCalls).toBe(2);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+    });
+  });
+
+  it("IT-CONSOLE-APPROVAL-PICKUP-011 [#406 CodeRabbit]: a retained prior-RAR side CARD does not disarm the current RR's pickup watchdog", async () => {
+    // Regression cell for the RAR-scoped disarm key: a naive
+    // `sideCardApproval !== null` key would false-disarm every RR after the
+    // first card in a conversation — the exact #295 incident class (approval
+    // A decided → new autonomous fix → RAR B never picked up). The card must
+    // match the CURRENT status metadata's RAR to count as the surface.
+    let sendCount = 0;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      sendCount += 1;
+      if (sendCount === 1) {
+        emitRRFromChatStream(opts);
+        return;
+      }
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t2",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-turn-2", phase: "Investigating" },
+      });
+      opts.onComplete?.();
+    });
+
+    let subscribeCalls = 0;
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      subscribeCalls += 1;
+      if (subscribeCalls === 1) {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-prior-card" });
+        return;
+      }
+      if (subscribeCalls === 2) return new Promise(() => {});
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-295-turn-2-card" });
+    });
+
+    let fetchCalls = 0;
+    mockCallMcpTool.mockImplementation(async (toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        fetchCalls += 1;
+        if (fetchCalls === 1) {
+          return {
+            result: {
+              content: [{ type: "text", text: JSON.stringify({
+                metadata: { name: "rar-prior-card", namespace: "kubernaut-system" },
+                spec: {
+                  confidence: 0.95,
+                  confidenceLevel: "High",
+                  reason: "Production approval required",
+                  requiredBy: new Date(Date.now() + 300_000).toISOString(),
+                },
+              }) }],
+            },
+          };
+        }
+        return {
+          result: {
+            content: [{ type: "text", text: JSON.stringify({
+              metadata: { name: "rar-295-turn-2-card", namespace: "kubernaut-system" },
+              spec: {
+                confidence: 0.95,
+                confidenceLevel: "High",
+                reason: "Production approval required",
+                requiredBy: new Date(Date.now() + 300_000).toISOString(),
+              },
+            }) }],
+          },
+        };
+      }
+      return { error: { code: -1, message: "unexpected tool" } };
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    // Turn 1: the full pickup completes — the prior RAR's CARD renders.
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Approval Required")).toBeInTheDocument();
+    });
+
+    // Turn 2: a new autonomous RR. The prior RAR's card is retained
+    // (the retained-card contract) but must not speak for the new RR.
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the second incident now" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(600);
+    });
+
+    // The watchdog stays armed for the new RR: the resync re-subscribes and
+    // the replayed AwaitingApproval fetches the CURRENT RAR.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(3);
+    await waitFor(() => {
+      expect(mockCallMcpTool).toHaveBeenCalledWith(
+        "kubernaut_get_approval_request",
+        expect.objectContaining({ rar_id: "rar-295-turn-2-card" }),
+        expect.anything(),
+      );
+    });
+  });
 });
 
 // #254: UT logic level for the read-payload parser (Pyramid Invariant: the IT

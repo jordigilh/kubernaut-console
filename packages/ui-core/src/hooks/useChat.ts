@@ -1671,10 +1671,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // `approval-<rar>` message before this SSE artifact lands), the
           // artifact must not stamp a SECOND one.
           setMessages((prev) => {
-            // The dedup is TURN-SCOPED (the hasRenderedApprovalMarker boundary
-            // model: the current turn is at/after the last user message): only
-            // a marker the CURRENT turn already set suppresses this write — a
-            // re-armed same-name RAR on a later turn gets a fresh marker.
+            // The dedup is TURN-SCOPED (the current turn is at/after the
+            // last user message): only a marker the CURRENT turn already
+            // set suppresses this write — a re-armed same-name RAR on a
+            // later turn gets a fresh marker.
             const lastUserIdx = prev.findLastIndex((m) => m.role === "user");
             if (prev.some((m, i) => i >= lastUserIdx && m.approvalRef?.ref === parsed.name)) return prev;
             return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" } } : m));

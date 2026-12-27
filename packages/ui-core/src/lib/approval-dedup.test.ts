@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { findApprovalMessageIndex, hasRenderedApprovalMarker } from "./approval-dedup";
+import { findApprovalMessageIndex } from "./approval-dedup";
 import type { ChatMessage } from "../hooks/useChat";
 import type { ApprovalRefMarker } from "./approval-ref";
 
@@ -65,61 +65,5 @@ describe("findApprovalMessageIndex", () => {
       agentMessage({ id: "turn-2", approvalRef: { ref: "rar-shared", source: "live-rar" } }),
     ];
     expect(findApprovalMessageIndex(messages, undefined, "rar-shared")).toBe(2);
-  });
-});
-
-describe("hasRenderedApprovalMarker (#295 watchdog-disarm predicate, #406 rekey)", () => {
-  it("UT-CONSOLE-406-030: a marker on the live RR's message disarms the watchdog", () => {
-    const messages = [agentMessage({ id: "turn-1", rrId: "rr-live", approvalRef: markerOf("rar-1") })];
-    expect(hasRenderedApprovalMarker(messages, "rr-live")).toBe(true);
-  });
-
-  it("UT-CONSOLE-406-030b: an rrId-less marker in the CURRENT turn (at/after the last user message) is the legitimate disarm — the SSE merge target case", () => {
-    const messages = [
-      { id: "user-1", role: "user" as const, text: "investigate", timestamp: 1 },
-      agentMessage({ id: "turn-1", approvalRef: markerOf("rar-1") }),
-    ];
-    expect(hasRenderedApprovalMarker(messages, "rr-live")).toBe(true);
-  });
-
-  it("UT-CONSOLE-406-031: no live RR (undefined effectiveRrId — restored conversations keep restored ids presentation-only) never disarms", () => {
-    const messages = [agentMessage({ id: "turn-1", rrId: "rr-restored", approvalRef: markerOf("rar-1") })];
-    expect(hasRenderedApprovalMarker(messages, undefined)).toBe(false);
-  });
-
-  it("UT-CONSOLE-406-032: a RESTORED marker never disarms a subsequent live RR's watchdog (review finding 8)", () => {
-    // Restored marker whose rrId was never re-observed live: it can never
-    // match the new live RR, and its position precedes the first send that
-    // established the live RR.
-    const messages = [
-      agentMessage({ id: "restored-marker", rrId: "rr-old", approvalRef: markerOf("rar-old") }),
-      { id: "user-1", role: "user" as const, text: "investigate the new incident", timestamp: 1 },
-      agentMessage({ id: "turn-1", rrId: "rr-new" }),
-    ];
-    expect(hasRenderedApprovalMarker(messages, "rr-new")).toBe(false);
-  });
-
-  it("UT-CONSOLE-406-033: a restored RR-ID-LESS marker at the transcript tail never disarms before the first live send (no live RR exists yet)", () => {
-    // The dangerous shape: rrId-less marker as the LAST message with no
-    // user message after it. Disarm still requires a live effectiveRrId —
-    // which only a live stream (a send) establishes, and a send appends a
-    // user message AFTER the marker, flipping the corner back to safe.
-    const messages = [agentMessage({ id: "restored-tail", approvalRef: markerOf("rar-old") })];
-    expect(hasRenderedApprovalMarker(messages, undefined)).toBe(false);
-    const afterSend = [
-      ...messages,
-      { id: "user-1", role: "user" as const, text: "investigate", timestamp: 1 },
-      agentMessage({ id: "turn-1", rrId: "rr-new" }),
-    ];
-    expect(hasRenderedApprovalMarker(afterSend, "rr-new")).toBe(false);
-  });
-
-  it("UT-CONSOLE-406-034: a prior LIVE turn's rrId-less marker does not disarm the current turn (stale-marker corner, review round 2)", () => {
-    const messages = [
-      agentMessage({ id: "turn-1", approvalRef: markerOf("rar-stale") }),
-      { id: "user-1", role: "user" as const, text: "fix the new thing", timestamp: 1 },
-      agentMessage({ id: "turn-2", rrId: "rr-live" }),
-    ];
-    expect(hasRenderedApprovalMarker(messages, "rr-live")).toBe(false);
   });
 });

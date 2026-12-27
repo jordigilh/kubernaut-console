@@ -48,31 +48,3 @@ export function findApprovalMessageIndex(
   // findLastIndex (newest) matches the rrId path: a re-armed RAR converges onto the current turn's marker.
   return messages.findLastIndex((m) => m.approvalRef?.ref === rarName);
 }
-
-/**
- * The watchdog-disarm predicate — an approval MARKER already
- * rendered for this RR (either path: the SSE approval_request artifact or
- * the status-replay fetch). An rrId-less marker also counts (the SSE merge
- * target only lacks rrId when no rr_update/artifact event hit it) but ONLY
- * when it belongs to the CURRENT turn (at/after the last user message), so
- * a stale rrId-less marker from a prior live turn — or a RESTORED marker
- * from a previous browser session (restored rrIds are presentation-only,
- * never `effectiveRrId`; a restored marker also always precedes the first
- * send that establishes a live RR) — cannot false-disarm a live RR's
- * watchdog. Extracted from ChatContainer's `hasRenderedApproval` memo so
- * the restore corner is unit-pinnable.
- */
-export function hasRenderedApprovalMarker(
-  messages: readonly ChatMessage[],
-  effectiveRrId: string | undefined,
-): boolean {
-  if (effectiveRrId === undefined) return false;
-  let lastUserIdx = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "user") { lastUserIdx = i; break; }
-  }
-  return messages.some((m, i) =>
-    m.role === "agent" && m.approvalRef !== undefined &&
-    (m.rrId === effectiveRrId || (m.rrId === undefined && i >= lastUserIdx)),
-  );
-}
