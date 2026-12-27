@@ -87,22 +87,18 @@ const retryReadUrl = (): string => {
   return call[0] as string;
 };
 
-/** Read the seeded conversation's saved snapshot; fails visibly when the save has not landed. */
-async function readPersistedSnapshot(): Promise<{ messages: Array<{ id?: string; text?: string; serverMessageId?: string; serverTime?: string }> }> {
-  const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
-  if (!keys) throw new Error("key derivation unavailable in test environment");
-  const raw = localStorage.getItem(keys.snapshot);
-  expect(raw).not.toBeNull();
-  return JSON.parse(raw!) as { messages: Array<{ id?: string; text?: string; serverMessageId?: string; serverTime?: string }> };
-}
-
-/** The raw stored object (top-level field assertions the projected view does not carry). */
+/** The raw stored object; fails visibly when the save has not landed. */
 async function readRawPersistedSnapshot(): Promise<Record<string, unknown>> {
   const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!keys) throw new Error("key derivation unavailable in test environment");
   const raw = localStorage.getItem(keys.snapshot);
   expect(raw).not.toBeNull();
   return JSON.parse(raw!) as Record<string, unknown>;
+}
+
+/** The projected message view over the raw stored object. */
+async function readPersistedSnapshot(): Promise<{ messages: Array<{ id?: string; text?: string; serverMessageId?: string; serverTime?: string }> }> {
+  return (await readRawPersistedSnapshot()) as { messages: Array<{ id?: string; text?: string; serverMessageId?: string; serverTime?: string }> };
 }
 
 /** Monotonic RFC3339 timestamps: HH:00:00 + i seconds, unique across any count. */
@@ -595,8 +591,12 @@ it("IT-CONSOLE-425-001: a truncated page whose keys are ALL known is zero-delta 
   expect(screen.getByText("live part one")).toBeInTheDocument();
   expect(screen.queryByText("recorded copy of the user turn (must skip)")).not.toBeInTheDocument();
   expect(screen.queryByText("recorded copy of live part one (must skip)")).not.toBeInTheDocument();
-  // Zero-delta: no seam marker labeled the boundary; the note still renders.
+  // Zero-delta: no seam marker labeled the boundary (pinned on the
+  // persisted form — a wording change to the marker text cannot pass the
+  // cell vacuously); the note still renders.
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
+  const persisted001 = await readRawPersistedSnapshot();
+  expect((persisted001.messages as Array<{ resyncMarker?: boolean }>).some((m) => m.resyncMarker === true)).toBe(false);
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
 });
 
@@ -634,7 +634,7 @@ it("IT-CONSOLE-425-003: the strip's exact boundary — unknown.length === append
   const appended = persisted.messages.filter((m) => (m.text ?? "").startsWith("boundary tail turn"));
   expect(appended.every((m) => m.serverMessageId !== undefined && m.serverTime !== undefined)).toBe(true);
   const maxSavedTime = persisted.messages.reduce((max, m) => ((m.serverTime ?? "") > max ? m.serverTime! : max), "");
-  expect(maxSavedTime).toBe("2026-12-21T10:00:07Z");
+  expect(maxSavedTime).toBe(monotonicTime(7, 10));
 });
 
 it("IT-CONSOLE-425-004: the fetch-only bound — a full snapshot re-FETCHES the withheld events every mount but renders none of them", async () => {
@@ -707,6 +707,10 @@ it("IT-CONSOLE-425-008: the explicit clear drops the gap marker — the successo
   fireEvent.click(screen.getByRole("button", { name: /new conversation/i }));
   fireEvent.click(screen.getByRole("button", { name: /clear history/i }));
   await waitFor(() => expect(screen.queryByText("Recorded progress incomplete")).not.toBeInTheDocument());
+  await settleResync();
+  // The explicit clear DISCARDS the drawer — the CONVERSATION-keyed
+  // snapshot is gone, the marker with it.
+  expect(localStorage.getItem((await deriveChatHistoryKeys(SCOPE, CONVERSATION))!.snapshot)).toBeNull();
 });
 
 it("IT-CONSOLE-425-009: the strip's off-by-one boundary — budget+1 withholds EXACTLY ONE event and strips ALL kept pairs (the >-vs->= companion probe)", async () => {

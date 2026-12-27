@@ -3437,7 +3437,10 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
 
   it("UT-CONSOLE-425-003: restore-side count-cap eviction prefers SERVER-KEYED messages too — reader and drawer discovery share the trim window", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    const originals = Array.from({ length: 40 }, (_, i) => msg007({ id: `r-orig-${i}`, text: `r orig ${i}`, timestamp: i }));
+    // The oldest keyless original carries an rrId: the discovery's shared
+    // trim must RETAIN it (pre-fix newest-N dropped the oldest originals,
+    // so the drawer lookup found no match).
+    const originals = Array.from({ length: 40 }, (_, i) => msg007({ id: `r-orig-${i}`, text: `r orig ${i}`, timestamp: i, ...(i === 0 ? { rrId: "rr-shared-window" } : {}) }));
     const keyed = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 25 }, (_, i) => msg007({ id: `r-keyed-${i}`, text: `r keyed ${i}`, timestamp: 100 + i, serverMessageId: `mid-r-${i}`, serverTime: VALID_TIME }));
     write007(base007([...originals, ...keyed], { stitchingProvenance: "bridge" }));
     const restored = store.load();
@@ -3450,6 +3453,9 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(restoredIds.has(`r-keyed-${keyed.length - 1}`)).toBe(true);
     expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     expect(restored!.stitchingProvenance).toBe("bridge");
+    // The drawer discovery sees the SAME retained window: the rrId on the
+    // oldest surviving original matches.
+    expect(discoverDrawerByRrId(storage, keys, "rr-shared-window", now)).toEqual({ outcome: "drawer", drawer: { key: keys.snapshot, conversationId: CONVERSATION_A, savedAt: now } });
   });
 
   it("UT-CONSOLE-425-004: the byte loop's oversized-paste boundary — a keyless entry ALONE over the cap truncates in place; at or under the cap the preference keeps it intact", () => {
