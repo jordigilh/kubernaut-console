@@ -201,8 +201,11 @@ build_bearer_kubeconfig() {
   fi
   # Sanity check the BUILT kubeconfig: a view that served no cluster
   # leaves nothing to probe. Its own message, distinct from the pipeline
-  # error above; the sanity jq's own diagnostics are captured too (an
-  # unparseable build reports jq's parse error, not a bare label).
+  # error above; the file is truncated first so a non-fatal pipeline
+  # warning cannot leak into the sanity message; the sanity jq's own
+  # diagnostics are captured too (an unparseable build reports jq's
+  # parse error, not a bare label).
+  : > "${BUILD_STDERR_FILE}"
   if ! jq -er '.clusters[0].cluster.server // empty' "${BEARER_KUBECONFIG}" >/dev/null 2>>"${BUILD_STDERR_FILE}"; then
     echo "::error::deny persona preflight: the built bearer-only kubeconfig carries no cluster server (sanity check; stderr: '$(cat "${BUILD_STDERR_FILE}")') — cannot probe the writer posture" >&2
     exit 1
@@ -247,6 +250,10 @@ if [[ "${WHOAMI_CODE}" -ne 0 ]]; then
   echo "::error::deny persona preflight: whoami attribution probe errored (exit ${WHOAMI_CODE}, stderr: '${WHOAMI_STDERR}') — a tool failure is a preflight failure, never a silent pass" >&2
   exit 1
 fi
+# Truncate the stderr file before the jq read: kubectl already left its
+# (empty-on-success) stderr there, and the no-username branch's message
+# must carry only the jq diagnostics, not stale kubectl output.
+: > "${WHOAMI_STDERR_FILE}"
 WHOAMI_USER="$(jq -er '.status.userInfo.username // empty' <<<"${WHOAMI_OUT}" 2>>"${WHOAMI_STDERR_FILE}")" || {
   echo "::error::deny persona preflight: whoami payload carries no username (payload: '${WHOAMI_OUT}', stderr: '$(cat "${WHOAMI_STDERR_FILE}")') — the refusal cannot be attributed, never assumed" >&2
   exit 1

@@ -173,7 +173,7 @@ fi
   echo "stub kubectl: KUBECONFIG is not a file: ${KUBECONFIG}" >&2
   exit 3
 }
-grep -qE "\"(token|username|password)\"\\s*:|client-certificate|client-key|\"exec\"\\s*:" "${KUBECONFIG}" 2>/dev/null
+grep -qE "\"(token|username|password)\"[[:space:]]*:|client-certificate|client-key|\"exec\"[[:space:]]*:" "${KUBECONFIG}" 2>/dev/null
 _grep_st=$?
 if [[ $_grep_st -eq 0 ]]; then
   echo "stub kubectl: bearer-only kubeconfig carries client credential keys: ${KUBECONFIG}" >&2
@@ -182,6 +182,16 @@ elif [[ $_grep_st -gt 1 ]]; then
   echo "stub kubectl: cannot inspect the bearer-only kubeconfig (grep exit ${_grep_st}): ${KUBECONFIG}" >&2
   exit 3
 fi
+# Retention pin: stripping credentials must not strip the cluster — the
+# bearer kubeconfig keeps the hub server and CA or the probe dials nothing.
+grep -q "\"server\"" "${KUBECONFIG}" 2>/dev/null || {
+  echo "stub kubectl: bearer-only kubeconfig lost the hub server: ${KUBECONFIG}" >&2
+  exit 3
+}
+grep -q "certificate-authority-data" "${KUBECONFIG}" 2>/dev/null || {
+  echo "stub kubectl: bearer-only kubeconfig lost the hub CA: ${KUBECONFIG}" >&2
+  exit 3
+}
 token_ok=0
 token_val=""
 while [[ $# -gt 0 ]]; do
@@ -390,9 +400,11 @@ run_case() {
   shift
   rm -f "$STDIN_LOG" "$KCTL_CFGVIEW_LOG" "$KCTL_CANI_LOG" "$KCTL_WHOAMI_LOG"
   local out code
-  # -u keeps the parent shell from leaking LIVE_E2E_DENY_* into cases that
-  # pin the unset/empty-env failure; each case supplies them via envs.
-  out="$(env -u LIVE_E2E_DENY_USERNAME -u LIVE_E2E_DENY_PASSWORD -u LIVE_E2E_DENY_CLIENT_SECRET "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
+  # -u keeps the parent shell from leaking LIVE_E2E_DENY_* and the per-case
+  # stub modes into cases that pin the unset/empty-env failure or rely on a
+  # stub default; each case supplies its own via envs. KCTL_EXPECT_HUB_KUBECONFIG
+  # is deliberately NOT scrubbed — it is the harness-level wiring pin.
+  out="$(env -u LIVE_E2E_DENY_USERNAME -u LIVE_E2E_DENY_PASSWORD -u LIVE_E2E_DENY_CLIENT_SECRET -u KCTL_CANI -u KCTL_WHOAMI -u KCTL_WHOAMI_OVERRIDE -u KCTL_CFGVIEW -u KCTL_EXPECT_TOKEN "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
   code=$?
   local ok=1
   [[ "$code" -eq "$expected" ]] || ok=0
@@ -530,7 +542,7 @@ run_case "can-i yes (writer leak)" 1 "reader-ONLY" -- \
 # 9. can-i answers no with exit 1 → the happy refusal; preflight PASSES.
 #    KCTL_EXPECT_TOKEN pins that the can-i probe forwards the exact JWT
 #    the curl stub served (F3).
-run_case "can-i no (refusal)" 0 "reader-only (create refused) — attributed as ${LIVE_E2E_DENY_USERNAME:-reader-user}" -- \
+run_case "can-i no (refusal)" 0 "reader-only (create refused) — attributed as reader-user" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 10. can-i tool error (garbage stdout, exit 2) → fail-closed; a non-auth
@@ -661,6 +673,13 @@ run_case "metachar persona name accepted" 0 "M-10 will run" -- \
   KCTL_CANI=no KCTL_WHOAMI=ok KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 run_case "metachar persona glob-near-miss rejected" 1 "not positively attributable to the deny persona" -- \
   LIVE_E2E_DENY_USERNAME="reader-*user" KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="reader-XYZuser" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+# The PREFIX-arm near-miss: an unquoted '*:"reader-*user"' would glob-match
+# 'keycloak:reader-XYZuser' and wrongly accept — the quoted case pattern
+# must reject it (the bare-arm cell above does not cover this arm).
+run_case "metachar prefix-arm near-miss rejected" 1 "not positively attributable to the deny persona" -- \
+  LIVE_E2E_DENY_USERNAME="reader-*user" KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="keycloak:reader-XYZuser" \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
