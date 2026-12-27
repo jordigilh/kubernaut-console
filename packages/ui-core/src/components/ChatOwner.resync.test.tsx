@@ -7,7 +7,7 @@ import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, CHAT_HISTORY_MAX_MESSAGES, type ChatHistoryScope } from "../lib/chat-history-store";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
 import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT, SESSION_EVENTS_PATH } from "../console/session-transcript-read";
-import { RESYNC_TAIL_RETRY } from "../hooks/useChat";
+import { RESYNC_TAIL_RETRY, RESYNC_WALK_MAX_PAGES } from "../hooks/useChat";
 
 // IT-CONSOLE-402-011.. — the #402 plan §4 orchestration cells. Control
 // objectives: AC-6 (fail-closed), AC-12, ASVS V4. The named line-level
@@ -899,4 +899,299 @@ it("IT-CONSOLE-402-034: a restored conversation already at the cap appends NOTHI
   for (const original of originals) {
     expect(persistedIds.has(original.id)).toBe(true);
   }
+});
+
+// ─── #466: the backward walk ────────────────────────────────────────────────
+// Control objectives: AU-2/AU-3 (audit-trail fidelity of recovered history),
+// AC-6 (exact-key stitching in either completeness), SOC2 CC6.1 (honest
+// rendering of unavailable history). Option A (owner ruling 2026-12-27): a
+// failed walk's retained stamps bury the un-walked remainder below the next
+// mount's floor; the marker is the honest standing note.
+
+/** A per-URL transcript server: the first read answers page1, cursor reads
+ * answer the successor pages in order (repeating the last when exhausted). */
+const walkServer = (pages: Array<(url: string) => Response>) =>
+  transcriptRouteStub((id, url) => {
+    const isCursorRead = url.includes("cursor=");
+    const index = fetchMock.mock.calls.filter(([u]) => String(u).includes("cursor=")).length;
+    const page = isCursorRead ? (pages[index] ?? pages[pages.length - 1]!) : pages[0]!;
+    void id;
+    return page(url);
+  });
+
+const seedBridge = (count: number) => seedSnapshot({
+  stitchingProvenance: "bridge",
+  messages: Array.from({ length: count }, (_, i) => ({
+    id: `m-${i}`, role: "user" as const, text: `restored turn ${i}`, timestamp: i + 1,
+    serverMessageId: `mid-orig-${i}`, serverTime: monotonicTime(i),
+  })),
+});
+
+it("IT-CONSOLE-466-001: the walk descends by the page's FIRST WIRE EVENT (not the time sort) and a fully-recovered window renders NO note (kubernaut#2952)", async () => {
+  // Named defects: (a) the un-walked cut renders as permanently incomplete;
+  // (b) a time-sorted cursor stalls the walk — the top page's first wire
+  // event is time-NEWER than its second, so the time sort would pick the
+  // wrong descent key.
+  await seedBridge(2);
+  const topPage = () => jsonResponse(apiPage({
+    completeness: "truncated",
+    events: [
+      apiEvent({ message_id: "mid-9", time: "2026-12-21T10:00:00Z", text: "top turn nine" }),
+      apiEvent({ message_id: "mid-cut-1", time: "2026-12-21T09:00:00Z", text: "cut turn one" }),
+    ],
+  }));
+  const walkedPage = () => jsonResponse(apiPage({
+    completeness: "complete",
+    events: [apiEvent({ message_id: "mid-cut-2", time: "2026-12-21T08:00:00Z", text: "cut turn two" })],
+  }));
+  fetchMock.mockImplementation(walkServer([topPage, walkedPage]));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("cut turn two")).toBeInTheDocument());
+  await settleResync();
+  // Exactly one walk page, descended by the FIRST wire event.
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  const walkUrl = fetchMock.mock.calls[1]![0] as string;
+  expect(walkUrl).toContain("cursor=mid-9");
+  expect(walkUrl).toContain(`after=${encodeURIComponent(monotonicTime(1))}`);
+  expect(screen.getByText("cut turn one")).toBeInTheDocument();
+  // Fully recovered: no incomplete note, no sticky marker.
+  expect(screen.queryByText("Recorded progress incomplete")).not.toBeInTheDocument();
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined();
+});
+
+it("IT-CONSOLE-466-002: a mid-walk 404 not_found is the honest limit — the collected pages merge with stamps, the note renders, and the marker persists across remount (Option A)", async () => {
+  await seedBridge(2);
+  const topPage = () => jsonResponse(apiPage({
+    completeness: "truncated",
+    events: [apiEvent({ message_id: "mid-gap", text: "restart-lost tail" })],
+  }));
+  const notFound = () => jsonResponse({ state: "not_found", message: "gone" }, 404);
+  fetchMock.mockImplementation(walkServer([topPage, notFound]));
+  const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("restart-lost tail")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  const persisted = await readPersistedSnapshot();
+  const appended = persisted.messages.find((m) => m.text === "restart-lost tail");
+  expect(appended?.serverMessageId).toBe("mid-gap"); // stamps retained (uncapped arm)
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
+  first.unmount();
+  // Remount: the advanced floor serves a complete zero-delta page; the note
+  // STILL renders from the persisted marker (M-6 carry).
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+});
+
+it("IT-CONSOLE-466-003: mid-walk failing exits — the per-page smaller-tail retry continues the walk; a failed retry sets the marker; a capped co-fire strips and sets none; a zero-delta failure sets none", async () => {
+  // (a) 503 then a successful smaller-tail retry: the walk continues and the
+  // retried page counts once against the cap.
+  await seedBridge(2);
+  const topPage = () => jsonResponse(apiPage({
+    completeness: "truncated",
+    events: [apiEvent({ message_id: "mid-a", text: "walked top event" })],
+  }));
+  const unavailable = () => jsonResponse({ state: "unavailable" }, 503);
+  const retried = () => jsonResponse(apiPage({
+    completeness: "complete",
+    events: [apiEvent({ message_id: "mid-a-done", text: "retried completion" })],
+  }));
+  fetchMock.mockImplementation(walkServer([topPage, unavailable, retried]));
+  const armA = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("retried completion")).toBeInTheDocument());
+  await settleResync();
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  const retryUrl = fetchMock.mock.calls[2]![0] as string;
+  expect(retryUrl).toContain("cursor=mid-a");
+  expect(retryUrl).toContain(`tail=${RESYNC_TAIL_RETRY}`);
+  expect(screen.queryByText("Recorded progress incomplete")).not.toBeInTheDocument();
+  armA.unmount();
+
+  // (b) A failed retry: stamps retained + the marker persisted.
+  sessionStorage.clear();
+  localStorage.clear();
+  await seedBridge(2);
+  fetchMock.mockImplementation(walkServer([topPage, unavailable, unavailable]));
+  const armB = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("walked top event")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
+  armB.unmount();
+
+  // (c) A capped co-fire: the R7 strip preserves the floor — NO marker.
+  sessionStorage.clear();
+  localStorage.clear();
+  await seedCappedTailScenario(CHAT_HISTORY_MAX_MESSAGES - 10, 30, "wcap");
+  const armC = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("wcap tail turn 29")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  const cappedRaw = await readRawPersistedSnapshot();
+  expect(cappedRaw.historyIncomplete).toBeUndefined();
+  const cappedAppended = (cappedRaw.messages as Array<{ text?: string; serverMessageId?: string }>).filter((m) => (m.text ?? "").startsWith("wcap tail turn"));
+  expect(cappedAppended.every((m) => m.serverMessageId === undefined)).toBe(true);
+  armC.unmount();
+
+  // (d) A zero-delta failing walk: nothing merged, nothing buried — no
+  // marker; the per-mount note renders.
+  sessionStorage.clear();
+  localStorage.clear();
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [{ id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-zd", serverTime: "2026-12-21T09:30:00Z" }],
+  });
+  fetchMock.mockImplementation(walkServer([
+    () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-zd", text: "known copy" })] })),
+    unavailable,
+    unavailable,
+  ]));
+  const armD = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await settleResync();
+  expect(screen.queryByText("known copy")).not.toBeInTheDocument();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined();
+  armD.unmount();
+});
+
+it("IT-CONSOLE-466-004: bounded-walk arms — the page cap stops the walk with the marker set; the no-progress guard exits instead of looping", async () => {
+  // (a) The page cap: a TINY-UNKNOWN server (one new event per page, always
+  // truncated — full pages would hit the budget shortcut first, the capped
+  // arm). Uncapped: 25 × 1 ≤ the budget at restored=2.
+  await seedBridge(2);
+  const tinyPages: Array<(url: string) => Response> = [() => jsonResponse(apiPage({
+    completeness: "truncated",
+    events: [apiEvent({ message_id: "mid-tiny-0", text: "tiny turn 0" })],
+  }))];
+  for (let i = 1; i < RESYNC_WALK_MAX_PAGES; i++) {
+    tinyPages.push(() => jsonResponse(apiPage({
+      completeness: "truncated",
+      events: [apiEvent({ message_id: `mid-tiny-${i}`, text: `tiny turn ${i}`, time: monotonicTime(i) })],
+    })));
+  }
+  fetchMock.mockImplementation(walkServer(tinyPages));
+  const armA = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText(`tiny turn ${RESYNC_WALK_MAX_PAGES - 1}`)).toBeInTheDocument());
+  await settleResync();
+  // Bounded: the first read + at most RESYNC_WALK_MAX_PAGES - 1 walk pages,
+  // per effect run (StrictMode may double-run the aborted first run).
+  const cursorCallsA = fetchMock.mock.calls.filter(([u]) => String(u).includes("cursor=")).length;
+  expect(cursorCallsA).toBeLessThanOrEqual(2 * (RESYNC_WALK_MAX_PAGES - 1));
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
+  armA.unmount();
+
+  // (b) The no-progress guard: a page re-serving the previous cursor's
+  // event as its first ends the walk (uncapped: the marker sets).
+  sessionStorage.clear();
+  localStorage.clear();
+  await seedBridge(2);
+  const stuckPage = () => jsonResponse(apiPage({
+    completeness: "truncated",
+    events: [apiEvent({ message_id: "mid-stuck", text: "stuck turn" })],
+  }));
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(walkServer([stuckPage, stuckPage]));
+  const armB = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("stuck turn")).toBeInTheDocument());
+  await settleResync();
+  // The guard fires at the no-progress candidate: one walk page per effect
+  // run (StrictMode doubles the aborted first run), never a loop.
+  const cursorCallsB = fetchMock.mock.calls.filter(([u]) => String(u).includes("cursor=")).length;
+  expect(cursorCallsB).toBeLessThanOrEqual(2);
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
+  armB.unmount();
+});
+
+it("IT-CONSOLE-466-005: pre-change mode — a COMPLETE walk keeps the recorded-append outcome and stamps (mode escalation); a failing walk still retains stamps and sets the marker", async () => {
+  // (a) Complete walk.
+  await seedSnapshot();
+  fetchMock.mockImplementation(walkServer([
+    () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-pc-1", text: "prechange top" })] })),
+    () => jsonResponse(apiPage({ completeness: "complete", events: [apiEvent({ message_id: "mid-pc-2", text: "prechange walked", time: "2026-12-21T09:00:00Z" })] })),
+  ]));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("prechange walked")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress added")).toBeInTheDocument();
+  const persisted = await readPersistedSnapshot();
+  const appended = persisted.messages.find((m) => m.text === "prechange walked");
+  expect(appended?.serverMessageId).toBe("mid-pc-2");
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined();
+
+  // (b) Failing walk: stamps retained (escalation must survive) + marker.
+  sessionStorage.clear();
+  localStorage.clear();
+  await seedSnapshot();
+  const unavailable = () => jsonResponse({ state: "unavailable" }, 503);
+  fetchMock.mockImplementation(walkServer([
+    () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-pc-3", text: "prechange fail top" })] })),
+    unavailable,
+    unavailable,
+  ]));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("prechange fail top")).toBeInTheDocument());
+  await settleResync();
+  const persistedB = await readPersistedSnapshot();
+  const appendedB = persistedB.messages.find((m) => m.text === "prechange fail top");
+  expect(appendedB?.serverMessageId).toBe("mid-pc-3");
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
+});
+
+it("IT-CONSOLE-466-006: unmount mid-walk aborts the fetch chain — nothing commits and the resync never settles", async () => {
+  await seedBridge(2);
+  let releaseWalk: ((r: Response) => void) | undefined;
+  fetchMock.mockImplementation(walkServer([
+    () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-u", text: "unmount top" })] })),
+    () => new Promise<Response>((resolve) => { releaseWalk = resolve; }),
+  ]));
+  const mounted = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  mounted.unmount();
+  const callsAtUnmount = fetchMock.mock.calls.length;
+  await act(async () => { releaseWalk!(jsonResponse(apiPage({ completeness: "complete", events: [apiEvent({ message_id: "mid-u2", text: "must not render" })] }))); });
+  await settleResync();
+  expect(fetchMock.mock.calls.length).toBe(callsAtUnmount); // no further pages
+  expect(document.body.textContent ?? "").not.toContain("must not render");
+  expect(document.body.textContent ?? "").not.toContain("unmount top");
+});
+
+it("IT-CONSOLE-466-007: the unload flush's marker authority is the hook's SYNCHRONOUS ref, not the stored value (riding 1)", async () => {
+  // Named defect (riding 1): the flush previously OMITTED historyIncomplete,
+  // so the store carried the STALE stored value — a tab closed before the
+  // save effect landed would persist stamped walk appends with no marker
+  // (burial without a note). The stale-stored state is simulated by writing
+  // the raw snapshot WITHOUT the marker after the merge: the flush must
+  // re-stamp it from the ref (pre-fix: the omit-carry preserved the stale
+  // absence; post-fix: the explicit ref pass restores it).
+  await seedBridge(2);
+  const unavailable = () => jsonResponse({ state: "unavailable" }, 503);
+  fetchMock.mockImplementation(walkServer([
+    () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-fl", text: "flush fail top" })] })),
+    unavailable,
+    unavailable,
+  ]));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("flush fail top")).toBeInTheDocument());
+  await settleResync();
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
+  // Simulate the stale stored value (the save effect has not landed the
+  // marker — the interleave window's observable).
+  const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys) throw new Error("key derivation unavailable in test environment");
+  const stale = JSON.parse(localStorage.getItem(keys.snapshot)!) as Record<string, unknown>;
+  delete stale.historyIncomplete;
+  localStorage.setItem(keys.snapshot, JSON.stringify(stale));
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined();
+  // The pagehide flush writes the marker from the ref.
+  fireEvent(window, new Event("pagehide"));
+  await waitFor(async () => {
+    expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
+  });
+  const persisted = await readPersistedSnapshot();
+  const appended = persisted.messages.find((m) => m.text === "flush fail top");
+  expect(appended?.serverMessageId).toBe("mid-fl"); // the stamped appends persisted
 });

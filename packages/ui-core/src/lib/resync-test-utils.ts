@@ -58,13 +58,14 @@ export const expectedReadUrl = (session: string): string =>
  * duplicated between the history and resync suites — one definition now).
  * The factory returns the FULL Response (status codes and bodies are the
  * caller's — a 200 page or a 503 envelope alike): the transcript route
- * decodes the percent-encoded path segment and hands it to the factory;
+ * decodes the percent-encoded path segment and hands the RAW URL to the
+ * factory (#466: walk cells discriminate pages by the cursor query);
  * ANYTHING else 404s visibly so stray requests surface in cell failures.
  * The echo is deliberately id-agnostic — wrong-session discrimination
  * lives in each cell's expectedReadUrl assertion. */
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-export const transcriptRouteStub = (respond: (sessionId: string) => Response) =>
+export const transcriptRouteStub = (respond: (sessionId: string, url: string) => Response) =>
   async (url: string): Promise<Response> => {
     // Composed from the adapter's pinned route constant and ANCHORED
     // end-or-query (gate rounds: a bare prefix match let both sibling
@@ -88,7 +89,7 @@ export const transcriptRouteStub = (respond: (sessionId: string) => Response) =>
     } catch {
       return jsonResponse({ state: "not_found" }, 404);
     }
-    return respond(sessionId);
+    return respond(sessionId, String(url));
   };
 
 /** #402: save-stub-restore for the Element.prototype scroll methods used by
