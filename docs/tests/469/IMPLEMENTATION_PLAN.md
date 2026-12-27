@@ -182,10 +182,13 @@ the helper change at its nightly cadence (not PR-gated by design).
   the conflict. #457's `.last()` marker-scoping limit is 406-branch
   territory and stays out of this slice.
 
-## §6 REFACTOR phase
+## §6 REFACTOR phase — EXECUTED
 
-The batch's delta is one constant, the #73 mechanism hardening of two
-probe bodies, contract comments, and one new spec. REFACTOR runs as its
-own pass after GREEN; if no behavior-identical restructuring target
-exists, that verdict is recorded here (the anti-slop gate on a ~60-line
-delta).
+The twin `toPass`+`.count()` bodies the fix batch grew across the two
+boolean probes folded into one named predicate, `pollUntilPresent`
+(behavior-identical; the #73 rationale lives there once; the probes keep
+their abstention contracts and locator-specific notes). Cells 3/3 green
+after the fold (4.4s/4.4s/10.4s). `waitForNoActionButton` is
+deliberately NOT folded: it rethrows on timeout (void contract) while
+the probes abstain `false` — a different function contract, not a
+duplicate. Commit `ccb9f6f`.
