@@ -497,7 +497,7 @@ chat popover**, replacing the bottom-overlay dock composition:
    **RAR approval cards** render in the independent review shell
    (`screen-contracts.md`; `chat-parity-inventory.md`) — never inside the
    conversation in either mount.
-   **#406 amendment (2026-12-24, approval surface split):** the RAR
+   The **#406 amendment (2026-12-24, approval surface split):** the RAR
    approval action surface on the panel is the **permission-gated side
    card** — rendered by the presenter OUTSIDE the transcript, fed solely
    by the authoritative `kubernaut_get_approval_request` read (a denied

@@ -1334,7 +1334,7 @@
   box-shadow: inset 2px 0 0 var(--kn-chat-accent-strong);
 }
 
-/* #406: the permission-gated approval SIDE CARD — the action surface,
+/* The permission-gated approval SIDE CARD — the action surface,
    rendered by the presenter OUTSIDE the transcript (below the messages
    region), fed solely by the verified
    kubernaut_get_approval_request read. RAR-08/NAV-04: a denied read never
@@ -1345,7 +1345,7 @@
   padding: 0 0.75rem;
 }
 
-/* #406: the transcript's ONLY approval surface — a durable lightweight
+/* The transcript's ONLY approval surface — a durable lightweight
    REFERENCE MARKER. Inert by construction: no actions, no links; the
    candidate ref is verified against the authoritative approvals read
    before any action surface (the side card) appears. Scoped under .kn-chat

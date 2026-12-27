@@ -7,13 +7,13 @@ import {
 } from "./approval-ref";
 import type { ApprovalListItem } from "./approval-review";
 
-// Control objectives (kubernaut-console#406): ASVS V4.1/V5.1 — the
+// Control objectives: ASVS V4.1/V5.1 — the
 // approval_ref candidate is UNTRUSTED INPUT (forward-only legacy sessions
-// keep the model-authored rr_id hint forever, kubernaut#2909) and every
+// keep the model-authored rr_id hint forever) and every
 // candidate must be verified against the authoritative approvals read
 // before it backs any link; FedRAMP AU-2/AU-3 — verification asserts
 // EXISTENCE only, never decision attribution (owner-accepted adjacency
-// residual, kubernaut#2903 GAP 2).
+// residual).
 
 function listItem(parentRequestId: string | null, id: string): ApprovalListItem {
   return {
@@ -61,7 +61,7 @@ describe("verifyApprovalRefAgainstApprovalsList", () => {
   });
 
   it("UT-CONSOLE-406-014: multiple matches still verify (existence is the claim); the pick is read-order navigation only, never attribution", () => {
-    // The owner-accepted adjacency residual (kubernaut#2903 GAP 2): a
+    // The owner-accepted adjacency residual: a
     // matching approval establishes the approval EXISTS — NOT that it
     // belongs to this decision. No cross-source join disambiguates here.
     const items = [listItem("rr-1", "rar-first"), listItem("rr-1", "rar-second")];

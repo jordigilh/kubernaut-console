@@ -17,7 +17,7 @@ export function isInvestigationEngaged(messages: ChatMessage[]): boolean {
   return messages.some(
     (m) =>
       m.role === "agent" &&
-      // #406: the approval reference marker (not the card — the transcript
+      // The approval reference marker (not the card — the transcript
       // no longer carries one) still marks the turn as investigation-engaged.
       ((m.workflowOptions?.length ?? 0) > 0 || !!m.rca || !!m.approvalRef),
   );

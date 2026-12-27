@@ -1614,7 +1614,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       fireEvent.change(input, { target: { value: "investigate redis" } });
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     });
-    // #406: the permission-gated side card renders from the verified read;
+    // The permission-gated side card renders from the verified read;
     // the transcript carries only the inert marker.
     await waitFor(() => expect(screen.getByTestId("approval-side-card")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument());
@@ -1637,7 +1637,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     // was recorded; the pending guard holds the RAR).
     expect(approveCalls).toHaveLength(1);
 
-    // The re-read resolves with the v2 payload. #406: the side card and
+    // The re-read resolves with the v2 payload. The side card and
     // the token cache are written TOGETHER (the cache can never hold a
     // binding the reviewer is not looking at) — the card is replaced with
     // the v2 content the next decision will bind to. The refusal provably

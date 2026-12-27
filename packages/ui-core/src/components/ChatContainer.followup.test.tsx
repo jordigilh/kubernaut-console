@@ -123,7 +123,7 @@ const buildStubOwner = (overrides: Record<string, unknown>) => {
     programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
     cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
     showRawThinking: false, handleToggleRawThinking: () => {},
-    // #406: the presenter reads the permission-gated side-card fields (the
+    // The presenter reads the permission-gated side-card fields (the
     // approvalDenied banner was retired with the in-transcript card).
     sideCardApproval: null, sideCardResolution: undefined,
     handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},

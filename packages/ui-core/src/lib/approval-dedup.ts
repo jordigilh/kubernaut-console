@@ -28,7 +28,7 @@ import type { ChatMessage } from "../hooks/useChat";
  *
  * `rarName` remains a fallback lookup for messages that never had `rrId`
  * attached to them (predates rrId being set, or came from a source that
- * doesn't set it). #406: the convergence key is the approval reference
+ * doesn't set it). The convergence key is the approval reference
  * MARKER (`approvalRef.ref` — the live-rar candidate is the RAR name);
  * the transcript never carries the approval card itself.
  *
@@ -50,7 +50,7 @@ export function findApprovalMessageIndex(
 }
 
 /**
- * #295 → #406: the watchdog-disarm predicate — an approval MARKER already
+ * The watchdog-disarm predicate — an approval MARKER already
  * rendered for this RR (either path: the SSE approval_request artifact or
  * the status-replay fetch). An rrId-less marker also counts (the SSE merge
  * target only lacks rrId when no rr_update/artifact event hit it) but ONLY

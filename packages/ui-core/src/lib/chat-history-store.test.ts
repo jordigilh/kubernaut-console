@@ -464,7 +464,7 @@ describe("createChatHistoryStore", () => {
           targetDivergence: {} as never,
           verifyingStartedAt: 99,
           stabilizationWindow: 60,
-          // #406: the durable lightweight approval reference marker is the
+          // The durable lightweight approval reference marker is the
           // transcript's only approval surface — it is PERSISTED (inert,
           // candidate-only), unlike the actionable content above.
           approvalRef: { ref: "rar-1", source: "live-rar" },
@@ -475,13 +475,13 @@ describe("createChatHistoryStore", () => {
     });
     const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: unknown[]; interruptedAtSave: boolean };
     const saved = persisted.messages[0] as Record<string, unknown>;
-    // approvalRequest is absent by TYPE (ChatMessage no longer carries it,
-    // #406) — a fixture cannot set it, so a strip assertion for it would be
+    // approvalRequest is absent by TYPE (ChatMessage no longer carries it)
+    // — a fixture cannot set it, so a strip assertion for it would be
     // permanently vacuous; it is removed rather than kept untestable.
     for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
       expect(saved[stripped]).toBeUndefined();
     }
-    // #406: the marker persists (durable lightweight reference) while the
+    // The marker persists (durable lightweight reference) while the
     // actionable approval content above never does.
     expect(saved.approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
     expect(persisted.interruptedAtSave).toBe(true);
@@ -804,7 +804,7 @@ describe("restore-side projection (D7)", () => {
     }
   });
 
-  // #406: the approval reference marker is DURABLE transcript content —
+  // The approval reference marker is DURABLE transcript content —
   // it survives save/restore (validated), while a MALFORMED marker a
   // tampered snapshot might carry rejects fail-closed like every other
   // unvalidatable field. A restored marker is inert candidate-only text:

@@ -178,7 +178,7 @@ export function AgentBubble({ message, investigationStartTime, onExecuteWorkflow
         )}
 
         {hasApproval && (
-          // #406 (kubernaut#2903 GAP 2): the transcript's ONLY approval
+          // The transcript's ONLY approval
           // surface — a durable lightweight REFERENCE MARKER, never the
           // approval card. Inert by construction: no approval data, no
           // link, no actions. The ref is a CANDIDATE KEY ONLY; the

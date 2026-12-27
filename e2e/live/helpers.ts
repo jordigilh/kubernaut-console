@@ -222,7 +222,7 @@ export async function waitForPhaseLabel(
   await expect(page.locator(".kn-phase-label")).toHaveText(label, { timeout });
 }
 
-/** True once the #406 permission-gated approval side card is rendered (workflow requires human sign-off). */
+/** True once the permission-gated approval side card is rendered (workflow requires human sign-off). */
 export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
   try {
     await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout });
@@ -239,10 +239,10 @@ export async function approveIfRequested(page: Page): Promise<void> {
 }
 
 /**
- * True once the console renders the #406 permission-denied SYMPTOM — i.e.
+ * True once the console renders the permission-denied SYMPTOM — i.e.
  * AF's `/a2a/status` correctly reported `AwaitingApproval` with an
  * `approval_request_name`, the console correctly tried to fetch its details
- * via `kubernaut_get_approval_request`, but the call was denied. #406
+ * via `kubernaut_get_approval_request`, but the call was denied
  * (RAR-08/NAV-04): a denied user sees NO approval UI of any kind, so the
  * old `.kn-approval-denied` card is gone; the client-observable symptom is
  * now the transcript's inert reference marker (delivered by the live
@@ -300,14 +300,14 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
   if (await isApprovalDenied(page, 2_000)) {
-    // #406: the denied symptom is "marker visible, no Approve button". An
+    // The denied symptom is "marker visible, no Approve button". An
     // authorized persona passes through exactly that window between the
     // live approval_request artifact (marker) and the
     // kubernaut_get_approval_request read resolving (side card) — so
     // re-probe the side card with a fresh budget before declaring denial;
     // a slow (but successful) read must not read as an RBAC regression.
     if (await isApprovalRequested(page, 10_000)) return true;
-    // #406 (entry-ensemble MED): a RAR already decided by another approver
+    // A RAR already decided by another approver
     // shows the same marker/no-button shape as an RBAC denial — the
     // resolution line distinguishes them; never report a decided RAR as
     // an RBAC regression. (The file's isApprovalDenied try/catch probe

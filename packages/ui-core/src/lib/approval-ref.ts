@@ -1,17 +1,17 @@
-// #406 — the durable lightweight approval reference marker and its
+// The durable lightweight approval reference marker and its
 // console-side verification seam.
 //
-// Owner ruling (kubernaut#2903 GAP 2, 2026-12-21): the chat transcript
+// Design contract: the chat transcript
 // carries ONLY this marker for approvals — never the approval card, live or
 // resynced. The marker is a CANDIDATE KEY ONLY: every candidate must be
 // verified against the authoritative approvals read before it can back any
 // link or action surface (ASVS 7.x render-time access control; mandatory
 // permanent defense-in-depth).
 //
-// Forward-only legacy (kubernaut#2909 / PR #2931): sessions stored before
+// Forward-only legacy: sessions stored before
 // the server-grounded identity keep the model-authored rr_id hint forever,
 // so a session-approval-ref candidate is UNTRUSTED INPUT in every session —
-// post-#2909 sessions are verified exactly the same way, never trusted.
+// newer sessions are verified exactly the same way, never trusted.
 //
 // Accepted residual (owner-ruled, do not re-litigate): the marker carries
 // the session's ACTIVE RR identity; a matching approval establishes the
@@ -31,7 +31,7 @@ import type { ApprovalListItem } from "./approval-review";
  *   read that gates the permission-checked side card (a forbidden or
  *   missing read renders no approval UI at all).
  * - `session-approval-ref`: the session-events resync read's
- *   `payload.approval_ref` (pinned spec, kubernaut#2908 lineage) — the
+ *   `payload.approval_ref` (pinned spec) — the
  *   stored present_decision function call's rr_id argument. An OPTIONAL
  *   string; absent marker = no candidate. Verified against the approvals
  *   LIST read family by parent-request identity

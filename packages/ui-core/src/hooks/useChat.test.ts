@@ -2347,7 +2347,7 @@ describe("useChat", () => {
         expect(agentMsg?.approvalRef).toBeDefined();
       });
 
-      // #406: the transcript carries ONLY the candidate-key marker. The
+      // The transcript carries ONLY the candidate-key marker. The
       // full payload (confidence, evidence, review_token) is DISCARDED —
       // card content comes solely from the authoritative approvals read.
       const agentMsg = result.current.messages.find(m => m.role === "agent")!;

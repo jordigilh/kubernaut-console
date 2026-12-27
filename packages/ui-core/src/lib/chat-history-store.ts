@@ -237,7 +237,7 @@ export function projectRestoredMessage(value: HistorySnapshotMessage): HistorySn
   if (value.rrId !== undefined) out.rrId = value.rrId;
   if (value.recoverySignal !== undefined) out.recoverySignal = value.recoverySignal;
   if (value.rca !== undefined) out.rca = projectRca(value.rca); // validated sub-allowlist
-  // #406: the approval reference marker survives restore
+  // The approval reference marker survives restore
   // (validated above; inert, candidate-only content). Explicit {ref, source}
   // projection (D7, mirrors projectRca): extra keys on a tampered snapshot
   // marker never reach the restored message.
@@ -258,7 +258,7 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   }
   if (m.recoverySignal !== undefined && !(typeof m.recoverySignal === "string" && RECOVERY_SIGNALS.has(m.recoverySignal))) return false;
   if (m.rca !== undefined && !isRca(m.rca)) return false;
-  // #406: the approval reference marker — validated, non-actionable (a
+  // The approval reference marker — validated, non-actionable (a
   // tampered marker can only influence inert transcript text; it backs no
   // link or action without live verification against the approvals read).
   if (m.approvalRef !== undefined && !isApprovalRefMarker(m.approvalRef)) return false;
@@ -323,7 +323,7 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   // carry extra properties past the validated shape; only approved fields
   // belong at rest, not just on restore.
   if (message.rca !== undefined) out.rca = projectRca(message.rca);
-  // #406: persist the approval reference marker (durable lightweight
+  // Persist the approval reference marker (durable lightweight
   // reference — the transcript's only approval surface). Gated by
   // isApprovalRefMarker like the restore side: a runtime marker that fails
   // validation is DROPPED here, never persisted — an unvalidatable marker

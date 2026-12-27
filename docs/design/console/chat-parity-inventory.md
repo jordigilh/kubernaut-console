@@ -24,7 +24,7 @@ this inventory is the unblocked preparation.
    (`approvals.inbox` / `approvals.review`); decision widgets are not
    inserted in chat. Rows below mark approval-decision items
    **RELOCATED** and exclude them from the gap count.
-   **#406 completion (2026-12-24):** the approval surface split landed —
+    The **#406 completion (2026-12-24):** the approval surface split landed —
    the transcript now carries ONLY the durable `approval_ref` reference
    marker (never the card, live or resynced), and the action surface is a
    permission-gated side card on the investigation panel fed solely by the

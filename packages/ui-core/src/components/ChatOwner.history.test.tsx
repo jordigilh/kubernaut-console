@@ -303,7 +303,7 @@ it("IT-CONSOLE-167-009: tampered approvalRequest payload never becomes actionabl
   expect(remaining.messages).toEqual([{ id: "evil", role: "agent", text: "looks fine", timestamp: 1, approvalRequest: expect.any(Object) }]);
 });
 
-// #406: the approval reference marker is DURABLE transcript content — it
+// The approval reference marker is DURABLE transcript content — it
 // survives restore (validated, inert, candidate-only), while NO action
 // surface resurrects from the snapshot (AC-6/ASVS V4.1: presentation
 // visibility is never authorization; the side card renders only from a

@@ -13,7 +13,7 @@ function agentMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
   };
 }
 
-// #406: the convergence key is the approval reference MARKER — the
+// The convergence key is the approval reference MARKER — the
 // transcript never carries the approval card itself.
 function markerOf(ref: string): ApprovalRefMarker {
   return { ref, source: "live-rar" };

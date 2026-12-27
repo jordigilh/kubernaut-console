@@ -32,7 +32,7 @@ Confidence score: **0.85** (resync-read consumer does not exist yet — see §1.
 | 9 | Live e2e helpers | `e2e/live/helpers.ts`: `isApprovalRequested` keeps targeting the Approve button (now in the side card); the `.kn-approval-denied` detection helper is updated to the removed-surface reality (marker presence + no side card) | Live-lane parity; not run in this repo's CI gates |
 | 10 | Docs | ADR-014 Rev 1 rule 6 dated amendment note (approval surface split per #406: transcript marker + permission-gated panel side card); `chat-parity-inventory.md` + `screen-contracts.md` approval-card lines updated | Merge discipline: plans/ADRs stay current |
 
-**Out of scope:** #402's catch-up read adapter; RAR authorization semantics; the approvals page journey; kubernaut#2903 read scope; any cross-source join to "fix" the accepted adjacency residual.
+- **Out of scope:** #402's catch-up read adapter; RAR authorization semantics; the approvals page journey; kubernaut#2903 read scope; any cross-source join to "fix" the accepted adjacency residual.
 
 ### 1.1 RAR-keyed site rekey table (review finding 1 — blocking)
 

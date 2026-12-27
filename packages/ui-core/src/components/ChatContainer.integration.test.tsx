@@ -833,12 +833,13 @@ describe("Chat Integration", () => {
     }
   });
 
-  // AC-6/IR-4: Approval side-card wiring — the #406 split. The transcript
+  // AC-6/IR-4: Approval side-card wiring — the split surface. The transcript
   // carries ONLY the reference marker; the permission-gated side card is fed
   // by the authoritative kubernaut_get_approval_request read (status path),
-  // and the decision binds to the FETCHED review_token (kubernaut#2760).
+  // and the decision binds to the FETCHED review_token (the reviewed content
+  // the reviewer saw).
   /**
-   * #406 driver: the SSE stream delivers the live RR identity, the status
+   * Driver: the SSE stream delivers the live RR identity, the status
    * subscription replays AwaitingApproval + approval_request_name, and the
    * fetch mock answers kubernaut_get_approval_request with the RAR payload
    * (the read the side card and the decision binding come from).
@@ -912,7 +913,7 @@ describe("Chat Integration", () => {
       vi.advanceTimersByTime(600);
     });
 
-    // #406: the transcript carries ONLY the inert reference marker…
+    // The transcript carries ONLY the inert reference marker…
     await waitFor(() => {
       expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
       expect(screen.getByText("rar-rr-drift-xyz")).toBeInTheDocument();
@@ -931,7 +932,7 @@ describe("Chat Integration", () => {
     await act(async () => { vi.advanceTimersByTime(600); });
 
     // The decision forwarded the FETCHED reviewed-content binding — the
-    // read the reviewer saw (kubernaut#2760), never a stream-supplied token.
+    // read the reviewer saw, never a stream-supplied token.
     const approveCall = fetchMock.mock.calls.map((c) => {
       const body = JSON.parse(String((c[1] as RequestInit).body)) as { method?: string; params?: { name?: string; arguments?: Record<string, unknown> } };
       return body;
@@ -949,7 +950,7 @@ describe("Chat Integration", () => {
 
   });
 
-  // #406: the live SSE approval_request artifact alone (no AwaitingApproval
+  // The live SSE approval_request artifact alone (no AwaitingApproval
   // status metadata) renders ONLY the marker — no side card, no action
   // surface (named plan residual §1 row 2: the status path is the pickup
   // contract; the payload's review_token is no longer actionable).
@@ -1351,7 +1352,7 @@ describe("Chat Integration", () => {
       vi.advanceTimersByTime(600);
     });
 
-    // #406: the side card renders from the verified read
+    // The side card renders from the verified read
     await waitFor(() => {
       expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
     });
@@ -1379,7 +1380,7 @@ describe("Chat Integration", () => {
     // Reason field default is decision-neutral (ApprovalCard.tsx) — it feeds
     // whichever button gets clicked, so it must never presuppose "Approved".
     expect(body.params.arguments.reason).toContain("Reviewed by");
-    // kubernaut#2760: the decision binds to the FETCHED reviewed content.
+    // The decision binds to the FETCHED reviewed content.
     expect(body.params.arguments.review_token).toBe(reviewToken);
 
   });

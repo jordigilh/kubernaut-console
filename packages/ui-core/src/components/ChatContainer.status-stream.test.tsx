@@ -1909,7 +1909,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #406 (re-armed RAR): the side card's resolution must pair with the
+  // A re-armed RAR: the side card's resolution must pair with the
   // NEWEST marker for the RAR. A re-armed same-name RAR re-fires the
   // fetch, and the fresh pending card must stay decidable — turn 1's
   // resolution (stamped on turn 1's marker) must not disable turn 2's
@@ -2008,7 +2008,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #406 (re-armed RAR): the approval-fetch latch is released when the RR
+  // A re-armed RAR: the approval-fetch latch is released when the RR
   // leaves AwaitingApproval, so a re-entered AwaitingApproval (the re-arm)
   // re-fetches and the card reflects the CURRENT review_token.
   it("UT-CONSOLE-406-045: leaving AwaitingApproval releases the fetch latch — a re-entered AwaitingApproval re-fetches the RAR (fresh review_token)", async () => {
@@ -2075,7 +2075,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(approveCalls[0][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
   });
 
-  // #406 (same-turn re-arm): the status path can re-enter AwaitingApproval
+  // Same-turn re-arm: the status path can re-enter AwaitingApproval
   // for the SAME RAR within one chat turn — the operator decides, the RR
   // executes, and the server re-arms the same RAR for a fresh decision
   // round. The re-fetch's fresh read reports the request PENDING, but the
@@ -2169,7 +2169,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
   });
 
-  // #406 (fresh-read precedence, the decided direction): the precedence
+  // Fresh-read precedence, the decided direction: the precedence
   // only re-opens a card whose fresh read reports PENDING. A fresh read
   // confirming the request DECIDED (decided elsewhere during the
   // executing window — the marker carries no resolution) must render the
@@ -2242,7 +2242,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #406 (content precedence): the fresh read is the fresher SERVER
+  // Content precedence: the fresh read is the fresher SERVER
   // record; when it reports a DECIDED state it supplies BOTH
   // the offer state AND the content (decision + decided_by attribution),
   // even while the same-name marker still carries an earlier round's
@@ -2374,9 +2374,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #406: the read's own record renders for every DECIDED wire
+  // The read's own record renders for every DECIDED wire
   // value. Cancelled is a terminal RAR decision on the server's CRD
-  // contract (kubernaut#2615), so it maps onto the resolution view like
+  // contract, so it maps onto the resolution view like
   // Approved/Rejected/Expired; the camelCase `decidedBy` spelling maps like
   // every sibling field (AU-3 attribution).
   it.each([
@@ -2394,7 +2394,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       decidedByFields: { decided_by: "kubernaut-system" },
       expected: "Cancelled by kubernaut-system",
     },
-    // #406 14b: a terminal decision may carry no decided_by (the server's
+    // A terminal decision may carry no decided_by (the server's
     // CRD shape; the DTO maps "" → undefined) — the card renders the
     // decision with NO dangling "by " attribution, the sibling's guarded
     // shape (AgentBubble).
@@ -2471,7 +2471,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #406: fresh-read precedence does not over-apply — a resolution stamped
+  // Fresh-read precedence does not over-apply — a resolution stamped
   // AFTER the read landed (identity differs from the one the read observed)
   // is the NEWER fact and still decides the card.
   it("UT-CONSOLE-406-053: a resolution stamped after a DECIDED read is the newer fact — the marker's resolution renders", async () => {
@@ -3015,7 +3015,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       vi.advanceTimersByTime(600);
     });
     // The prior turn left a rendered, rrId-less approval MARKER behind
-    // (#406: inert transcript content — no card, no action surface).
+    // (inert transcript content — no card, no action surface).
     await waitFor(() => {
       expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
       expect(screen.getByText("rar-stale-turn")).toBeInTheDocument();
