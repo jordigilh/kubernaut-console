@@ -1677,7 +1677,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // later turn gets a fresh marker.
             const lastUserIdx = prev.findLastIndex((m) => m.role === "user");
             if (prev.some((m, i) => i >= lastUserIdx && m.approvalRef?.ref === parsed.name)) return prev;
-            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" } } : m));
+            return prev.map((m) => (m.id === target.agentMsgId
+              // CR #6 sibling: writing this RAR's marker drops any prior
+              // RAR's resolution (the dedup above means the target's ref is
+              // absent or different — never this RAR's preserved pair).
+              ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" }, approvalResolution: undefined }
+              : m));
           });
         } catch {
           // Non-JSON approval_request payload

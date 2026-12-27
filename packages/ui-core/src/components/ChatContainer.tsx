@@ -518,6 +518,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // re-fetches instead of returning at a stale latch.
   const approvalFetchedRef = useRef<{ rarName: string; token: number } | null>(null);
   const approvalFetchTokenRef = useRef(0);
+  // CR #8 (latest-read ownership): a monotonic sequence shared by the
+  // status-path read and refreshApprovalBinding. Each read captures its
+  // seq at START; the latest-started read owns the card/token/marker
+  // writes. Accepted residual: a newer read that starts after but errors
+  // suppresses an older read's success — the state stays at whatever
+  // preceded both (no stale overwrite; honest absence).
+  const approvalReadSeqRef = useRef(0);
   // #295 (CodeRabbit full review): the error message the last failed
   // kubernaut_get_approval_request set, so a recovered retry clears exactly
   // that message (see the fetch effect's success path).
@@ -592,6 +599,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // R18-2: this fetch owns its latch entry until it settles.
     const fetchToken = ++approvalFetchTokenRef.current;
     approvalFetchedRef.current = { rarName, token: fetchToken };
+    // CR #8 (latest-read ownership): capture the shared read sequence —
+    // the LATEST-STARTED read across this path and refreshApprovalBinding
+    // owns the card/token/marker writes; an older in-flight read landing
+    // later must not overwrite a newer read's state.
+    const myReadSeq = ++approvalReadSeqRef.current;
     // A retired fetch releases only ITS OWN entry: a newer fetch (e.g. after
     // clearConversation unlatched and a replay re-fetched) has a different
     // token and must keep its latch.
@@ -611,6 +623,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         releaseOwnLatch();
         return;
       }
+      // CR #8: a superseded read (a newer read started after this one)
+      // writes nothing — its error is stale and its content is older.
+      if (myReadSeq !== approvalReadSeqRef.current) return;
       // R18-2 (4956070392): the RR fence retired THIS fetch — its latch
       // entry must go too, or a later status replay for the same RAR
       // returns at the latch and never re-fetches the card.
@@ -668,7 +683,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // either path) still skips.
           if (prev[idx].approvalRef?.ref === approvalData.name) return prev;
           const updated = [...prev];
-          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: { ref: approvalData.name, source: "live-rar" } };
+          // CR #6: a DIFFERENT RAR's marker — the prior RAR's resolution is
+          // not this RAR's history. Dropping it mirrors the side card's
+          // name-guard; the ref-unchanged early return above preserves it.
+          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: { ref: approvalData.name, source: "live-rar" }, approvalResolution: undefined };
           return updated;
         }
         // role is always "agent": the A2A stream is the sole contract for
@@ -694,6 +712,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // binding the reviewer saw.
       if (approvalData.reviewToken) {
         approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+      } else {
+        // CR #7: a token-less replacement read invalidates the cached
+        // binding — a later decision must take the missing-binding refresh
+        // path, never send a stale token bound to different card content
+        // (kubernaut#2760).
+        delete approvalReviewTokensRef.current[approvalData.name];
       }
       setSideCardApproval(approvalData);
       setCurrentPhase("decision");
@@ -1351,6 +1375,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // Returns true only when the re-read succeeded and supplied a binding.
   const refreshApprovalBinding = useCallback(
     async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<boolean> => {
+      // CR #8: this refresh joins the shared latest-read sequence.
+      const myReadSeq = ++approvalReadSeqRef.current;
       let res: Awaited<ReturnType<typeof callMcpTool>>;
       try {
         res = await callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions);
@@ -1364,6 +1390,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // the refresh was pending must not receive this refresh's writes.
       if (isStaleMcpResult(res) || !(lifecycle?.isCurrent() ?? true) || !isConversationCurrent(conversationGeneration)) return false;
       if (fence && !fence()) return false;
+      // CR #8: a superseded refresh (a newer read started after this one)
+      // writes nothing.
+      if (myReadSeq !== approvalReadSeqRef.current) return false;
       if (res.error) return false;
       const approvalData = toApprovalRequest(parseApprovalToolResult(res.result), rarName);
       if (!approvalData.reviewToken) return false;

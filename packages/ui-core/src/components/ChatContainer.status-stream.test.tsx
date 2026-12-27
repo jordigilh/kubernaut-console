@@ -3319,6 +3319,298 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       );
     });
   });
+
+  it("UT-CONSOLE-406-058 [CR #8]: a superseded same-RAR read never overwrites the newer read's card", async () => {
+    // Latest-read ownership: the re-arm's latch release permits two
+    // overlapping reads for the same RAR. The LATEST-STARTED read owns the
+    // card/token/marker writes; an older in-flight read landing last writes
+    // nothing (kubernaut#2760: a decision binds to the read the reviewer saw).
+    const rarPayload = (reason: string, reviewToken?: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "kubernaut-system/rar-binding", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason,
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            ...(reviewToken ? { review_token: reviewToken } : {}),
+          },
+        }) }],
+      },
+    });
+    let fetchCount = 0;
+    const resolvers: Array<(v: ReturnType<typeof rarPayload> | { error: { code: number; message: string } }) => void> = [];
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        fetchCount += 1;
+        return new Promise((resolve) => { resolvers.push(resolve); });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // Read A hangs.
+    await waitFor(() => expect(fetchCount).toBe(1));
+
+    // The re-arm: leave AwaitingApproval (latch releases), re-enter it —
+    // read B starts while A is still in flight.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(fetchCount).toBe(2));
+
+    // B (newer) resolves first with distinct content.
+    await act(async () => {
+      resolvers[1](rarPayload("Newer round", `v2:${"bb".repeat(32)}`));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText("Newer round")).toBeInTheDocument());
+
+    // A (older) resolves LAST — its writes are suppressed.
+    await act(async () => {
+      resolvers[0](rarPayload("Older round", `v1:${"aa".repeat(32)}`));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Older round")).not.toBeInTheDocument();
+    expect(screen.getByText("Newer round")).toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-406-059 [CR #7]: a token-less replacement read deletes the cached binding — the decision takes the refresh path, never a stale token", async () => {
+    // kubernaut#2760: each decision must use the server-issued token for
+    // the DISPLAYED content. A replacement read without review_token must
+    // invalidate the prior cache entry; the dispatch then takes the
+    // missing-binding refresh path and never sends the stale token.
+    const rarPayload = (reason: string, reviewToken?: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "kubernaut-system/rar-binding", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason,
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            ...(reviewToken ? { review_token: reviewToken } : {}),
+          },
+        }) }],
+      },
+    });
+    let readSeq = 0;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        if (readSeq === 1) return Promise.resolve(rarPayload("First round", `v1:${"aa".repeat(32)}`));
+        if (readSeq === 2) return Promise.resolve(rarPayload("Second round", undefined));
+        return Promise.resolve(rarPayload("Third round", `v3:${"cc".repeat(32)}`));
+      }
+      if (toolName === "kubernaut_approve") return Promise.resolve({ result: { status: "approved" } });
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("First round")).toBeInTheDocument());
+
+    // The re-arm: the replacement read carries NO review_token.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText("Second round")).toBeInTheDocument());
+
+    // The first decision takes the missing-binding path: a re-read (the
+    // refresh) happens, NOTHING is sent, and the honest refusal shows.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const approveCallsAfterFirst = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+    expect(approveCallsAfterFirst).toHaveLength(0);
+    await waitFor(() => {
+      expect(screen.getByText(/No decision was sent/i)).toBeInTheDocument();
+      expect(screen.getByText("Third round")).toBeInTheDocument();
+    });
+
+    // The operator reviews the re-read card and decides again — the
+    // binding is the token the CURRENT content carries, never the stale v1.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+    await waitFor(() => expect(approveCalls).toHaveLength(1));
+    expect(approveCalls[0][1]).toMatchObject({ rar_name: "kubernaut-system/rar-binding", review_token: `v3:${"cc".repeat(32)}` });
+  });
+
+  it("UT-CONSOLE-406-060 [CR #6]: replacing a marker for a DIFFERENT RAR drops the prior RAR's resolution", async () => {
+    // The side card name-checks its resolution; the transcript marker did
+    // not — RAR B's marker rendered RAR A's decision and attribution until
+    // this fix. The replacement clears the unrelated resolution; a
+    // ref-unchanged convergence still preserves it (the same-ref skip).
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    const rrUpdate = (turn: number) => ({
+      kind: "status-update",
+      taskId: `task-${turn}`,
+      contextId: `ctx-${turn}`,
+      status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: "Investigating..." }] } },
+      metadata: { type: "rr_update", rr_id: "rr-cross-rar", phase: "Investigating" },
+    });
+    const approvalArtifactFor = (turn: number, name: string) => ({
+      kind: "status-update",
+      taskId: `task-${turn}`,
+      contextId: `ctx-${turn}`,
+      status: {
+        state: "working",
+        message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+          name,
+          confidence: 0.9,
+          confidenceLevel: "High",
+          reason: "Production approval required",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }],
+        },
+      },
+      metadata: { type: "approval_request" },
+    });
+    const resolutionArtifactFor = (turn: number, name: string) => ({
+      kind: "status-update",
+      taskId: `task-${turn}`,
+      contextId: `ctx-${turn}`,
+      status: {
+        state: "working",
+        message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+          name,
+          decision: "Approved",
+          decidedBy: "reviewer@acme.com",
+        }) }],
+        },
+      },
+      metadata: { type: "approval_request_resolved" },
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      const turn = streams.length + 1;
+      streams.push(opts);
+      opts.onEvent?.(rrUpdate(turn));
+      if (turn === 1) {
+        // Turn 1: RAR A is requested and DECIDED on this turn.
+        opts.onEvent?.(approvalArtifactFor(1, "rar-a"));
+        opts.onEvent?.(resolutionArtifactFor(1, "rar-a"));
+      }
+      opts.onComplete?.();
+    });
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      if (streams.length <= 1) {
+        opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-a" });
+      }
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return Promise.resolve({
+          result: {
+            content: [{ type: "text", text: JSON.stringify({
+              metadata: { name: "rar-a", namespace: "kubernaut-system" },
+              spec: {
+                confidence: 0.95,
+                confidenceLevel: "High",
+                reason: "Approval A",
+                requiredBy: new Date(Date.now() + 300_000).toISOString(),
+              },
+            }) }],
+          },
+        });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // Turn 1: the resolved marker for RAR A (with its resolution line).
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument();
+    });
+
+    // CR #6's exact shape: the SAME RR later supplies STATUS-ONLY approval
+    // metadata for RAR B (no new chat turn) — the convergence targets the
+    // rrId-keyed turn-1 message carrying RAR A's resolved marker.
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return Promise.resolve({
+          result: {
+            content: [{ type: "text", text: JSON.stringify({
+              metadata: { name: "rar-b", namespace: "kubernaut-system" },
+              spec: {
+                confidence: 0.95,
+                confidenceLevel: "High",
+                reason: "Approval B",
+                requiredBy: new Date(Date.now() + 300_000).toISOString(),
+              },
+            }) }],
+          },
+        });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-b" });
+      await Promise.resolve();
+    });
+    // RAR B's marker replaces RAR A's on the same message; A's resolution
+    // does not survive the ref change.
+    await waitFor(() => {
+      expect(screen.getByText("rar-b")).toBeInTheDocument();
+      expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    });
+  });
 });
 
 // #254: UT logic level for the read-payload parser (Pyramid Invariant: the IT
