@@ -487,6 +487,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   };
 
   const [approvalDenied, setApprovalDenied] = useState(false);
+  // CR #9 + owner ruling: the RAR whose card a denied re-read cleared —
+  // drives the neutral access-changed notice (role="status"). Null = no
+  // notice; set ONLY on the transition (a card existed and its re-read was
+  // denied). The never-authorized shape never sets it (scope decision 4).
+  const [approvalAccessRevoked, setApprovalAccessRevoked] = useState<string | null>(null);
   // The permission-gated side card state — the approval ACTION surface
   // (RAR-08/NAV-04). Fed solely by the authoritative
   // `kubernaut_get_approval_request` read below: the read's success IS the
@@ -565,6 +570,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       pendingApprovalDecisionRef.current = new Map();
       setPendingApprovalDecisionRars(new Set());
       setApprovalDenied(false);
+      setApprovalAccessRevoked(null);
       // Round 15 M2: invalidate the in-flight Cancel's token so its late
       // settlement cannot release a newer request's pending flag.
       cancelRequestTokenRef.current += 1;
@@ -643,6 +649,19 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // read renders NO approval UI (marker only); approvalDenied also
           // disarms the approval watchdog.
           setApprovalDenied(true);
+          // CR #9 + owner ruling: a card rendered by a PRIOR authorized
+          // read of THIS RAR must go — a de-authorized user sees no
+          // decision controls for an approval the server just refused
+          // (RAR-08/NAV-04). Name-matched (an unrelated card stays); the
+          // cache entry dies with the card so no stale binding lingers.
+          // The neutral notice reports the state change (AC-12, CC6.1,
+          // ASVS V5.1 — no approval data, session state only; EU AI Act
+          // Art. 14 — the operator stays aware of the change).
+          if (sideCardApproval !== null && (rarName === sideCardApproval.name || rarName.endsWith("/" + sideCardApproval.name))) {
+            delete approvalReviewTokensRef.current[sideCardApproval.name];
+            setSideCardApproval(null);
+            setApprovalAccessRevoked(sideCardApproval.name);
+          }
         } else {
           // #295: a transient backend/validation error must not latch the
           // fetch — clear so the next replayed AwaitingApproval retries it.
@@ -720,6 +739,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         delete approvalReviewTokensRef.current[approvalData.name];
       }
       setSideCardApproval(approvalData);
+      // CR #9: an authorized read restores access — the notice goes.
+      setApprovalAccessRevoked(null);
       setCurrentPhase("decision");
       userScrolledUpRef.current = false;
     });
@@ -813,6 +834,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (prevWatchdogRrIdRef.current !== effectiveRrId) {
       prevWatchdogRrIdRef.current = effectiveRrId;
       setApprovalDenied(false);
+      // CR #9: the per-RR reset clears a stale access-changed notice with
+      // the rest of the approval owner state.
+      setApprovalAccessRevoked(null);
       if (watchdogStartedAtRef.current.rrId !== effectiveRrId) {
         watchdogStartedAtRef.current = { rrId: effectiveRrId, startedAt: Date.now() };
       }
@@ -1408,6 +1432,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setSideCardApproval((prev) =>
         prev === null || prev.name === approvalData.name || prev.name === rarName ? approvalData : prev,
       );
+      // CR #9: an authorized re-bind restores access — the notice goes.
+      setApprovalAccessRevoked(null);
       return true;
     },
     [setSideCardApproval, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution],
@@ -1958,6 +1984,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // The permission-gated approval side card (action surface) + the
     // resolution derived from the transcript's marker (single source).
     sideCardApproval, sideCardResolution,
+    // CR #9: the neutral access-changed notice state (owner ruling).
+    approvalAccessRevoked,
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, workflowResetToken, handleClearHistory, confirmClear,
@@ -2383,6 +2411,8 @@ export function ChatPresenter() {
     // The permission-gated approval side card (action surface) + the
     // resolution derived from the transcript's marker (single source).
     sideCardApproval, sideCardResolution,
+    // CR #9: the neutral access-changed notice state (owner ruling).
+    approvalAccessRevoked,
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
@@ -2598,6 +2628,19 @@ export function ChatPresenter() {
             decisionPending={pendingApprovalDecisionRars.has(sideCardApproval.name)}
           />
         </aside>
+      )}
+
+      {/* CR #9 + owner ruling: the neutral access-changed notice, rendered
+       * where the cleared card was. Session state only — no approval data
+       * (CC6.1); role="status" announces the change (WCAG; EU AI Act
+       * Art. 14 operator awareness). Fires ONLY on the transition (a card
+       * existed, its re-read was denied); the never-authorized shape sees
+       * just the marker (scope decision 4). Same ADR-014 rule-6 popover
+       * seam as the card. */}
+      {approvalAccessRevoked !== null && sideCardApproval === null && surfaceMode !== "popover" && (
+        <div className="kn-approval-access-note" role="status" data-testid="approval-access-note">
+          Approval access changed — the decision controls for this approval are no longer available to you.
+        </div>
       )}
 
       {/* Live status announcements (screen reader only) */}

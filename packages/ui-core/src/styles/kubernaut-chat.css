@@ -1345,6 +1345,20 @@
   padding: 0 0.75rem;
 }
 
+/* CR #9 + owner ruling: the neutral access-changed notice rendered where
+   the cleared side card was. Session state only — no approval data; the
+   muted styling mirrors the restored-read-only notice idiom. */
+.kn-chat .kn-approval-access-note {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--kn-border);
+  border-left: 3px solid var(--kn-border);
+  border-radius: 6px;
+  background: var(--kn-surface);
+  color: var(--kn-text-muted, inherit);
+  font-size: 0.875rem;
+}
+
 /* The transcript's ONLY approval surface — a durable lightweight
    REFERENCE MARKER. Inert by construction: no actions, no links; the
    candidate ref is verified against the authoritative approvals read

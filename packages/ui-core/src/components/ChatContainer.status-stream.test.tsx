@@ -3611,6 +3611,242 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
     });
   });
+
+  it("UT-CONSOLE-406-061 [CR #9, owner ruling]: a denied re-read clears the MATCHING card and reports the access change; a new authorized read clears the notice", async () => {
+    // Owner ruling: "if a user has RBAC for the first time to see the card,
+    // but the next time it checks its RBAC is denied, the card must either
+    // disappear or gray out" — implemented as DISAPPEAR plus a neutral
+    // role="status" notice. Control objectives: AC-12 (operator oversight),
+    // CC6.1 (no actionable controls for a de-authorized user, no hidden
+    // state change), ASVS V5.1 (enforcement stays server-side; the notice
+    // reveals no approval data), EU AI Act Art. 14 (operator awareness of
+    // the system's state change).
+    const rarPayload = (reason: string, reviewToken?: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "kubernaut-system/rar-denied", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason,
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            ...(reviewToken ? { review_token: reviewToken } : {}),
+          },
+        }) }],
+      },
+    });
+    let readSeq = 0;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        if (readSeq === 2) {
+          // The re-read is permission-DENIED (RBAC revoked between reads).
+          return Promise.resolve({ error: { code: -32000, message: "permission denied: role lacks access to kubernaut_get_approval_request" } });
+        }
+        return Promise.resolve(rarPayload(readSeq === 1 ? "First round" : "Recovered round", `v${readSeq}:${"aa".repeat(32)}`));
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-denied" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // The authorized first read rendered the card.
+    await waitFor(() => expect(screen.getByText("First round")).toBeInTheDocument());
+
+    // The re-arm: the re-read is denied — the matching card disappears and
+    // the neutral notice reports the change; the inert marker remains.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-denied" });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-access-note")).toBeInTheDocument();
+      expect(screen.getByTestId("approval-access-note")).toHaveAttribute("role", "status");
+    });
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+    expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
+
+    // Recovery via re-arm (latch-honest — the denial does not unlatch, so
+    // only a phase cycle re-fetches): an authorized read clears the notice
+    // and renders the fresh card.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-denied" });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Recovered round")).toBeInTheDocument();
+      expect(screen.queryByTestId("approval-access-note")).not.toBeInTheDocument();
+    });
+  });
+
+  it("UT-CONSOLE-406-062 [CR #9]: a NEVER-authorized denial renders no notice, and an rrId change clears a stale one", async () => {
+    // Scope decision 4 boundary: a user who never had the card sees only
+    // the inert marker — no state changed for them, so no notice. The
+    // per-RR reset clears a stale notice when the conversation moves on.
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      const turn = streams.length + 1;
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${turn}`,
+        contextId: `ctx-${turn}`,
+        status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: `rr-never-${turn}`, phase: "Investigating" },
+      });
+      if (turn === 1) {
+        // The SSE artifact renders the marker before the (denied) read.
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "task-marker",
+          contextId: `ctx-${turn}`,
+          status: {
+            state: "working",
+            message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+              name: "rar-never",
+              confidence: 0.9,
+              confidenceLevel: "High",
+              reason: "Production approval required",
+              requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            }) }],
+            },
+          },
+          metadata: { type: "approval_request" },
+        });
+      }
+      opts.onComplete?.();
+    });
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-never" });
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return Promise.resolve({ error: { code: -32000, message: "permission denied: role lacks access to kubernaut_get_approval_request" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // Never-authorized: the marker renders, no card, NO notice.
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-ref-marker")).toBeInTheDocument();
+      expect(screen.queryByTestId("approval-access-note")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+    expect(streams).toHaveLength(1);
+  });
+
+  it("UT-CONSOLE-406-063 [CR #9]: an rrId change clears a stale access-changed notice", async () => {
+    // The per-RR reset must clear the notice with the rest of the approval
+    // owner state — a stale "access changed" message surviving into a new
+    // investigation misinforms the operator (AC-12, EU AI Act Art. 14).
+    const rarPayload = (reason: string, reviewToken?: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "kubernaut-system/rar-stale-note", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason,
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            ...(reviewToken ? { review_token: reviewToken } : {}),
+          },
+        }) }],
+      },
+    });
+    let readSeq = 0;
+    const streams: Array<Parameters<typeof streamA2A>[1]> = [];
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        if (readSeq === 2) {
+          return Promise.resolve({ error: { code: -32000, message: "permission denied: role lacks access to kubernaut_get_approval_request" } });
+        }
+        return Promise.resolve(rarPayload("First round", `v1:${"aa".repeat(32)}`));
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: Parameters<typeof streamA2A>[1]) => {
+      const turn = streams.length + 1;
+      streams.push(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `task-${turn}`,
+        contextId: `ctx-${turn}`,
+        status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: `rr-note-${turn}`, phase: "Investigating" },
+      });
+      opts.onComplete?.();
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-stale-note" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("First round")).toBeInTheDocument());
+
+    // The re-read is denied — the notice appears.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-stale-note" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-access-note")).toBeInTheDocument());
+
+    // A new RR arrives — the stale notice must clear with the per-RR reset.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      fireEvent.change(input, { target: { value: "investigate the next thing" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    await waitFor(() => {
+      expect(screen.queryByTestId("approval-access-note")).not.toBeInTheDocument();
+    });
+  });
 });
 
 // #254: UT logic level for the read-payload parser (Pyramid Invariant: the IT
