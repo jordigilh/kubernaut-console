@@ -47,6 +47,16 @@ const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Blocked: "failed", Completed: "complete", Failed: "failed", TimedOut: "timed_out", Skipped: "complete", Cancelled: "complete",
 };
 
+// #475 (OCR round-8): the approval-decision dispatch's tri-state result —
+// shared verbatim by dispatchApprovalDecision and submitApprovalDecision
+// (the wrapper), so the widened shape (round + markerId) is declared once.
+type ApprovalDecisionResult = false | {
+  res: Awaited<ReturnType<typeof callMcpTool>>;
+  sameInvestigation: boolean;
+  round: number;
+  markerId: string | undefined;
+} | undefined;
+
 /** #167 + ADR-014: what a pane owner needs from the resolved history preparation. */
 export interface ChatOwnerHistory {
   /** Absent in the degraded case (derivation/sweep failure): the owner is
@@ -1564,7 +1574,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // return false (see the tri-state note inside) to release the card's
   // `submitted` latch.
   const dispatchApprovalDecision = useCallback(
-    async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<false | { res: Awaited<ReturnType<typeof callMcpTool>>; sameInvestigation: boolean; round: number; markerId: string | undefined } | undefined> => {
+    async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<ApprovalDecisionResult> => {
       // Approval refusal-latch follow-up to CodeRabbit 4973276697: the
       // return value is the card's ACCEPTANCE signal — `false` only from
       // paths that provably did NOT record a decision (read-only restore,
@@ -1753,7 +1763,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // a successful clearHistory resets the set. The pendingApprovalDecision
   // prop disables both Approve and Decline while an entry exists.
   const submitApprovalDecision = useCallback(
-    async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<false | { res: Awaited<ReturnType<typeof callMcpTool>>; sameInvestigation: boolean; round: number; markerId: string | undefined } | undefined> => {
+    async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<ApprovalDecisionResult> => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return false; }
       // In-flight guard stays `undefined` (not false): a decision for this
       // RAR is genuinely in flight — the card's latch must not release and

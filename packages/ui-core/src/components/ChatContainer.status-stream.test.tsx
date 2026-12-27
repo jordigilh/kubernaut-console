@@ -2108,12 +2108,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     renderChat();
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+    await sendFromComposer("investigate");
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
     expect(readSeq).toBe(1);
 
