@@ -3257,8 +3257,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write007(base007(bulkTrimMessages, { stitchingProvenance: "bridge" }));
     const trimmedRestored = store.load();
     expect(trimmedRestored).not.toBeNull();
-    // The restored provenance HOLDS: the floor and the stamp describe the
-    // same retained bytes.
+    // The restored floor and the stamp describe the same retained bytes.
     expect(trimmedRestored!.stitchingProvenance).toBe("bridge");
     expect(trimmedRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     expect(trimmedRestored!.messages.some((m) => m.serverMessageId === "mid-trimmed")).toBe(true);

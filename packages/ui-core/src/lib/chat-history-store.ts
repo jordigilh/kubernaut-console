@@ -451,8 +451,8 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
 /**
  * Count-cap trim in two sweeps, both in array order: SERVER-KEYED messages
  * first — their CONTENT is re-readable through the resync read while it
- * stays newer than the retained floor (the floor and provenance re-derive
- * from whatever survives) — keyless browser-only entries only when no
+ * stays newer than the retained floor, which re-derives from whatever
+ * survives — keyless browser-only entries only when no
  * keyed message remains to sacrifice. The FLOOR ANCHOR — the complete
  * pair with the MAXIMUM serverTime — is exempt from BOTH sweeps: evicting
  * it orphans keyed events older than the surviving floor (partial loss
@@ -1638,7 +1638,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     // through armed exact mode with no floor).
     stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
     // Presentation-only — a wrong-typed stored value drops the field
-    // rather than rejecting the snapshot (unlike the provenance stamp, it
+    // rather than rejecting the snapshot (unlike the stitching stamp, it
     // decides no mode).
     historyIncomplete: snapshot.historyIncomplete === true ? true : undefined,
   };
