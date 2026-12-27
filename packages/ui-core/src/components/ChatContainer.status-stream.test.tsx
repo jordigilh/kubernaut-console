@@ -2191,7 +2191,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
         if (holdingReads) {
-          return new Promise((resolve) => { heldResolve = resolve; });
+          return new Promise((resolve) => {
+            if (heldResolve) throw new Error("a second read arrived while one is already held — the harness holds one read at a time");
+            heldResolve = resolve;
+          });
         }
         return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
       }
