@@ -126,7 +126,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
     [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -409,6 +409,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // explicit array sets/clears (clearConversation resets to []), and
       // null (no restore, no abandonment yet) means undefined: preserve
       // whatever the same conversation stored.
+      // The gap marker rides the same M-6 carry rule — this flush
+      // omits historyIncomplete and the store preserves the stored value.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
     });
   }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
@@ -1931,6 +1933,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: (history?.degraded ?? false) || rekeyDegraded, peerKept,
     /** #402 (D7): the resync outcome — drives the honest notes. */
     resyncOutcome,
+    /** The sticky unresolved-gap marker. */
+    historyIncomplete,
     pendingWorkflowSelection,
     // R18-4: owner-held in-flight approval decisions by RAR.
     pendingApprovalDecisionRars,
@@ -2355,6 +2359,7 @@ export function ChatPresenter() {
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
     resyncOutcome,
+    historyIncomplete,
     followupArmed, followupBlocked, followupPreparing, followupRestoredNotice,
   } = owner;
   const previousRcaMessageIdRef = useRef(lastRcaMessageId);
@@ -2630,7 +2635,10 @@ export function ChatPresenter() {
       {resyncOutcome?.kind === "failed" && (
         <ResyncNote title="Recorded progress not merged" text={resyncOutcome.message} />
       )}
-      {resyncOutcome?.kind === "truncated" && (
+      {/* #425: the incomplete note also renders from the persisted gap
+       * marker — the latest read's completeness never clears an
+       * unrecovered gap. */}
+      {(resyncOutcome?.kind === "truncated" || historyIncomplete) && (
         <ResyncNote title="Recorded progress incomplete" text="Some earlier progress since this conversation was last viewed is not shown. Content may repeat what is already shown." />
       )}
       {resyncOutcome?.kind === "recorded" && (
