@@ -429,10 +429,10 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 }
 
 /**
- * Count-cap trim in two sweeps: SERVER-KEYED (re-readable) messages in
- * array order first; keyless browser-only entries, oldest-first, only when no keyed
- * message remains to sacrifice. Shared by the save-side count cap and both
- * restore-side trims so the retained windows cannot diverge.
+ * Count-cap trim in two sweeps, both in array order: SERVER-KEYED
+ * (re-readable) messages first; keyless browser-only entries only when no
+ * keyed message remains to sacrifice. Shared by the save-side count cap
+ * and both restore-side trims so the retained windows cannot diverge.
  */
 function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): T[] {
   if (messages.length <= CHAT_HISTORY_MAX_MESSAGES) return messages;
@@ -2080,7 +2080,11 @@ export function createChatHistoryStore(options: {
    * conversationId, empty or malformed record). Best-effort by design: it
    * must never throw, degrade, or fail the save that called it.
    */
-  const carriedAbandonmentCancelledRrIds = (conversationId: string): readonly string[] | undefined => {
+  // The shared carry-forward reader: the same-conversation, parseable,
+  // in-budget stored snapshot — the M-6 rule's guards, one definition for
+  // both carried fields (a second tab's snapshot must never bleed a
+  // marker into this conversation's save).
+  const readCarryableSnapshot = (conversationId: string): StoredSnapshot | undefined => {
     try {
       const raw = storage.getItem(keys.snapshot);
       if (raw === null) return undefined;
@@ -2088,38 +2092,28 @@ export function createChatHistoryStore(options: {
       const parsed: unknown = JSON.parse(raw);
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
       const snapshot = parsed as StoredSnapshot;
-      // Same-conversation guard: a failed clear (denied removal) or a second
-      // tab's snapshot must not bleed a marker into this conversation's save.
       if (snapshot.version !== CHAT_HISTORY_VERSION || snapshot.conversationId !== conversationId) return undefined;
-      const wire = snapshot.abandonmentCancelledRrIds;
-      if (!Array.isArray(wire)) return undefined;
-      const ids = wire.filter((id): id is string => typeof id === "string");
-      return ids.length > 0 ? ids : undefined;
+      return snapshot;
     } catch {
       return undefined;
     }
+  };
+
+  const carriedAbandonmentCancelledRrIds = (conversationId: string): readonly string[] | undefined => {
+    const snapshot = readCarryableSnapshot(conversationId);
+    if (!snapshot) return undefined;
+    const wire = snapshot.abandonmentCancelledRrIds;
+    if (!Array.isArray(wire)) return undefined;
+    const ids = wire.filter((id): id is string => typeof id === "string");
+    return ids.length > 0 ? ids : undefined;
   };
 
   // #425: the gap marker's carry-forward — the M-6 rule verbatim: an
   // OMITTED input preserves what the same conversation stored; an explicit
   // boolean sets or clears. Without this, every save that omits the field
   // (the draft flush, the pagehide flush) would silently clear the marker.
-  const carriedHistoryIncomplete = (conversationId: string): boolean | undefined => {
-    try {
-      const raw = storage.getItem(keys.snapshot);
-      if (raw === null) return undefined;
-      if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) return undefined;
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-      const snapshot = parsed as StoredSnapshot;
-      // Same-conversation guard: a second tab's snapshot must not bleed the
-      // marker into this conversation's save.
-      if (snapshot.version !== CHAT_HISTORY_VERSION || snapshot.conversationId !== conversationId) return undefined;
-      return snapshot.historyIncomplete === true ? true : undefined;
-    } catch {
-      return undefined;
-    }
-  };
+  const carriedHistoryIncomplete = (conversationId: string): boolean | undefined =>
+    readCarryableSnapshot(conversationId)?.historyIncomplete === true ? true : undefined;
 
   const load = (): RestoredChatHistory | null => {
     if (closed) return null;

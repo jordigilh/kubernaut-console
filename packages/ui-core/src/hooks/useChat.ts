@@ -2498,9 +2498,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // OLDEST tail part was withheld to protect browser-only history),
         // and a later read reaches the dropped part again.
         setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(result, exact));
-        // #425: only a SERVER-CUT page leaves a permanent gap — the
-        // locally-withheld tail is re-fetchable (the strip keeps the
-        // floor), so it never sets the sticky marker.
+        // #425: permanent gaps only — a SERVER-CUT page and the
+        // partial/stale discard above both leave events the floor cannot
+        // recover; the locally-withheld tail is re-fetchable (the strip
+        // keeps the floor), so it never sets the sticky marker.
         if (result.completeness === "truncated") setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
