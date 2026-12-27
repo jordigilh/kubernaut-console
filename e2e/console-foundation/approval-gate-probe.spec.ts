@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import { assertApprovalGateReachable } from "../live/helpers";
 
-// #469: the approval-gate resolution helper's probe-budget contract (plan of
+// The approval-gate resolution helper's probe-budget contract (plan of
 // record: docs/tests/469/IMPLEMENTATION_PLAN.md). Control objectives: AU-2/AU-3
 // (an RBAC denial must fire the alarm when due and abstain honestly when not —
 // never the reverse), AC-6 (the .kn-approval-denied card is the least-privilege

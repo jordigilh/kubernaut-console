@@ -223,14 +223,13 @@ export async function waitForPhaseLabel(
 }
 
 /**
- * #73 mitigation shared by the approval probes: poll point-in-time `.count()`
- * via toPass rather than `toBeVisible()`, whose actionability/stability checks
- * intermittently never resolved on the churned transcript surface
- * (kubernaut-console#73, 2026-08-08 — the same mitigation `waitForNoActionButton`
- * already carries) even though the element was present and rendered. `.count()
- * > 0` is a point-in-time DOM query — no strict-mode multiplicity throw into
- * the caller's catch, no stability gate. Presence is DOM presence, not
- * visibility: a hidden-but-present element counts (raw CSS locators match
+ * Polls point-in-time `.count()` via toPass rather than `toBeVisible()`, whose
+ * actionability/stability checks intermittently never resolved on the churned
+ * transcript surface even though the element was present and rendered — the
+ * same failure family `waitForNoActionButton`'s poll already guards against.
+ * `.count() > 0` is a point-in-time DOM query — no strict-mode multiplicity
+ * throw into the caller's catch, no stability gate. Presence is DOM presence,
+ * not visibility: a hidden-but-present element counts (raw CSS locators match
  * hidden elements; role selectors exclude them — each probe's doc states its
  * locator's side). Abstains (`false`) on timeout, so a present-but-never-
  * resolved element converges instead of misclassifying.
@@ -247,10 +246,10 @@ async function pollUntilPresent(locator: import("@playwright/test").Locator, tim
 }
 
 /** True once an ApprovalCard is rendered (workflow requires human sign-off).
- * Defaults to a 5s budget. Abstention contract (#469): `false` means "no card
+ * Defaults to a 5s budget. Abstention contract: `false` means "no card
  * within `timeout`" — an abstention that conflates auto-approved with
  * not-yet-delivered, never a confirmed auto-approve. Mechanism:
- * `pollUntilPresent` (#73; role selector — hidden buttons do not count). */
+ * `pollUntilPresent` (role selector — hidden buttons do not count). */
 export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
   return pollUntilPresent(page.getByRole("button", { name: "Approve" }), timeout);
 }
@@ -272,10 +271,10 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * a silent hang), so seeing this card confirms the gap is server-side, not
  * a console bug.
  *
- * Abstention contract (#469): defaults to a 5s budget. `false` means "not
+ * Abstention contract: defaults to a 5s budget. `false` means "not
  * denied within `timeout`" — an abstention, never a confirmed non-denial; a
  * delivery slower than the budget reads the same false. Mechanism:
- * `pollUntilPresent` (#73; raw CSS locator — a hidden-but-present card
+ * `pollUntilPresent` (raw CSS locator — a hidden-but-present card
  * counts, where `toBeVisible()` would abstain; unreachable today: the card
  * is conditionally rendered, always visible when mounted, ChatContainer.tsx:2471).
  * The flip fires the RBAC alarm for a real denial, so it is verdict-correct
@@ -320,7 +319,7 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * `autonomous-fix.spec.ts` with the old hardcoded 30s window read `false`
  * while `oc get remediationapprovalrequest` showed one created ~2m31s later.
  *
- * Budget contract (#469): the two probes run SEQUENTIALLY, each with its own
+ * Budget contract: the two probes run SEQUENTIALLY, each with its own
  * budget — the Approve-card probe gets `timeout`; the denied-symptom probe
  * then gets a fixed 10s grace tail. Both race the same AwaitingApproval SSE
  * delivery + `kubernaut_get_approval_request` fetch (one fetch renders either
@@ -337,7 +336,7 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
-  // #469: 2s was too tight for the denied card to render after the main
+  // 2s was too tight for the denied card to render after the main
   // gate wait (one delivery renders either card) — give the denied-symptom
   // probe a real grace budget so both probes converge or abstain together.
   if (await isApprovalDenied(page, 10_000)) {

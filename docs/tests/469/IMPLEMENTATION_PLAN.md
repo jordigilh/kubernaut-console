@@ -47,7 +47,7 @@ already rendered when the tail starts and is caught on the tail's first
 poll (pinned by IT-CONSOLE-469-02); the tail only covers the delivery's
 late-landing window beyond `timeout`.
 
-**Poll-interval semantics (loop rounds 2-3, findings accepted):** with
+**Poll-interval semantics:** with
 `intervals: [1_000]`, a budget-B probe's last poll starts at ≈B−1s and
 the probe returns then (Playwright's `pollAgainstDeadline` breaks before
 sleeping past the deadline) — each probe's effective window ends one
@@ -67,7 +67,7 @@ first poll; one landing in the final ~1s of the main window is caught on
 a later tail poll (cell -02 pins the property §3 states: an in-window
 denial is never lost).
 
-**Probe mechanism (loop round 1, finding 1 — accepted):** widening the
+**Probe mechanism:** widening the
 budget fixes only the budget axis. Both approval probes
 (`isApprovalRequested`'s Approve button, `isApprovalDenied`'s denied
 card) still use `toBeVisible()` on the churned ChatContainer transcript
@@ -83,8 +83,7 @@ helpers.ts:325-330) — repairs to existing lines, no new surface.
 make `toBeVisible()` throw into the catch and misclassify (probe verdict
 only — `approveIfRequested`'s downstream `.click()` on the same locator
 would fail loudly on multiplicity, which is preferable to a silent skip;
-unreachable in current callers). **Locator-semantics asymmetry (loop
-round 2, finding 2 — accepted):** the Approve probe's role selector
+unreachable in current callers). **Locator-semantics asymmetry:** the Approve probe's role selector
 excludes hidden elements; the denied probe's raw CSS locator does not —
 `.count() > 0` can see a hidden-but-present denied card where
 `toBeVisible` abstained. Unreachable today (the card is conditionally
@@ -113,7 +112,7 @@ silently drop the distinction.
 ## §3 Discriminating cells (source-only, PR-gated via the console-foundation lane)
 
 Home: `e2e/console-foundation/approval-gate-probe.spec.ts`, importing the
-live helper. **Lane deviation, noted (loop round 1, finding 3):** this is
+live helper. **Lane deviation, noted:** this is
 the foundation lane's first `setContent`-driven spec (existing specs use
 served pages); nothing in the lane config forbids it, the page is fully
 self-contained (no fixture file, no cluster), and the cross-lane import
