@@ -429,8 +429,8 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 }
 
 /**
- * Count-cap trim in two sweeps: oldest SERVER-KEYED (re-readable) messages
- * first; keyless browser-only entries, oldest-first, only when no keyed
+ * Count-cap trim in two sweeps: SERVER-KEYED (re-readable) messages in
+ * array order first; keyless browser-only entries, oldest-first, only when no keyed
  * message remains to sacrifice. Shared by the save-side count cap and both
  * restore-side trims so the retained windows cannot diverge.
  */
@@ -450,7 +450,8 @@ function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverT
 /** One byte-trim eviction step: same preference, per-iteration (the loop's exit is the serialized byte length). */
 function evictOneByReplayability<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): T[] {
   const keyedIdx = messages.findIndex(isCompleteBridgePair);
-  return messages.toSpliced(keyedIdx === -1 ? 0 : keyedIdx, 1);
+  const drop = keyedIdx === -1 ? 0 : keyedIdx;
+  return [...messages.slice(0, drop), ...messages.slice(drop + 1)];
 }
 
 /** Halve a message's text with the explicit storage-limit marker (shared by the byte loop and the single-message fallback). The cut backs off a low surrogate so it never splits a pair. */
@@ -2099,6 +2100,27 @@ export function createChatHistoryStore(options: {
     }
   };
 
+  // #425: the gap marker's carry-forward — the M-6 rule verbatim: an
+  // OMITTED input preserves what the same conversation stored; an explicit
+  // boolean sets or clears. Without this, every save that omits the field
+  // (the draft flush, the pagehide flush) would silently clear the marker.
+  const carriedHistoryIncomplete = (conversationId: string): boolean | undefined => {
+    try {
+      const raw = storage.getItem(keys.snapshot);
+      if (raw === null) return undefined;
+      if (BufferLike.byteLength(raw) > CHAT_HISTORY_MAX_BYTES) return undefined;
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+      const snapshot = parsed as StoredSnapshot;
+      // Same-conversation guard: a second tab's snapshot must not bleed the
+      // marker into this conversation's save.
+      if (snapshot.version !== CHAT_HISTORY_VERSION || snapshot.conversationId !== conversationId) return undefined;
+      return snapshot.historyIncomplete === true ? true : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const load = (): RestoredChatHistory | null => {
     if (closed) return null;
     let raw: string | null;
@@ -2212,6 +2234,11 @@ export function createChatHistoryStore(options: {
     if (abandonmentCancelledRrIds === undefined) {
       abandonmentCancelledRrIds = carriedAbandonmentCancelledRrIds(persistedConversationId);
     }
+    // #425: the M-6 carry rule for the gap marker — omitted input preserves
+    // the same conversation's stored value; an explicit boolean sets/clears.
+    const resolvedHistoryIncomplete = input.historyIncomplete !== undefined
+      ? input.historyIncomplete
+      : (carriedHistoryIncomplete(persistedConversationId) ?? false);
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
       conversationId: persistedConversationId,
@@ -2220,7 +2247,7 @@ export function createChatHistoryStore(options: {
       draft,
       phase: input.phase ?? null,
       interruptedAtSave,
-      ...(input.historyIncomplete === true ? { historyIncomplete: true as const } : {}),
+      ...(resolvedHistoryIncomplete === true ? { historyIncomplete: true as const } : {}),
       ...(abandonmentCancelledRrIds && abandonmentCancelledRrIds.length > 0
         ? { abandonmentCancelledRrIds }
         : {}),
@@ -2256,7 +2283,7 @@ export function createChatHistoryStore(options: {
         const hugeIdx = messages.findIndex((message) => !isCompleteBridgePair(message) && BufferLike.byteLength(message.text) > CHAT_HISTORY_MAX_BYTES);
         messages = hugeIdx === -1
           ? evictOneByReplayability(messages)
-          : messages.toSpliced(hugeIdx, 1, truncateMessageText(messages[hugeIdx]!, TRUNCATION_MARKER));
+          : [...messages.slice(0, hugeIdx), truncateMessageText(messages[hugeIdx]!, TRUNCATION_MARKER), ...messages.slice(hugeIdx + 1)];
         serialized = serialize();
       }
       if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length === 1) {

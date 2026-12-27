@@ -702,6 +702,24 @@ it("IT-CONSOLE-425-008: the explicit clear drops the gap marker — the successo
   await waitFor(() => expect(screen.queryByText("Recorded progress incomplete")).not.toBeInTheDocument());
 });
 
+it("IT-CONSOLE-425-009: the strip's off-by-one boundary — budget+1 withholds EXACTLY ONE event and strips ALL kept pairs (the >-vs->= companion probe)", async () => {
+  // 191 originals leave appendBudget 8; the tail carries 9 — ONE over: the
+  // guard withholds exactly the oldest, and ALL kept events strip their
+  // pair (the strip is all-or-nothing, never per-event).
+  await seedCappedTailScenario(CHAT_HISTORY_MAX_MESSAGES - 9, 9, "offby");
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("offby tail turn 8")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  const persisted = await readPersistedSnapshot();
+  const appendedTexts = new Set(persisted.messages.map((m) => m.text).filter((t): t is string => (t ?? "").startsWith("offby tail turn")));
+  expect(appendedTexts).toEqual(new Set(Array.from({ length: 8 }, (_, i) => `offby tail turn ${1 + i}`)));
+  const appended = persisted.messages.filter((m) => (m.text ?? "").startsWith("offby tail turn"));
+  expect(appended.every((m) => m.serverMessageId === undefined && m.serverTime === undefined)).toBe(true);
+  const maxSavedTime = persisted.messages.reduce((max, m) => ((m.serverTime ?? "") > max ? m.serverTime! : max), "");
+  expect(maxSavedTime).toBe(monotonicTime(CHAT_HISTORY_MAX_MESSAGES - 10));
+});
+
 it("IT-CONSOLE-402-031: a send that COMPLETED during the pending read fences the merge (CodeRabbit Major: the streaming fence cannot see a finished send)", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",

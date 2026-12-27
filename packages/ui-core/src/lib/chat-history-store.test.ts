@@ -3521,19 +3521,22 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.stitchingProvenance).toBe("bridge");
   });
 
-  it("UT-CONSOLE-425-007: the historyIncomplete marker round-trips — set on save, restored on load, absent when never set", () => {
+  it("UT-CONSOLE-425-007: the historyIncomplete marker round-trips — never-set absent, set persists, omitted carries (the M-6 rule), explicit false clears", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    const withFlag = [message({ id: "h-1", text: "gap", timestamp: 1 })];
-    expect(store.save({ conversationId: CONVERSATION_A, messages: withFlag, draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
-    const restored = store.load();
-    expect(restored).not.toBeNull();
-    expect(restored!.historyIncomplete).toBe(true);
-    // Without the flag the field is absent (pre-#425 snapshots unchanged).
-    const withoutFlag = [message({ id: "h-2", text: "clean", timestamp: 2 })];
-    expect(store.save({ conversationId: CONVERSATION_A, messages: withoutFlag, draft: "", phase: undefined })).toBe(true);
-    const clean = store.load();
-    expect(clean).not.toBeNull();
-    expect(clean!.historyIncomplete).toBeUndefined();
+    const content = [message({ id: "h-1", text: "gap", timestamp: 1 })];
+    // Never set: the field is absent (pre-#425 snapshots unchanged).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
+    expect(store.load()!.historyIncomplete).toBeUndefined();
+    // Set: persists and restores.
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(store.load()!.historyIncomplete).toBe(true);
+    // OMITTED input carries the stored value (the draft/pagehide flushes
+    // omit the field — they must never drop the marker).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
+    expect(store.load()!.historyIncomplete).toBe(true);
+    // Explicit false clears.
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, historyIncomplete: false })).toBe(true);
+    expect(store.load()!.historyIncomplete).toBeUndefined();
     // A wrong-typed stored value drops the field, never rejects the snapshot.
     write007(base007([msg007({})], { historyIncomplete: "yes" }));
     const tampered = store.load();

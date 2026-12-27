@@ -523,10 +523,10 @@ function rekeyStoreAfterRotation(
               messages,
               draft,
               phase: persistState.phaseRef.current,
-              // #425: the gap marker carries across the AUTOMATIC rotation
-              // with the retained transcript (the explicit clear resets the
-              // ref before its rekey, so its successor omits the field).
-              ...(persistState.historyIncompleteRef.current ? { historyIncomplete: true } : {}),
+              // #425: explicit true/false — the automatic rotation carries
+              // the marker with the retained transcript; the explicit clear
+              // has already reset the ref, so its successor drops it.
+              historyIncomplete: persistState.historyIncompleteRef.current,
               // Round 18: carry the M-6 markers across the rotation.
               ...(carriedMarkers.length > 0 ? { abandonmentCancelledRrIds: carriedMarkers } : {}),
             });
@@ -2498,9 +2498,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // OLDEST tail part was withheld to protect browser-only history),
         // and a later read reaches the dropped part again.
         setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(result, exact));
-        // #425: a truncated page or a locally-withheld tail leaves a gap
-        // the floor may not recover — the marker is sticky.
-        if (tailCapped || result.completeness === "truncated") setHistoryIncomplete(true);
+        // #425: only a SERVER-CUT page leaves a permanent gap — the
+        // locally-withheld tail is re-fetchable (the strip keeps the
+        // floor), so it never sets the sticky marker.
+        if (result.completeness === "truncated") setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
         // surface as the honest unavailable note, never an unhandled
