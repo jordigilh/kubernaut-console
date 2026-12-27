@@ -222,10 +222,19 @@ export async function waitForPhaseLabel(
   await expect(page.locator(".kn-phase-label")).toHaveText(label, { timeout });
 }
 
-/** True once an ApprovalCard is rendered (workflow requires human sign-off). */
+/** True once an ApprovalCard is rendered (workflow requires human sign-off).
+ * Abstention contract (#469): `false` means "no card within `timeout`" — an
+ * abstention that conflates auto-approved with not-yet-delivered, never a
+ * confirmed auto-approve. Polls point-in-time `.count()` via toPass (the
+ * kubernaut-console#73 mitigation) rather than `toBeVisible()`, whose
+ * actionability/stability checks intermittently never resolved on this exact
+ * churned-transcript surface; `.count() > 0` also cannot throw a strict-mode
+ * violation on element multiplicity into the catch. */
 export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
   try {
-    await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout });
+    await expect(async () => {
+      expect(await page.getByRole("button", { name: "Approve" }).count()).toBeGreaterThan(0);
+    }).toPass({ timeout, intervals: [1_000] });
     return true;
   } catch {
     return false;
@@ -248,10 +257,22 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * console's own handling is already correct (graceful degradation instead of
  * a silent hang), so seeing this card confirms the gap is server-side, not
  * a console bug.
+ *
+ * Abstention contract (#469): `false` means "not denied within `timeout`" —
+ * an abstention, never a confirmed non-denial; a delivery slower than the
+ * budget reads the same false. Polls point-in-time `.count()` via toPass (the
+ * kubernaut-console#73 mitigation, per `isApprovalRequested`). Unlike the
+ * Approve probe's role selector, this raw CSS locator has no hidden filter —
+ * `.count() > 0` sees a hidden-but-present card `toBeVisible()` would abstain
+ * on (unreachable today: the card is conditionally rendered, always visible
+ * when mounted); the flip fires the RBAC alarm for a real denial, so it is
+ * verdict-correct in the gate.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
   try {
-    await expect(page.locator(".kn-approval-denied")).toBeVisible({ timeout });
+    await expect(async () => {
+      expect(await page.locator(".kn-approval-denied").count()).toBeGreaterThan(0);
+    }).toPass({ timeout, intervals: [1_000] });
     return true;
   } catch {
     return false;
@@ -292,11 +313,27 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * because the RAR did not exist *yet* — confirmed live: a first pass of
  * `autonomous-fix.spec.ts` with the old hardcoded 30s window read `false`
  * while `oc get remediationapprovalrequest` showed one created ~2m31s later.
+ *
+ * Budget contract (#469): the two probes run SEQUENTIALLY, each with its own
+ * budget — the Approve-card probe gets `timeout`; the denied-symptom probe
+ * then gets a fixed 10s grace tail. Both race the same AwaitingApproval SSE
+ * delivery + `kubernaut_get_approval_request` fetch (one fetch renders either
+ * card), so the tail only covers the delivery's late-landing window beyond
+ * `timeout`; a denial landing inside the main window is caught on the tail's
+ * first poll. Nominal worst case is `timeout` + 10s, but at the probes' 1s
+ * poll cadence each ends up to one interval before its budget, so a `false`
+ * return actually lands at ≈`timeout` + 8s. `false` therefore ABSTAINS: "no
+ * approval surface converged within the combined window" — a conflation of
+ * genuine auto-approve with a slower-than-window delivery that callers must
+ * not read as a confirmed auto-approve.
  */
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
-  if (await isApprovalDenied(page, 2_000)) {
+  // #469: 2s was too tight for the SSE artifact to land after the main gate
+  // wait — give the denied-symptom probe a real grace budget so both probes
+  // converge or abstain together.
+  if (await isApprovalDenied(page, 10_000)) {
     throw new Error(
       "RemediationOrchestrator required approval and created a real RAR, but the console's " +
         "kubernaut_get_approval_request call was denied for the sre persona. The known RBAC gap " +
