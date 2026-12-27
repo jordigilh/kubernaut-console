@@ -184,12 +184,14 @@ elif [[ $_grep_st -gt 1 ]]; then
 fi
 # Retention pin: stripping credentials must not strip the cluster — the
 # bearer kubeconfig keeps the hub server and CA or the probe dials nothing.
-grep -q "\"server\"" "${KUBECONFIG}" 2>/dev/null || {
-  echo "stub kubectl: bearer-only kubeconfig lost the hub server: ${KUBECONFIG}" >&2
+# Value-anchored: a build writing a DIFFERENT server/CA must fail here,
+# not just one omitting the keys (CodeRabbit PR #474 round).
+grep -q "\"server\": \"https://kubernaut-hub:6443\"" "${KUBECONFIG}" 2>/dev/null || {
+  echo "stub kubectl: bearer-only kubeconfig lost or changed the hub server: ${KUBECONFIG}" >&2
   exit 3
 }
-grep -q "certificate-authority-data" "${KUBECONFIG}" 2>/dev/null || {
-  echo "stub kubectl: bearer-only kubeconfig lost the hub CA: ${KUBECONFIG}" >&2
+grep -q "\"certificate-authority-data\": \"TFNWUklOR0NBLUNBLURBVEE=\"" "${KUBECONFIG}" 2>/dev/null || {
+  echo "stub kubectl: bearer-only kubeconfig lost or changed the hub CA: ${KUBECONFIG}" >&2
   exit 3
 }
 token_ok=0
