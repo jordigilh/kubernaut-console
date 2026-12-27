@@ -3864,6 +3864,4 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(entryA!.verificationSteps![0]!.step).toBe("checks");
     expect(entryB!.verificationSteps).toBeUndefined();
   });
-
-
 });

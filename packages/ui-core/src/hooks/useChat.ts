@@ -1358,7 +1358,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         return true;
       } catch (err) {
         // Fence-first, mirroring callFollowupQuery's catch: an unexpected
-        // unexpected throw in the follow-up tail (a throwing outcome
+        // throw in the follow-up tail (a throwing outcome
         // callback, a parser/updater bug) settles HERE, never by rejecting
         // to the container's generic fallback over the published bubble.
         if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
@@ -2224,10 +2224,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // preserve it like lost/reconnecting.
           connectionDegraded = true;
           setConnectionStatus("interrupted");
-          // Ensemble-8 MED 2/4: the interrupted banner is the single surface
+          // The interrupted banner is the single surface
           // for this ambiguous state (the investigation may still be running
           // server-side) — NO not-delivered note on the placeholder, which
-          // would contradict it; the settle below marks delivery only.
+          // would contradict it.
           setError(STREAM_INTERRUPTED_MESSAGE);
           updateAgent({ isStreaming: false });
           setIsStreamingTracked(false);
