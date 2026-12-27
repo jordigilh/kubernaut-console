@@ -2303,13 +2303,19 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // captured snapshot would freeze before the round-2 dispatch lands.
     await waitFor(() => expect(h.approveCalls()).toHaveLength(2));
     expect(h.approveCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
+    // The round-2 marker's resolution is the success handler's OWN product
+    // (OCR round-7 F4): the buttons-disabled state alone is also satisfied
+    // by the in-flight latch.
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
   // #475 sibling: the decline success handler carries the same round guard,
   // and its LOCAL phase flip (setCurrentPhase("failed")) must not fail the
   // round-2 conversation — a same-name re-arm is the SAME investigation, so
-  // the sameInvestigation fence does not cover it.
+  // the sameInvestigation fence does not cover it. Round 2's OWN decline
+  // (the fresh, round-current flip) fires legitimately at the tail.
   it("UT-CONSOLE-475-002: a late round-1 Decline response keeps the round-2 card decidable and never fails round 2", async () => {
     // Control objectives: AC-12 (the decline journey stays completable —
     // the stale decline's local phase flip is an AC-12 concern).
@@ -2351,17 +2357,23 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // 1's resolution never reached the shared marker.
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
-    // Round 2 decides on the fresh binding (AC-12 completable).
+    // Round 2 decides on the fresh binding via DECLINE (OCR round-7 F2:
+    // the fresh round-2 Decline handler — with its own phase flip — is the
+    // journey this cell's title promises).
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
       await Promise.resolve();
       await Promise.resolve();
     });
     // Re-query inside waitFor (OCR round-4 F3): the accessor is pure — a
     // captured snapshot would freeze before the round-2 dispatch lands.
     await waitFor(() => expect(h.approveCalls()).toHaveLength(2));
-    expect(h.approveCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    expect(h.approveCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v2:${"aa".repeat(32)}` });
+    // The round-2 marker's resolution is the success handler's OWN product
+    // (OCR round-7 F4).
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled());
   });
 
   // #475 R3's changed-round marker split: a LATER-TURN re-arm mints a
@@ -2391,7 +2403,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await vi.advanceTimersByTimeAsync(600);
     });
     await sendFromComposer("continue investigating");
-    await waitFor(() => expect(mockStreamA2A.mock.calls).toHaveLength(2));
+    // Gate on the turn-2 user bubble (OCR round-7 F3: the observable of the
+    // second send) AND the stream invocation (sync only: the agent bubble
+    // renders no text in this harness). The later-turn PREMISE itself —
+    // the round-2 marker minting on the turn-2 agent message — is
+    // discriminated by this cell's END assertions, which fail if the read
+    // converged onto the turn-1 marker.
+    await waitFor(() => {
+      expect(screen.getByText("continue investigating")).toBeInTheDocument();
+      expect(mockStreamA2A.mock.calls).toHaveLength(2);
+    });
     await act(async () => {
       h.statusOpts().onPhaseChange("Executing", {});
       await Promise.resolve();
@@ -2418,6 +2439,13 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
     expect(screen.getByText("Approval requested")).toBeInTheDocument();
   });
+
+  // #475 OCR round-7 F1: named microtask drain — the count maps to the
+  // handler chain's hops; over-draining is inert (the updater only runs at
+  // the act-exit flush), under-draining is the only hazard.
+  async function drainMicrotasks(n: number) {
+    for (let i = 0; i < n; i++) await Promise.resolve();
+  }
 
   // #475 OCR round-5 HIGH: the setMessages updater is DEFERRED to render.
   // A fresh same-RAR read whose freeze lands in that deferred window (after
@@ -2458,17 +2486,15 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // NOT flushed — no render inside the drains), THEN resolve the held
     // read so its freeze lands inside the deferred window, then end the
     // act — the flush runs both queued updaters with the ref already
-    // incremented.
+    // incremented. The 3 pre-read drains map to the handler hops
+    // (dispatchApprovalDecision resume → submitApprovalDecision finally →
+    // handleApprove resume + stamp queue); slack only — over-draining is
+    // inert.
     await act(async () => {
       h.resolveRound1("approved");
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await drainMicrotasks(3);
       h.resolveHeldRead();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      await drainMicrotasks(3);
     });
 
     // The stamp must honor the round that froze inside the window: the
