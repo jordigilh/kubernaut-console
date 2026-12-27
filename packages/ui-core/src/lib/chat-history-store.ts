@@ -454,8 +454,9 @@ function evictOneByReplayability<T extends Pick<ChatMessage, "serverMessageId" |
   return [...messages.slice(0, drop), ...messages.slice(drop + 1)];
 }
 
-/** Halve a message's text with the explicit storage-limit marker (shared by the byte loop and the single-message fallback). The cut backs off a low surrogate so it never splits a pair. */
+/** Halve a message's text with the explicit storage-limit marker (shared by the byte loop and the single-message fallback). The cut backs off a low surrogate so it never splits a pair; text at most marker-length passes through (the bare marker would GROW it). */
 function truncateMessageText<T extends { text: string }>(message: T, marker: string): T {
+  if (message.text.length <= marker.length) return message;
   let cut = Math.max(0, Math.floor((message.text.length - marker.length) / 2));
   const unit = message.text.charCodeAt(cut);
   if (unit >= 0xdc00 && unit <= 0xdfff) cut = Math.max(0, cut - 1);
@@ -1744,10 +1745,10 @@ export interface ChatHistorySaveInput {
   draft: string;
   phase: ChatMessage["phase"] | undefined;
   /**
-   * #425: sticky gap marker — `true` persists `historyIncomplete` on the
-   * saved snapshot (the incomplete-history note renders from it across
-   * remounts until #466's recovery). `undefined`/`false` omit the field;
-   * the CALLER owns stickiness.
+   * #425: the gap marker. `true` persists it, `false` clears it, and
+   * `undefined` CARRIES FORWARD the same conversation's stored value (the
+   * M-6 rule — the draft/pagehide flushes omit the field and must never
+   * drop the marker).
    */
   historyIncomplete?: boolean;
   /**
@@ -2099,21 +2100,13 @@ export function createChatHistoryStore(options: {
     }
   };
 
-  const carriedAbandonmentCancelledRrIds = (conversationId: string): readonly string[] | undefined => {
-    const snapshot = readCarryableSnapshot(conversationId);
-    if (!snapshot) return undefined;
-    const wire = snapshot.abandonmentCancelledRrIds;
+  // The M-6 ids extractor for the carry rule above.
+  const carriedIdsFrom = (snapshot: StoredSnapshot | undefined): readonly string[] | undefined => {
+    const wire = snapshot?.abandonmentCancelledRrIds;
     if (!Array.isArray(wire)) return undefined;
     const ids = wire.filter((id): id is string => typeof id === "string");
     return ids.length > 0 ? ids : undefined;
   };
-
-  // #425: the gap marker's carry-forward — the M-6 rule verbatim: an
-  // OMITTED input preserves what the same conversation stored; an explicit
-  // boolean sets or clears. Without this, every save that omits the field
-  // (the draft flush, the pagehide flush) would silently clear the marker.
-  const carriedHistoryIncomplete = (conversationId: string): boolean | undefined =>
-    readCarryableSnapshot(conversationId)?.historyIncomplete === true ? true : undefined;
 
   const load = (): RestoredChatHistory | null => {
     if (closed) return null;
@@ -2224,15 +2217,16 @@ export function createChatHistoryStore(options: {
     // id (the drawer key's lineage) — the successor id would be the exact
     // wrong-lineage artifact the suspension exists to prevent.
     const persistedConversationId = allowedPredecessorWrite ? expectedConversationId! : input.conversationId;
+    // One stored-snapshot read carries both M-6 fields when their inputs
+    // are omitted (the double parse of two independent readers was a
+    // review finding — saves fire per message-change).
     let abandonmentCancelledRrIds: readonly string[] | undefined = input.abandonmentCancelledRrIds;
-    if (abandonmentCancelledRrIds === undefined) {
-      abandonmentCancelledRrIds = carriedAbandonmentCancelledRrIds(persistedConversationId);
+    let resolvedHistoryIncomplete = input.historyIncomplete;
+    if (abandonmentCancelledRrIds === undefined || resolvedHistoryIncomplete === undefined) {
+      const carryable = readCarryableSnapshot(persistedConversationId);
+      if (abandonmentCancelledRrIds === undefined) abandonmentCancelledRrIds = carriedIdsFrom(carryable);
+      if (resolvedHistoryIncomplete === undefined) resolvedHistoryIncomplete = (carryable?.historyIncomplete === true) ? true : false;
     }
-    // #425: the M-6 carry rule for the gap marker — omitted input preserves
-    // the same conversation's stored value; an explicit boolean sets/clears.
-    const resolvedHistoryIncomplete = input.historyIncomplete !== undefined
-      ? input.historyIncomplete
-      : (carriedHistoryIncomplete(persistedConversationId) ?? false);
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
       conversationId: persistedConversationId,

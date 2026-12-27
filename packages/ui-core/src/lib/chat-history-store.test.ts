@@ -3502,6 +3502,18 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(savedPaste?.text).toContain("[message truncated to fit browser storage limits]");
     expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(savedPaste?.text ?? "")).toBe(false);
     expect(raw.stitchingProvenance).toBe("bridge");
+    // The HIGH-parity cut (a pair starts exactly AT the cut index): the
+    // slice excludes both halves — the refutation probe for the claimed
+    // lone-high case. Even-length astral text puts the cut on a high
+    // surrogate by parity.
+    const storeB = createChatHistoryStore({ keys, storage, now: clock });
+    const pasteB = message({ id: "s-paste-b", text: "😀".repeat(70000), timestamp: 200 });
+    expect(storeB.save({ conversationId: CONVERSATION_A, messages: [...keyed, pasteB], draft: "", phase: undefined })).toBe(true);
+    const rawB = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const savedPasteB = (rawB.messages ?? []).find((m) => m.id === "s-paste-b") as { text?: string } | undefined;
+    expect(savedPasteB).toBeDefined();
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(savedPasteB?.text ?? "")).toBe(false);
+    expect(rawB.stitchingProvenance).toBe("bridge");
   });
 
   it("UT-CONSOLE-425-006: repeated truncation of the same message embeds exactly ONE marker (the refutation probe for the remnant claim)", () => {

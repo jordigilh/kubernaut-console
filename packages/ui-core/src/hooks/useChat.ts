@@ -2319,10 +2319,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // the events are withheld rather than merged — a partial merge
           // could append a half-window, and the incomplete-history note is
           // the honest rendering either way (the discard is deliberate).
+          // #425: no sticky marker here — nothing merged, the floor is
+          // unchanged, and the next mount re-reads the interval.
           setResyncOutcome({ kind: "truncated" });
-          // #425: the partial/stale discard is a gap the floor may not
-          // recover — the marker is sticky.
-          setHistoryIncomplete(true);
           return;
         }
         if (result.status === "empty") {
@@ -2498,10 +2497,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // OLDEST tail part was withheld to protect browser-only history),
         // and a later read reaches the dropped part again.
         setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(result, exact));
-        // #425: permanent gaps only — a SERVER-CUT page and the
-        // partial/stale discard above both leave events the floor cannot
-        // recover; the locally-withheld tail is re-fetchable (the strip
-        // keeps the floor), so it never sets the sticky marker.
+        // #425: only a SERVER-CUT page leaves a permanent gap. Local
+        // withholding alone never sets the sticky marker (the strip keeps
+        // the floor, the events stay re-fetchable) — but a server-cut page
+        // sets it even when the tail is ALSO capped (the cut is permanent
+        // regardless of the cap).
         if (result.completeness === "truncated") setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must

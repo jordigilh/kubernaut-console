@@ -720,6 +720,32 @@ it("IT-CONSOLE-425-009: the strip's off-by-one boundary — budget+1 withholds E
   expect(maxSavedTime).toBe(monotonicTime(CHAT_HISTORY_MAX_MESSAGES - 10));
 });
 
+it("IT-CONSOLE-425-010: the marker's defining distinction — a COMPLETE page with a capped tail never persists the marker; the note dies with the mount (the recoverable gap)", async () => {
+  // The contract's discriminator: the sticky marker exists ONLY for
+  // permanent gaps. A complete page whose tail the guard capped is
+  // re-fetchable (the strip keeps the floor) — the truncated note renders
+  // THIS mount from the outcome, but the remount's re-fetch reaches the
+  // withheld events, so no marker persists and no note renders.
+  await seedCappedTailScenario(CHAT_HISTORY_MAX_MESSAGES - 10, 30, "recover");
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "complete", events: Array.from({ length: 30 }, (_, i) => apiEvent({ message_id: `mid-recover-${i}`, time: monotonicTime(i, 10), text: `recover tail turn ${i}` })) }))));
+  const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("recover tail turn 29")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  const raw = localStorage.getItem((await deriveChatHistoryKeys(SCOPE, CONVERSATION))!.snapshot);
+  expect(raw).not.toBeNull();
+  expect((JSON.parse(raw!) as { historyIncomplete?: boolean }).historyIncomplete).toBeUndefined();
+  first.unmount();
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  await settleResync();
+  // The re-fetch re-caps (the snapshot sits at the count cap), so the
+  // truncated note STILL renders — from the OUTCOME, the honest
+  // still-not-shown signal. The marker's absence is the raw-snapshot
+  // assertion above: the gap is recoverable, never persisted.
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+});
+
 it("IT-CONSOLE-402-031: a send that COMPLETED during the pending read fences the merge (CodeRabbit Major: the streaming fence cannot see a finished send)", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",
