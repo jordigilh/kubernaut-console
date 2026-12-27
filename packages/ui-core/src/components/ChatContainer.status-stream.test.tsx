@@ -2441,12 +2441,18 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     // A LATER TURN: the operator sends a follow-up; the re-arm on the new
-    // turn mints a fresh marker on the new turn's agent message.
+    // turn mints a fresh marker on the new turn's agent message. (Advance
+    // past the 500ms send rate limit first — the turn-1 send was moments
+    // ago in fake time.)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
     await act(async () => {
       fireEvent.change(input, { target: { value: "continue investigating" } });
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       vi.advanceTimersByTime(100);
     });
+    await waitFor(() => expect(mockStreamA2A.mock.calls).toHaveLength(2));
     await act(async () => {
       statusOpts!.onPhaseChange("Executing", {});
       await Promise.resolve();

@@ -555,7 +555,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // or a live approval_request_resolved event) is newer and still decides
   // the card.
   const [sideCardReadObservedResolution, setSideCardReadObservedResolution] = useState<{ name: string; resolution: ApprovalResolution | undefined } | null>(null);
+  // #475: per-RAR approval-round sequence — EXACT-STRING keyed by the
+  // read's canonical name (never matchesRarName: a bare/qualified spelling
+  // pair would fork one RAR into two round sequences). Incremented at
+  // every fresh read landing that freezes read-observed resolution; the
+  // decision dispatch captures it so an older round's response never
+  // resolves a newer round's marker.
+  const approvalRoundByRarRef = useRef<Record<string, number>>({});
   const freezeReadObservedResolution = useCallback((rarName: string) => {
+    approvalRoundByRarRef.current[rarName] = (approvalRoundByRarRef.current[rarName] ?? 0) + 1;
     setSideCardReadObservedResolution({
       name: rarName,
       resolution: messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName)?.approvalResolution,
@@ -572,6 +580,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalFetchedRef.current = null;
       lastRarFetchErrorRef.current = null;
       approvalReviewTokensRef.current = {};
+      // The new conversation owes no approval rounds.
+      approvalRoundByRarRef.current = {};
       // The new conversation owes no side card.
       setSideCardApproval(null);
       // R18-4: the new conversation owes no in-flight decision.
@@ -1550,7 +1560,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // return false (see the tri-state note inside) to release the card's
   // `submitted` latch.
   const dispatchApprovalDecision = useCallback(
-    async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<false | { res: Awaited<ReturnType<typeof callMcpTool>>; sameInvestigation: boolean } | undefined> => {
+    async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<false | { res: Awaited<ReturnType<typeof callMcpTool>>; sameInvestigation: boolean; round: number; markerId: string | undefined } | undefined> => {
       // Approval refusal-latch follow-up to CodeRabbit 4973276697: the
       // return value is the card's ACCEPTANCE signal — `false` only from
       // paths that provably did NOT record a decision (read-only restore,
@@ -1604,6 +1614,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // Nothing was sent — the card must stay decidable.
         return false;
       }
+      // #475: capture the dispatch round and the NEWEST marker for this
+      // RAR at dispatch time. The success handlers guard their stamping on
+      // this round: a fresh same-RAR read landing inside the response's
+      // latency window starts a NEW round, and an older round's response
+      // never resolves a newer round's marker.
+      const dispatchedRound = approvalRoundByRarRef.current[rarName] ?? 0;
+      const dispatchedMarkerId = messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName)?.id;
       const res = await callMcpTool("kubernaut_approve", {
         rar_name: rarName,
         decision,
@@ -1715,8 +1732,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
       // Confirmed success: the RAR-scoped result survives investigation
       // drift; sameInvestigation tells the callers whether the LOCAL phase
-      // flip may still apply.
-      return { res, sameInvestigation };
+      // flip may still apply. #475: round + dispatched-marker id ride along
+      // so the handlers can guard the stamp on the dispatch round.
+      return { res, sameInvestigation, round: dispatchedRound, markerId: dispatchedMarkerId };
     },
     [setError, getConversationGeneration, getStreamEpoch, refreshApprovalBinding, stripCardBindingToken, mcpOptions, lifecycle, isConversationCurrent, isSameInvestigation, restoredReadOnly, sideCardApproval, effectiveRrId],
   );
@@ -1731,7 +1749,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // a successful clearHistory resets the set. The pendingApprovalDecision
   // prop disables both Approve and Decline while an entry exists.
   const submitApprovalDecision = useCallback(
-    async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<false | { res: Awaited<ReturnType<typeof callMcpTool>>; sameInvestigation: boolean } | undefined> => {
+    async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<false | { res: Awaited<ReturnType<typeof callMcpTool>>; sameInvestigation: boolean; round: number; markerId: string | undefined } | undefined> => {
       if (restoredReadOnly) { setError(RESTORED_READ_ONLY_ERROR); return false; }
       // In-flight guard stays `undefined` (not false): a decision for this
       // RAR is genuinely in flight — the card's latch must not release and
@@ -1770,6 +1788,35 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     setError((prev) => (isApprovalRecoveryNotice(prev) ? null : prev));
   }, [setError]);
 
+  // #475: round-guarded resolution stamping, shared by both success
+  // handlers. Round UNCHANGED since dispatch: stamp every matching marker
+  // (the 4962342051 RAR-scoped retained-marker contract). Round CHANGED (a
+  // fresh same-RAR read landed inside the response's latency window):
+  // stamp ONLY the dispatch-time marker, and only when it is no longer the
+  // newest matching marker (a later-turn re-arm minted a round-2 marker —
+  // round 1's marker keeps its own resolution). When the captured marker
+  // IS still the newest (same-turn re-arm converged onto the shared
+  // marker), skip entirely — an older round's response never resolves a
+  // newer round's marker.
+  const stampRoundGuardedResolution = useCallback((rarName: string, round: number, markerId: string | undefined, resolution: ApprovalResolution) => {
+    setMessages((prev) => {
+      if ((approvalRoundByRarRef.current[rarName] ?? 0) === round) {
+        return prev.map((msg) =>
+          msg.approvalRef?.ref === rarName
+            ? { ...msg, approvalResolution: resolution }
+            : msg,
+        );
+      }
+      const newestIdx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
+      if (newestIdx === -1 || prev[newestIdx].id === markerId) return prev;
+      return prev.map((msg) =>
+        msg.id === markerId
+          ? { ...msg, approvalResolution: resolution }
+          : msg,
+      );
+    });
+  }, [setMessages]);
+
   const handleApprove = useCallback(
     async (rarName: string, reason: string): Promise<boolean | undefined> => {
       const out = await submitApprovalDecision(rarName, "Approved", reason);
@@ -1780,16 +1827,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (!out) return undefined;
       // CodeRabbit 4962342051: RAR-scoped — a confirmed success records on
       // the matching RETAINED marker even after a newer investigation took
-      // over (the map matches by the marker's ref; nothing lands on B).
-      setMessages((prev) => prev.map((msg) =>
-        msg.approvalRef?.ref === rarName
-          ? { ...msg, approvalResolution: { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email } }
-          : msg,
-      ));
+      // over (the map matches by the marker's ref; nothing lands on B),
+      // round-guarded per #475 above.
+      stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email });
       clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
       return true;
     },
-    [submitApprovalDecision, setMessages, clearRecoveredApprovalNotice, user.name, user.email],
+    [submitApprovalDecision, stampRoundGuardedResolution, clearRecoveredApprovalNotice, user.name, user.email],
   );
 
   const handleDecline = useCallback(
@@ -1799,18 +1843,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (out === false) return false;
       if (!out) return undefined;
       // CodeRabbit 4962342051: the resolution is RAR-scoped like Approve…
-      setMessages((prev) => prev.map((msg) =>
-        msg.approvalRef?.ref === rarName
-          ? { ...msg, approvalResolution: { name: rarName, decision: "Rejected" as const, decidedBy: user.name || user.email } }
-          : msg,
-      ));
-      // …but the LOCAL phase flip stays investigation-fenced: A's decline
-      // must not fail B's live conversation.
-      if (out.sameInvestigation) setCurrentPhase("failed");
+      stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Rejected" as const, decidedBy: user.name || user.email });
+      // …but the LOCAL phase flip stays investigation-fenced AND
+      // round-guarded (#475): A's decline must not fail B's live
+      // conversation, and a stale round's decline must not fail a same-name
+      // re-arm's round-2 conversation (the same investigation).
+      if (out.sameInvestigation && (approvalRoundByRarRef.current[rarName] ?? 0) === out.round) setCurrentPhase("failed");
       clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
       return true;
     },
-    [submitApprovalDecision, setMessages, clearRecoveredApprovalNotice, setCurrentPhase, user.name, user.email],
+    [submitApprovalDecision, stampRoundGuardedResolution, clearRecoveredApprovalNotice, setCurrentPhase, user.name, user.email],
   );
 
   const handleDismiss = useCallback(
