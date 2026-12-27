@@ -16,7 +16,7 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // no per-test timeout, so Playwright's 30s default bounds each test and the
 // probes poll to their own deadlines — a default-budget (30s) cell would run
 // the full discrimination chain (timeout + 10s tail + 10s side-card re-probe
-// + 2s resolution check ≈ timeout + 22s) past the test envelope (plan §3).
+// + up to three 2s disambiguation probes ≈ timeout + 26s) past the test envelope (plan §3).
 // Approximates the real marker's visible shape (AgentBubble.tsx renders
 // data-testid="approval-ref-marker"); only that testid is load-bearing for
 // the probes. The denial-family cells (469-01/02/03) inject no Approve
@@ -171,7 +171,7 @@ test("IT-CONSOLE-469-07: a READ-SOURCED decided card with no transcript resoluti
     const marker = document.createElement("div");
     marker.className = "kn-approval-ref-marker";
     marker.dataset.testid = "approval-ref-marker";
-    marker.textContent = "Approval required — An approval was requested on this decision. Reference: rar-fixture.";
+    marker.textContent = "Approval requested — An approval was requested on this decision. Reference: rar-fixture.";
     document.body.appendChild(marker);
     const card = document.createElement("aside");
     card.dataset.testid = "approval-side-card";
@@ -188,5 +188,35 @@ test("IT-CONSOLE-469-07: a READ-SOURCED decided card with no transcript resoluti
     document.body.appendChild(card);
   });
   await expect(assertApprovalGateReachable(page, 100)).rejects.toThrow(/already decided by another approver/);
+});
+
+test("IT-CONSOLE-469-08: an EXPIRED-but-undecided RAR reports the expiry, never the RBAC alarm", async ({ page }) => {
+  // The area-review disambiguation: an expired card renders disabled
+  // buttons with NO resolution anywhere — the same marker/no-enabled-button
+  // shape as a denial. The countdown badge distinguishes it (AU-2/AU-3:
+  // the operator gets the true cause; a false RBAC alarm sends them
+  // hunting an access gap that does not exist).
+  await page.setContent("<!DOCTYPE html><html><body></body></html>");
+  await page.evaluate(() => {
+    const marker = document.createElement("div");
+    marker.className = "kn-approval-ref-marker";
+    marker.dataset.testid = "approval-ref-marker";
+    marker.textContent = "Approval requested — An approval was requested on this decision. Reference: rar-fixture.";
+    document.body.appendChild(marker);
+    const card = document.createElement("aside");
+    card.dataset.testid = "approval-side-card";
+    for (const label of ["Approve", "Decline"]) {
+      const button = document.createElement("button");
+      button.textContent = label;
+      button.disabled = true;
+      card.appendChild(button);
+    }
+    const countdown = document.createElement("span");
+    countdown.dataset.testid = "approval-countdown";
+    countdown.textContent = "expired";
+    card.appendChild(countdown);
+    document.body.appendChild(card);
+  });
+  await expect(assertApprovalGateReachable(page, 100)).rejects.toThrow(/expired before a decision/);
 });
 

@@ -271,8 +271,9 @@ export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<
 }
 
 export async function approveIfRequested(page: Page): Promise<void> {
-  if (await isApprovalRequested(page)) {
-    await page.getByRole("button", { name: "Approve" }).click();
+  const approve = approveActionButton(page);
+  if (await pollUntilPresent(approve, 5_000)) {
+    await approve.first().click();
   }
 }
 
@@ -360,14 +361,20 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * first poll. Each probe polls on a ~1s cadence and performs a final check
  * at its deadline. A `false` return lands at ≈`timeout` + 10s (the two
  * probes' combined window); a TRUE-symptom verdict runs the full
- * discrimination chain — denied tail + 10s side-card re-probe + 2s
- * resolution check — ≈`timeout` + 22s. `false` therefore ABSTAINS: "no
- * approval surface was confirmed by the probes' ordered discrimination" —
+ * discrimination chain — denied tail + 10s side-card re-probe + up to
+ * three 2s disambiguation probes (transcript resolution, card resolution,
+ * expiry) — ≈`timeout` + 26s. `false` therefore ABSTAINS: "no approval
+ * surface was confirmed by the probes' ordered discrimination" —
  * a conflation of genuine auto-approve with a slower-than-window delivery
  * that callers must not read as a confirmed auto-approve. Named blind
  * spot: a side card landing BEFORE the marker inside a sub-second
  * first-probe budget reads false (the count check vetoes it); live
- * budgets (≥30s) cover that ordering.
+ * budgets (≥30s) cover that ordering. Further named blind spots: the
+ * marker/no-enabled-button shape is also the authorized shape in the
+ * detached popover (card and notice both suppressed there — today's live
+ * flows probe from the panel); `approveActionButton` matches any enabled
+ * Approve button page-wide (ApprovalReviewPage renders one under its own
+ * gating — no overlap in current flows).
  */
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
@@ -390,21 +397,34 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
     // not produce a transcript resolution). Never report a decided RAR as
     // an RBAC regression. (Two try/catch visibility probes — the file's
     // abstention idiom; checked separately: both surfaces can co-exist and
-    // a combined locator would strict-mode throw.)
+    // a combined locator would strict-mode throw; .first() states the
+    // multi-marker intent.)
     let decidedElsewhere = true;
     try {
-      await expect(page.getByTestId("approval-ref-resolution")).toBeVisible({ timeout: 2_000 });
+      await expect(page.getByTestId("approval-ref-resolution").first()).toBeVisible({ timeout: 2_000 });
     } catch {
       try {
-        await expect(page.getByTestId("approval-card-resolution")).toBeVisible({ timeout: 2_000 });
+        await expect(page.getByTestId("approval-card-resolution").first()).toBeVisible({ timeout: 2_000 });
       } catch {
         decidedElsewhere = false;
       }
     }
+    // An EXPIRED-but-undecided RAR shows the same marker/no-enabled-button
+    // shape as a denial — disambiguated by the countdown badge (the
+    // operator gets the true cause, never a false RBAC alarm; AU-2/AU-3
+    // honesty: the alarm fires when due and abstains honestly when not).
+    const countdown = page.getByTestId("approval-countdown");
+    if ((await countdown.count()) > 0 && /expired/i.test((await countdown.first().textContent()) ?? "")) {
+      throw new Error(
+        "RemediationOrchestrator required approval, but the RAR expired before a decision was recorded. " +
+        "The decision controls are disabled; re-run with a fresh RAR.",
+      );
+    }
     if (decidedElsewhere) {
       throw new Error(
         "RemediationOrchestrator required approval, but the RAR was already decided by another approver " +
-        "(the transcript marker carries a resolution and no decision controls render). Re-run with a fresh RAR.",
+        "(the decision is already recorded — the transcript resolution or the side card's resolved row shows it; " +
+        "no decision controls render). Re-run with a fresh RAR.",
       );
     }
     throw new Error(

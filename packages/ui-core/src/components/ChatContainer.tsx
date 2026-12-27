@@ -24,7 +24,7 @@ import {
 import { isInvestigationEngaged } from "../lib/query-intent";
 import { useChatSurfaceMode } from "./chat-surface-mode";
 import { createAbandonmentCancelSender, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
-import { findApprovalMessageIndex } from "../lib/approval-dedup";
+import { findApprovalMessageIndex, matchesRarName } from "../lib/approval-dedup";
 import { maxChatPhase } from "../lib/phase-rank";
 import { generateConversationId } from "../lib/investigation-pane-registry";
 import { buildDeferredContext } from "../lib/context-builder";
@@ -630,8 +630,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         return;
       }
       // CR #8: a superseded read (a newer read started after this one)
-      // writes nothing — its error is stale and its content is older.
-      if (myReadSeq !== approvalReadSeqRef.current) return;
+      // writes nothing — its error is stale and its content is older. Its
+      // OWN latch entry must go too (token-conditional, so a newer fetch's
+      // latch survives): a superseding cross-RAR refresh must not leave
+      // this RAR latched with no card — the R18-2 silent-miss.
+      if (myReadSeq !== approvalReadSeqRef.current) {
+        releaseOwnLatch();
+        return;
+      }
       // R18-2 (4956070392): the RR fence retired THIS fetch — its latch
       // entry must go too, or a later status replay for the same RAR
       // returns at the latch and never re-fetches the card.
@@ -652,12 +658,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // CR #9 + owner ruling: a card rendered by a PRIOR authorized
           // read of THIS RAR must go — a de-authorized user sees no
           // decision controls for an approval the server just refused
-          // (RAR-08/NAV-04). Name-matched (an unrelated card stays); the
-          // cache entry dies with the card so no stale binding lingers.
-          // The neutral notice reports the state change (AC-12, CC6.1,
-          // ASVS V5.1 — no approval data, session state only; EU AI Act
-          // Art. 14 — the operator stays aware of the change).
-          if (sideCardApproval !== null && (rarName === sideCardApproval.name || rarName.endsWith("/" + sideCardApproval.name))) {
+          // (RAR-08/NAV-04). Name-matched across spellings (the shared
+          // matcher); an unrelated card stays; the cache entry dies with
+          // the card so no stale binding lingers. The neutral notice
+          // reports the state change (AC-12, CC6.1, ASVS V5.1 — no
+          // approval data, session state only; EU AI Act Art. 14 — the
+          // operator stays aware of the change).
+          // Stale-closure note: safe by construction — while this fetch
+          // owns the read sequence no other read can write the card, and
+          // clearConversation (the only non-read nuller) is fenced by the
+          // generation check above.
+          if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
             delete approvalReviewTokensRef.current[sideCardApproval.name];
             setSideCardApproval(null);
             setApprovalAccessRevoked(sideCardApproval.name);
@@ -739,8 +750,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         delete approvalReviewTokensRef.current[approvalData.name];
       }
       setSideCardApproval(approvalData);
-      // CR #9: an authorized read restores access — the notice goes.
+      // CR #9: an authorized read restores access — the notice goes, and
+      // the denial latch must not outlive the recovery (a stale
+      // approvalDenied would keep the watchdog disarmed for a later
+      // same-RR RAR — the per-RR reset's own comment states the invariant).
       setApprovalAccessRevoked(null);
+      setApprovalDenied(false);
       setCurrentPhase("decision");
       userScrolledUpRef.current = false;
     });
@@ -844,16 +859,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   }, [effectiveRrId]);
   // The authoritative approval surface for THIS RAR: the side card the
   // verified read rendered — RAR-scoped against the CURRENT status
-  // metadata, so a retained prior-RAR card never disarms a new RR's
-  // watchdog (the #295 pickup contract) — or a definitive permission
-  // denial. Marker presence alone NEVER disarms: the transcript marker
-  // is inert history (#406 split); a transient read failure must keep
-  // the resync retrying pickup. Accepted residual: an SSE marker whose
-  // status replays never carry approval_request_name keeps the watchdog
-  // armed for the bounded 600s window (~20 resyncs) — noisy, not silent.
+  // metadata (name-matched across spellings by the shared matcher, so a
+  // retained prior-RAR card never disarms a new RR's watchdog — the #295
+  // pickup contract) — or a definitive permission denial. Marker presence
+  // alone NEVER disarms: the transcript marker is inert history (#406
+  // split); a transient read failure must keep the resync retrying
+  // pickup. Accepted residual: an SSE marker whose status replays never
+  // carry approval_request_name keeps the watchdog armed for the bounded
+  // 600s window (~20 resyncs) — noisy, not silent.
+  const currentRarName = statusMetadata?.approval_request_name as string | undefined;
   const approvalSurfaceEstablished =
-    (sideCardApproval?.name !== undefined &&
-      sideCardApproval.name === (statusMetadata?.approval_request_name as string | undefined)) ||
+    (sideCardApproval !== null && currentRarName !== undefined && matchesRarName(sideCardApproval.name, currentRarName)) ||
     approvalDenied;
   const watchdogArmed =
     Boolean(effectiveRrId)
@@ -1417,7 +1433,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // CR #8: a superseded refresh (a newer read started after this one)
       // writes nothing.
       if (myReadSeq !== approvalReadSeqRef.current) return false;
-      if (res.error) return false;
+      // CR #9 parity: the refresh is a READ — a permission-denied result
+      // latches and clears the matching card exactly like the status path
+      // (a de-authorized user keeps no decision controls; the neutral
+      // notice reports the change). Any other error stays a generic
+      // no-binding result (nothing was recorded; the caller reports it).
+      if (res.error) {
+        if (isPermissionDeniedError(res.error)) {
+          setApprovalDenied(true);
+          if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
+            delete approvalReviewTokensRef.current[sideCardApproval.name];
+            setSideCardApproval(null);
+            setApprovalAccessRevoked(sideCardApproval.name);
+          }
+        }
+        return false;
+      }
       const approvalData = toApprovalRequest(parseApprovalToolResult(res.result), rarName);
       if (!approvalData.reviewToken) return false;
       // Key the cache on the read's canonical name: the decision handler
@@ -1430,13 +1461,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // re-see current content before deciding); the transcript's marker is
       // name-stable and needs no rewrite.
       setSideCardApproval((prev) =>
-        prev === null || prev.name === approvalData.name || prev.name === rarName ? approvalData : prev,
+        prev === null || matchesRarName(prev.name, approvalData.name) || matchesRarName(prev.name, rarName) ? approvalData : prev,
       );
       // CR #9: an authorized re-bind restores access — the notice goes.
       setApprovalAccessRevoked(null);
       return true;
     },
-    [setSideCardApproval, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution],
+    [setSideCardApproval, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution, sideCardApproval],
   );
 
   // CodeRabbit 4981715923 (PR #385): a stale reviewed-content binding must

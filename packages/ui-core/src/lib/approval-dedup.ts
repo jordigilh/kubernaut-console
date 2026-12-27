@@ -48,3 +48,15 @@ export function findApprovalMessageIndex(
   // findLastIndex (newest) matches the rrId path: a re-armed RAR converges onto the current turn's marker.
   return messages.findLastIndex((m) => m.approvalRef?.ref === rarName);
 }
+
+/**
+ * RAR-name match across canonical spellings: the status metadata carries
+ * the bare name (kubernaut#1959) while a read payload's metadata.name may
+ * be namespace-qualified. Two-way suffix matching covers every mixed form;
+ * different RARs never match (the suffix must be the whole other operand).
+ * ONE definition shared by the denial clear, the watchdog disarm, and the
+ * refresh replace — the CR-round area reviews found all three diverging.
+ */
+export function matchesRarName(a: string, b: string): boolean {
+  return a === b || a.endsWith("/" + b) || b.endsWith("/" + a);
+}

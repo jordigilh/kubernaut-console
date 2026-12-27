@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { findApprovalMessageIndex } from "./approval-dedup";
+import { findApprovalMessageIndex, matchesRarName } from "./approval-dedup";
 import type { ChatMessage } from "../hooks/useChat";
 import type { ApprovalRefMarker } from "./approval-ref";
 
@@ -65,5 +65,21 @@ describe("findApprovalMessageIndex", () => {
       agentMessage({ id: "turn-2", approvalRef: { ref: "rar-shared", source: "live-rar" } }),
     ];
     expect(findApprovalMessageIndex(messages, undefined, "rar-shared")).toBe(2);
+  });
+});
+
+describe("matchesRarName (shared status↔card matcher, area-review finding)", () => {
+  it("UT-CONSOLE-406-069: matches every canonical spelling pair of the SAME RAR", () => {
+    expect(matchesRarName("rar-1", "rar-1")).toBe(true);
+    expect(matchesRarName("kubernaut-system/rar-1", "rar-1")).toBe(true);
+    expect(matchesRarName("rar-1", "kubernaut-system/rar-1")).toBe(true);
+    expect(matchesRarName("kubernaut-system/rar-1", "kubernaut-system/rar-1")).toBe(true);
+  });
+
+  it("UT-CONSOLE-406-070: different RARs never match — the suffix must be the whole other operand", () => {
+    expect(matchesRarName("rar-1", "rar-2")).toBe(false);
+    expect(matchesRarName("kubernaut-system/rar-1", "kubernaut-system/rar-2")).toBe(false);
+    expect(matchesRarName("rar-1", "x/rar-12")).toBe(false);
+    expect(matchesRarName("kubernaut-system/rar-1", "rar-11")).toBe(false);
   });
 });
