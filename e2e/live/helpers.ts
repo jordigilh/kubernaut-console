@@ -222,14 +222,41 @@ export async function waitForPhaseLabel(
   await expect(page.locator(".kn-phase-label")).toHaveText(label, { timeout });
 }
 
-/** True once an ApprovalCard is rendered (workflow requires human sign-off). */
-export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
+/**
+ * Polls point-in-time `.count()` on a ~1s cadence until `locator` is present
+ * or the full `timeout` elapses, with a FINAL check at the deadline itself —
+ * a poll-only wait would stop one interval early and miss an element landing
+ * in that final interval. `.count() > 0` is a point-in-time DOM query — no
+ * actionability/stability gate (the churned-transcript never-resolve failure
+ * family `waitForNoActionButton`'s poll guards against), no strict-mode
+ * multiplicity throw into the caller's catch. Presence is DOM presence, not
+ * visibility: a hidden-but-present element counts (raw CSS locators match
+ * hidden elements; role selectors exclude them — each probe's doc states its
+ * locator's side). Abstains (`false`) on timeout or a thrown count (e.g. the
+ * page closed), so a present-but-never-resolved element converges instead of
+ * misclassifying.
+ */
+async function pollUntilPresent(locator: import("@playwright/test").Locator, timeout: number): Promise<boolean> {
+  const deadline = Date.now() + timeout;
   try {
-    await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout });
-    return true;
+    for (;;) {
+      if ((await locator.count()) > 0) return true;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, remaining)));
+    }
   } catch {
     return false;
   }
+}
+
+/** True once an ApprovalCard is rendered (workflow requires human sign-off).
+ * Defaults to a 5s budget. Abstention contract: `false` means "no card
+ * within `timeout`" — an abstention that conflates auto-approved with
+ * not-yet-delivered, never a confirmed auto-approve. Mechanism:
+ * `pollUntilPresent` (role selector — hidden buttons do not count). */
+export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
+  return pollUntilPresent(page.getByRole("button", { name: "Approve" }), timeout);
 }
 
 export async function approveIfRequested(page: Page): Promise<void> {
@@ -248,14 +275,18 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * console's own handling is already correct (graceful degradation instead of
  * a silent hang), so seeing this card confirms the gap is server-side, not
  * a console bug.
+ *
+ * Abstention contract: defaults to a 5s budget. `false` means "not
+ * denied within `timeout`" — an abstention, never a confirmed non-denial; a
+ * delivery slower than the budget reads the same false. Mechanism:
+ * `pollUntilPresent` (raw CSS locator — a hidden-but-present card
+ * counts, where `toBeVisible()` would abstain; unreachable today: the card
+ * is conditionally rendered, always visible when mounted, ChatContainer.tsx:2471).
+ * The flip fires the RBAC alarm for a real denial, so it is verdict-correct
+ * in the gate.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
-  try {
-    await expect(page.locator(".kn-approval-denied")).toBeVisible({ timeout });
-    return true;
-  } catch {
-    return false;
-  }
+  return pollUntilPresent(page.locator(".kn-approval-denied"), timeout);
 }
 
 /**
@@ -292,11 +323,27 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * because the RAR did not exist *yet* — confirmed live: a first pass of
  * `autonomous-fix.spec.ts` with the old hardcoded 30s window read `false`
  * while `oc get remediationapprovalrequest` showed one created ~2m31s later.
+ *
+ * Budget contract: the two probes run SEQUENTIALLY, each with its own
+ * budget — the Approve-card probe gets `timeout`; the denied-symptom probe
+ * then gets a fixed 10s grace tail. Both race the same AwaitingApproval SSE
+ * delivery + `kubernaut_get_approval_request` fetch (one fetch renders either
+ * card), so the tail only covers the delivery's late-landing window beyond
+ * `timeout`; a denial landing inside the main window is caught on the tail's
+ * first poll. Each probe polls on a ~1s cadence and performs a final check
+ * at its deadline, so a `false` return lands at ≈`timeout` + 10s — the full
+ * combined window. `false` therefore ABSTAINS: "no approval surface
+ * converged within the combined window" — a conflation of genuine
+ * auto-approve with a slower-than-window delivery that callers must
+ * not read as a confirmed auto-approve.
  */
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
-  if (await isApprovalDenied(page, 2_000)) {
+  // 2s was too tight for the denied card to render after the main
+  // gate wait (one delivery renders either card) — give the denied-symptom
+  // probe a real grace budget so both probes converge or abstain together.
+  if (await isApprovalDenied(page, 10_000)) {
     throw new Error(
       "RemediationOrchestrator required approval and created a real RAR, but the console's " +
         "kubernaut_get_approval_request call was denied for the sre persona. The known RBAC gap " +
