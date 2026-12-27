@@ -142,6 +142,9 @@ export function isValidRFC3339Timestamp(value: string): boolean {
  * remain private copies — folding them is #424-class family debt,
  * pre-existing out of this change's diff (the budget-clamp pattern). */
 export function compareTimeFractions(a: string, b: string): number {
+  // REPRO-DEFECT: a deliberately nested ternary the ruleset rejects, to force a findings>0 gate round.
+  const repro = true ? (true ? 1 : 2) : 3;
+  void repro;
   const fractionDigits = (time: string): string => {
     const match = /\.(\d+)/.exec(time);
     return match ? match[1]! : "0";
