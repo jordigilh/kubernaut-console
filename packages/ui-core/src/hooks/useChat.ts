@@ -854,13 +854,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     if (!isStreaming) {
       // #167 (SC-28 minimization): an empty conversation with no draft is
       // not persisted — nothing to restore.
+      // #425: historyIncomplete rides the dep array below — a zero-delta
+      // truncated merge changes NO messages, so without the flag there the
+      // save would never fire and the marker would be lost. The explicit
+      // ref value (never undefined) means false CLEARS the stored marker
+      // (the rotation/clear resets rely on that); the ChatContainer flush
+      // omits the field and rides the store's M-6 carry instead.
       if (history && contextIdRef.current && (messages.length > 0 || history.getDraft() !== "")) {
         history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase, historyIncomplete: historyIncompleteRef.current });
       }
     }
-    // historyIncomplete in the deps: a zero-delta truncated merge changes
-    // NO messages, so without the flag here its save would never fire and
-    // the marker would be lost.
   }, [messages, isStreaming, history, currentPhase, historyIncomplete]);
 
   useEffect(() => {
@@ -2394,7 +2397,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // unbounded tail append (a full tail is the cap itself) would
         // let one ordinary restore evict every original entry and the seam
         // marker — including the last bridge pair — and repeated pre-change
-        // tails (a pre-change snapshot carries no read floor) would
+        // tails (a pre-change snapshot carries no read floor, so its
+        // appends displace originals every mount — retained stamps arm
+        // mode escalation only after the first save) would
         // displace originals without advancing the saved read
         // floor. Server content is RE-READABLE; evicted browser-only
         // content is not — the asymmetry the guard enforces. The append is

@@ -597,6 +597,10 @@ it("IT-CONSOLE-425-001: a truncated page whose keys are ALL known is zero-delta 
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   const persisted001 = await readRawPersistedSnapshot();
   expect((persisted001.messages as Array<{ resyncMarker?: boolean }>).some((m) => m.resyncMarker === true)).toBe(false);
+  // The zero-delta marker persistence (the persist effect's flag dep): no
+  // message changed in this merge, so WITHOUT historyIncomplete in the
+  // deps the save would never fire and the marker would be lost.
+  expect(persisted001.historyIncomplete).toBe(true);
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
 });
 
@@ -731,12 +735,14 @@ it("IT-CONSOLE-425-009: the strip's off-by-one boundary — budget+1 withholds E
   expect(maxSavedTime).toBe(monotonicTime(CHAT_HISTORY_MAX_MESSAGES - 10));
 });
 
-it("IT-CONSOLE-425-010: the marker's defining distinction — a COMPLETE page with a capped tail never persists the marker; the note dies with the mount (the recoverable gap)", async () => {
+it("IT-CONSOLE-425-010: the marker's defining distinction — a COMPLETE page with a capped tail never PERSISTS the marker (the recoverable gap); the remount's note renders from its own outcome", async () => {
   // The contract's discriminator: the sticky marker exists ONLY for
   // permanent gaps. A complete page whose tail the guard capped is
-  // re-fetchable (the strip keeps the floor) — the truncated note renders
-  // THIS mount from the outcome, but the remount's re-fetch reaches the
-  // withheld events, so no marker persists and no note renders.
+  // re-fetchable (the strip keeps the floor), so no marker persists —
+  // the remount's note (should one render) comes from its OWN outcome,
+  // never the persisted field. The builder seeds the snapshot; its
+  // truncated-page mock is deliberately overridden below — this cell
+  // serves its own COMPLETE page.
   await seedCappedTailScenario(CHAT_HISTORY_MAX_MESSAGES - 10, 30, "recover");
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "complete", events: Array.from({ length: 30 }, (_, i) => apiEvent({ message_id: `mid-recover-${i}`, time: monotonicTime(i, 10), text: `recover tail turn ${i}` })) }))));
   const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
