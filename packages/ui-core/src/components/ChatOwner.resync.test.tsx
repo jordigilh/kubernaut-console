@@ -910,7 +910,7 @@ it("IT-CONSOLE-402-034: a restored conversation already at the cap appends NOTHI
 
 /** A per-URL transcript server: the first read answers page1, cursor reads
  * answer the successor pages in order (repeating the last when exhausted). */
-const walkServer = (pages: Array<(url: string) => Response>) =>
+const walkServer = (pages: Array<(url: string) => Response | Promise<Response>>) =>
   transcriptRouteStub((id, url) => {
     const isCursorRead = url.includes("cursor=");
     const index = fetchMock.mock.calls.filter(([u]) => String(u).includes("cursor=")).length;

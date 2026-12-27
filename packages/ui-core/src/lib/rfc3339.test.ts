@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isValidRFC3339Timestamp, normalizeRFC3339, RFC3339_SHAPE } from "./rfc3339";
+import { compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339, RFC3339_SHAPE } from "./rfc3339";
 
 // UT-CONSOLE-402-RFC: the FULL predicate's DIRECT unit matrix (OCR round:
 // before this, the predicate was probed only indirectly through the
@@ -68,5 +68,27 @@ describe("UT-CONSOLE-402-RFC: isValidRFC3339Timestamp — the one bridge-time pr
     expect(normalizeRFC3339("2026-12-21T10:00:00z")).toBe("2026-12-21T10:00:00Z"); // lowercase z
     expect(normalizeRFC3339("2026-12-21 10:00:00z")).toBe("2026-12-21T10:00:00Z"); // all three together
     expect(normalizeRFC3339("2026-12-21T10:00:00Z")).toBe("2026-12-21T10:00:00Z"); // canonical: unchanged
+  });
+});
+
+describe("compareTimeFractions (#466 — the shared sub-millisecond comparator)", () => {
+  it("compares digit-wise past the 9-digit nanosecond boundary where a numeric conversion mis-compares, and defaults a missing fraction to zero", () => {
+    // .0000000001 vs .000000001: equal under any numeric truncation past
+    // 9 digits; digit-wise padding orders them correctly.
+    expect(compareTimeFractions("2026-12-21T10:00:00.0000000001Z", "2026-12-21T10:00:00.000000001Z")).toBe(-1);
+    expect(compareTimeFractions("2026-12-21T10:00:00.000000001Z", "2026-12-21T10:00:00.0000000001Z")).toBe(1);
+    // Equal fractions (differing precision) compare zero.
+    expect(compareTimeFractions("2026-12-21T10:00:00.5Z", "2026-12-21T10:00:00.500Z")).toBe(0);
+    expect(compareTimeFractions("2026-12-21T10:00:00.500Z", "2026-12-21T10:00:00.5Z")).toBe(0);
+    // A missing fraction is zero: any present fraction is later.
+    expect(compareTimeFractions("2026-12-21T10:00:00.1Z", "2026-12-21T10:00:00Z")).toBe(1);
+    expect(compareTimeFractions("2026-12-21T10:00:00Z", "2026-12-21T10:00:00.1Z")).toBe(-1);
+    expect(compareTimeFractions("2026-12-21T10:00:00Z", "2026-12-21T10:00:00Z")).toBe(0);
+    // The degradation contract (the docstring's precondition, pinned so a
+    // future regex "fix" cannot silently change it): shapes the family
+    // predicate rejects — a comma fraction — read as NO fraction (0), never
+    // throw, never match the digits after a rejected separator.
+    expect(compareTimeFractions("2026-12-21T10:00:00,5Z", "2026-12-21T10:00:00.1Z")).toBe(-1);
+    expect(compareTimeFractions("2026-12-21T10:00:00,5Z", "2026-12-21T10:00:00Z")).toBe(0);
   });
 });

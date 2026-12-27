@@ -3584,8 +3584,8 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.stitchingProvenance).toBe("bridge");
   });
 
-  it("UT-CONSOLE-466-002: floorAnchorIndex orders by the NORMALIZED PARSE with the fraction tie-break — a precision-differing serverTime no longer lowers the anchor (riding 3)", () => {
-    // Named defect (riding 3): the raw string compare ordered ".500Z" BELOW
+  it("UT-CONSOLE-466-002: floorAnchorIndex orders by the NORMALIZED PARSE with the fraction tie-break — a precision-differing serverTime no longer lowers the anchor (#466 D8)", () => {
+    // Named defect (#466 D8): the raw string compare ordered ".500Z" BELOW
     // "Z" ('.' < 'Z'), so the anchor landed on the no-fraction pair and the
     // .500 pair — the TRUE maximum — was evicted. The family convention
     // (normalizeRFC3339 + Date.parse + compareTimeFractions) keeps the true
@@ -3601,16 +3601,41 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
     expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
     // The .500 pair (the true maximum) is the anchor and SURVIVES; the
-    // pre-fix string compare anchored on q-plain and evicted p-max.
+    // string compare would anchor q-plain and evict p-max.
     expect(raw.messages.some((m) => m.id === "p-max")).toBe(true);
     expect(raw.messages.some((m) => m.id === "q-plain")).toBe(false);
   });
 
-  it("UT-CONSOLE-466-003: recordAbandonmentCancelled's amend-rewrite PRESERVES historyIncomplete (the riding-1 store-level exoneration pin)", () => {
-    // Riding 1's stated defect site does not reproduce at the store level:
-    // the amend serializes the WHOLE parsed snapshot, so the marker
-    // round-trips. The REAL riding-1 defect was the container flush's
-    // omit-carry — pinned end-to-end by IT-CONSOLE-466-007. Control
+  it("UT-CONSOLE-466-002b: floorAnchorIndex breaks WHOLE-MILLISECOND ties by the fraction — the sub-millisecond maximum anchors in EITHER array order (#466 D8, tie-break arm)", () => {
+    // The parse alone cannot order these: both fractions collapse to the
+    // SAME millisecond under truncating AND rounding engines (.0004 stays
+    // below the .0005 rounding boundary). BOTH orders are pinned: with
+    // the later fraction FIRST, a last-wins rule would anchor f-early;
+    // with it LAST, a first-wins rule (no tie-advance at all) would anchor
+    // f-early — only the digit-wise fraction compare picks f-late both
+    // ways. 199 keyless + two same-ms pairs; excess 1 evicts the
+    // NON-anchor.
+    const runOrder = (messages: ReturnType<typeof message>[]) => {
+      const store = createChatHistoryStore({ keys, storage, now: clock });
+      expect(store.save({ conversationId: CONVERSATION_A, messages, draft: "", phase: undefined })).toBe(true);
+      const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+      expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+      expect(raw.messages.some((m) => m.id === "f-late")).toBe(true);
+      expect(raw.messages.some((m) => m.id === "f-early")).toBe(false);
+      sessionStorage.clear();
+      localStorage.clear();
+    };
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `k-${i}`, text: "x", timestamp: i }));
+    const laterFraction = message({ id: "f-late", text: "k".repeat(32), timestamp: 300, serverMessageId: "mid-f-late", serverTime: "2026-12-21T09:00:00.0004Z" });
+    const earlierFraction = message({ id: "f-early", text: "k".repeat(32), timestamp: 301, serverMessageId: "mid-f-early", serverTime: "2026-12-21T09:00:00.0001Z" });
+    runOrder([...keyless, laterFraction, earlierFraction]);
+    runOrder([...keyless, earlierFraction, laterFraction]);
+  });
+
+  it("UT-CONSOLE-466-003: recordAbandonmentCancelled's amend-rewrite PRESERVES historyIncomplete (#466 D6, store level)", () => {
+    // The amend serializes the WHOLE parsed snapshot, so the marker
+    // round-trips — the store-level contract pin. The unload-window defect
+    // itself is pinned end-to-end by IT-CONSOLE-466-007. Control
     // objective: AU-2/AU-3 — the abandonment record must not degrade the
     // gap marker it amends alongside.
     const store = createChatHistoryStore({ keys, storage, now: clock });
@@ -3630,8 +3655,10 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // Set: persists and restores.
     expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
     expect(store.load()!.historyIncomplete).toBe(true);
-    // OMITTED input carries the stored value (the draft/pagehide flushes
-    // omit the field — they must never drop the marker).
+    // OMITTED input carries the stored value (a producer that omits the
+    // field must never drop the marker — the store-level M-6 contract; the
+    // current producers all pass explicitly, so the carry is exercised
+    // here directly).
     expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
     expect(store.load()!.historyIncomplete).toBe(true);
     // Explicit false clears.
