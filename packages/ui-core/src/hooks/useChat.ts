@@ -739,8 +739,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // remounts. Seeded from the restored snapshot; set when a truncated
   // outcome lands; cleared only with the conversation (rotation/clear) —
   // recovery is #466's backward-paging work.
-  const historyIncompleteRef = useRef(false);
-  const [historyIncomplete, setHistoryIncompleteState] = useState(false);
+  // Initialized FROM THE RESTORED SNAPSHOT (not false): the persist
+  // effect below is declared BEFORE the resync effect that reads
+  // `restored`, so a false-initialized ref would clear the stored marker
+  // in the first mount's save before the seed could rewrite it.
+  const historyIncompleteRef = useRef(restored?.historyIncomplete === true);
+  const [historyIncomplete, setHistoryIncompleteState] = useState(restored?.historyIncomplete === true);
   const setHistoryIncomplete = useCallback((value: boolean) => {
     historyIncompleteRef.current = value;
     setHistoryIncompleteState(value);
@@ -2169,9 +2173,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // failed), and D2 pins ONE read per owner mount with the commit fences
     // carrying currency. The guard remains defensive, not load-bearing.
     if (!restored || !contextIdRef.current) return;
-    // #425: seed the gap marker from the persisted snapshot — the note
-    // renders from it regardless of what this mount's read returns.
-    setHistoryIncomplete(restored.historyIncomplete === true);
     // By design (D2): ONE resync per owner mount — `restored` is a stable
     // object per mount (the store's validated projection), so this effect
     // fires once; a re-restored conversation (after a rotation or reselect)

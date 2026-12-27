@@ -429,10 +429,12 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 }
 
 /**
- * Count-cap trim in two sweeps, both in array order: SERVER-KEYED
- * (re-readable) messages first; keyless browser-only entries only when no
- * keyed message remains to sacrifice. Shared by the save-side count cap
- * and both restore-side trims so the retained windows cannot diverge.
+ * Count-cap trim in two sweeps, both in array order: SERVER-KEYED messages
+ * first — their CONTENT is re-readable through the resync read (the floor
+ * and provenance re-derive from whatever survives) — keyless browser-only
+ * entries only when no keyed message remains to sacrifice. Shared by the
+ * save-side count cap and both restore-side trims so the retained windows
+ * cannot diverge.
  */
 function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): T[] {
   if (messages.length <= CHAT_HISTORY_MAX_MESSAGES) return messages;
@@ -2275,8 +2277,11 @@ export function createChatHistoryStore(options: {
         serialized = serialize();
       }
       if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length === 1) {
-        // Each step strictly shortens the text (halve minus the marker so
-        // the marker cannot stall the loop at a fixed point).
+        // A KEYED entry here (the loop above evicts those first) is the
+        // last message standing — truncating its text beats dropping
+        // persistence for the whole save; eviction has nothing left to
+        // protect. Each step strictly shortens the text (halve minus the
+        // marker so the marker cannot stall the loop at a fixed point).
         while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages[0]!.text.length > TRUNCATION_MARKER.length) {
           messages = [truncateMessageText(messages[0]!, TRUNCATION_MARKER)];
           serialized = serialize();
