@@ -229,8 +229,11 @@ export async function waitForPhaseLabel(
  * (kubernaut-console#73, 2026-08-08 — the same mitigation `waitForNoActionButton`
  * already carries) even though the element was present and rendered. `.count()
  * > 0` is a point-in-time DOM query — no strict-mode multiplicity throw into
- * the caller's catch, no stability gate. Abstains (`false`) on timeout, so a
- * present-but-never-resolved element converges instead of misclassifying.
+ * the caller's catch, no stability gate. Presence is DOM presence, not
+ * visibility: a hidden-but-present element counts (raw CSS locators match
+ * hidden elements; role selectors exclude them — each probe's doc states its
+ * locator's side). Abstains (`false`) on timeout, so a present-but-never-
+ * resolved element converges instead of misclassifying.
  */
 async function pollUntilPresent(locator: import("@playwright/test").Locator, timeout: number): Promise<boolean> {
   try {
@@ -244,9 +247,10 @@ async function pollUntilPresent(locator: import("@playwright/test").Locator, tim
 }
 
 /** True once an ApprovalCard is rendered (workflow requires human sign-off).
- * Abstention contract (#469): `false` means "no card within `timeout`" — an
- * abstention that conflates auto-approved with not-yet-delivered, never a
- * confirmed auto-approve. Mechanism: `pollUntilPresent` (#73). */
+ * Defaults to a 5s budget. Abstention contract (#469): `false` means "no card
+ * within `timeout`" — an abstention that conflates auto-approved with
+ * not-yet-delivered, never a confirmed auto-approve. Mechanism:
+ * `pollUntilPresent` (#73; role selector — hidden buttons do not count). */
 export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
   return pollUntilPresent(page.getByRole("button", { name: "Approve" }), timeout);
 }
@@ -268,14 +272,14 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * a silent hang), so seeing this card confirms the gap is server-side, not
  * a console bug.
  *
- * Abstention contract (#469): `false` means "not denied within `timeout`" —
- * an abstention, never a confirmed non-denial; a delivery slower than the
- * budget reads the same false. Mechanism: `pollUntilPresent` (#73). Unlike
- * the Approve probe's role selector, this raw CSS locator has no hidden
- * filter — `.count() > 0` sees a hidden-but-present card `toBeVisible()` would
- * abstain on (unreachable today: the card is conditionally rendered, always
- * visible when mounted); the flip fires the RBAC alarm for a real denial, so
- * it is verdict-correct in the gate.
+ * Abstention contract (#469): defaults to a 5s budget. `false` means "not
+ * denied within `timeout`" — an abstention, never a confirmed non-denial; a
+ * delivery slower than the budget reads the same false. Mechanism:
+ * `pollUntilPresent` (#73; raw CSS locator — a hidden-but-present card
+ * counts, where `toBeVisible()` would abstain; unreachable today: the card
+ * is conditionally rendered, always visible when mounted, ChatContainer.tsx:2471).
+ * The flip fires the RBAC alarm for a real denial, so it is verdict-correct
+ * in the gate.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
   return pollUntilPresent(page.locator(".kn-approval-denied"), timeout);
@@ -321,13 +325,14 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * then gets a fixed 10s grace tail. Both race the same AwaitingApproval SSE
  * delivery + `kubernaut_get_approval_request` fetch (one fetch renders either
  * card), so the tail only covers the delivery's late-landing window beyond
- * `timeout`; a denial landing inside the main window is caught on the tail's
- * first poll. Nominal worst case is `timeout` + 10s, but at the probes' 1s
- * poll cadence each ends up to one interval before its budget, so a `false`
- * return actually lands at ≈`timeout` + 8s. `false` therefore ABSTAINS: "no
- * approval surface converged within the combined window" — a conflation of
- * genuine auto-approve with a slower-than-window delivery that callers must
- * not read as a confirmed auto-approve.
+ * `timeout`; a denial landing inside the main window is caught once the tail
+ * starts polling — on its first poll, or a later one if it lands in the
+ * final ~1s of the main window (each probe ends up to one interval before
+ * its budget). Nominal worst case is `timeout` + 10s, but at the probes' 1s
+ * poll cadence a `false` return actually lands at ≈`timeout` + 8s. `false`
+ * therefore ABSTAINS: "no approval surface converged within the combined
+ * window" — a conflation of genuine auto-approve with a slower-than-window
+ * delivery that callers must not read as a confirmed auto-approve.
  */
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);

@@ -15,7 +15,7 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // Playwright's 30s default applies and deadlineForMatcher caps each probe's
 // deadline at the EARLIER of its own budget and testDeadline−250ms — a
 // default-budget (30s) cell would be clipped below its budget and never
-// exercise the documented combined window (plan §3, loop round-3 finding 2).
+// exercise the documented combined window (plan §3).
 // Approximates the real card's visible copy (ChatContainer.tsx:2474-2475
 // renders it as <strong> + <p>); only the .kn-approval-denied class is
 // load-bearing for the probes.
