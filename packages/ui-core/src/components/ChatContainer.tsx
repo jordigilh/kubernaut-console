@@ -1807,13 +1807,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // stamped by an unchanged-round response; the card self-heals via
   // fresh-read precedence when the read freezes the stamped resolution.
   const stampRoundGuardedResolution = useCallback((rarName: string, round: number, markerId: string | undefined, resolution: ApprovalResolution): boolean => {
-    // Ref reads hoisted OUT of the updater (updater purity): the reads and
-    // the setMessages call are synchronous, so the values cannot drift.
-    // Returns whether the round was STILL CURRENT at stamp time — the
-    // caller's round-dependent local mutations key on the same decision.
-    const roundChanged = (approvalRoundByRarRef.current[rarName] ?? 0) !== round;
+    // Two derivations BY DESIGN (OCR round-5 HIGH): setMessages is a plain
+    // useState setter — the updater is DEFERRED to render, and a fresh
+    // same-RAR read freezing inside that window (ref increment) must still
+    // govern the STAMP, so the updater re-derives from the ref (read-only:
+    // never mutate inside an updater — StrictMode replays are idempotent).
+    // The call-time derivation feeds the synchronous return only. This also
+    // hardens clearConversation: a post-reset deferred updater re-derives a
+    // mismatch and stamps nothing.
+    const roundCurrentAtCall = (approvalRoundByRarRef.current[rarName] ?? 0) === round;
     setMessages((prev) => {
-      if (!roundChanged) {
+      if ((approvalRoundByRarRef.current[rarName] ?? 0) === round) {
         return prev.map((msg) =>
           msg.approvalRef?.ref === rarName
             ? { ...msg, approvalResolution: resolution }
@@ -1832,7 +1836,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           : msg,
       );
     });
-    return !roundChanged;
+    return roundCurrentAtCall;
   }, [setMessages]);
 
   const handleApprove = useCallback(
@@ -1865,8 +1869,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // …but the LOCAL phase flip stays investigation-fenced AND
       // round-guarded (#475): A's decline must not fail B's live
       // conversation, and a stale round's decline must not fail a same-name
-      // re-arm's round-2 conversation (the same investigation) — one
-      // roundChanged derivation shared with the stamp above.
+      // re-arm's round-2 conversation (the same investigation). The flip
+      // keys on the CALL-TIME derivation returned above — the freshest
+      // value available to it; the stamp may take the other branch when a
+      // read freezes inside the deferred-updater window (the DD's named
+      // residual).
       if (roundCurrent && out.sameInvestigation) setCurrentPhase("failed");
       clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
       return true;

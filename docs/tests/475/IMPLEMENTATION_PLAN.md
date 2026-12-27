@@ -171,3 +171,20 @@ CONSECUTIVE rounds with findings_new == 0.
   kubernaut#2953 (see sibling sweep); it bites only the cross-round window —
   the local-dispatch and server-push stamps converge on the same decision
   value in the common case.
+- Deferred-updater window (OCR round-5 HIGH, 2026-12-27): the stamp's
+  `setMessages` updater is deferred to render; a fresh same-RAR read whose
+  freeze lands in that window still governs the STAMP (the updater
+  re-derives the round from the ref — read-only, StrictMode-idempotent).
+  Supersession receipts: round-2's updater-purity hoist demand is
+  SUPERSEDED for the stamp arm (admissible read-only ref access inside the
+  updater; mutations remain forbidden); round-4's one-shared-derivation
+  demand is SUPERSEDED (two derivations exist because the deferred window
+  demands it). The FLIP (handleDecline's phase flip) keeps the call-time
+  derivation — the freshest value available to its synchronous consumption
+  — so a read freezing in that window can leave round 2's phase flipped to
+  `failed` (UI-only, far narrower than the stamp bug; the next status phase
+  change re-derives the phase). The deferred-window coverage is keyed to
+  the same-marker convergence branch (UT-CONSOLE-475-004); the
+  distinct-marker variant of the same window reuses cell 003's
+  later-turn harness shape and is covered by the same updater re-derivation
+  (one code path).

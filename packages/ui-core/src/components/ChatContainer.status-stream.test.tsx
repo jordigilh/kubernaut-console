@@ -2183,9 +2183,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     let readSeq = 0;
     let approveSeq = 0;
     let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
+    // Read holding (OCR round-5 HIGH cell): once armed, every read resolves
+    // only via resolveHeldRead — for the deferred-window interleaving.
+    let holdingReads = false;
+    let heldResolve: ((v: ReturnType<typeof pendingBindingRead>) => void) | undefined;
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
+        if (holdingReads) {
+          return new Promise((resolve) => { heldResolve = resolve; });
+        }
         return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
       }
       if (toolName === "kubernaut_approve") {
@@ -2214,6 +2221,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       },
       readSeq: () => readSeq,
       approveCalls: () => mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve"),
+      holdNextReads: () => { holdingReads = true; },
+      resolveHeldRead: () => {
+        if (!heldResolve) throw new Error("no held read — holdNextReads() was never armed or the read never started");
+        holdingReads = false;
+        heldResolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
+      },
       resolveRound1: (status: string) => {
         if (!resolveRound1) throw new Error("round-1 kubernaut_approve was never dispatched — the harness flow broke before this point");
         resolveRound1({ result: { status } });
@@ -2401,6 +2414,65 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.getAllByTestId("approval-ref-resolution")).toHaveLength(1);
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
     expect(screen.getByText("Approval requested")).toBeInTheDocument();
+  });
+
+  // #475 OCR round-5 HIGH: the setMessages updater is DEFERRED to render.
+  // A fresh same-RAR read whose freeze lands in that deferred window (after
+  // the success handler queued its stamp, before React ran it) must still
+  // govern the stamp — a call-time captured roundChanged would stamp every
+  // matching marker and re-fire the #475 defect. The stamp re-derives the
+  // round inside the updater.
+  it("UT-CONSOLE-475-004: a read freezing inside the stamp's deferred-updater window still governs the stamp", async () => {
+    // Control objectives: AC-12 (the approval journey stays completable),
+    // SOC2 CC6.1.
+    const h = wireRoundDiscriminatorHarness();
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // Round 1: the operator approves — the response is held in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // The re-arm STARTS its fresh read, but the read is HELD: the freeze
+    // has not landed when the round-1 response resolves.
+    h.holdNextReads();
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // ONE act block, deterministic ordering (plan-review N1): resolve
+    // round 1, DRAIN the handler chain (the stamp's updater is queued but
+    // NOT flushed — no render inside the drains), THEN resolve the held
+    // read so its freeze lands inside the deferred window, then end the
+    // act — the flush runs both queued updaters with the ref already
+    // incremented.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      h.resolveHeldRead();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // The stamp must honor the round that froze inside the window: the
+    // card stays decidable and the shared marker stays unstamped.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
   });
 
   // Fresh-read precedence, the decided direction: the precedence
