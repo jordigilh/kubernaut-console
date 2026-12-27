@@ -1335,8 +1335,8 @@
 }
 
 /* #406: the permission-gated approval SIDE CARD — the action surface,
-   rendered by the presenter OUTSIDE the transcript (between the header
-   and the messages region), fed solely by the verified
+   rendered by the presenter OUTSIDE the transcript (below the messages
+   region), fed solely by the verified
    kubernaut_get_approval_request read. RAR-08/NAV-04: a denied read never
    renders it. The ApprovalCard inside reuses the kn-card primitives
    above. */

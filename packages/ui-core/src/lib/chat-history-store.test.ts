@@ -825,7 +825,7 @@ describe("restore-side projection (D7)", () => {
     expect(restored!.messages[1].approvalRef).toEqual({ ref: "rr-2", source: "session-approval-ref" });
   });
 
-  it("UT-CONSOLE-406-021: a malformed marker in a tampered snapshot rejects the message (fail-closed, no fabricated candidate)", () => {
+  it("UT-CONSOLE-406-021: a malformed marker in a tampered snapshot rejects the snapshot (fail-closed, no fabricated candidate)", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const id = "33333333-3333-4333-8333-333333333333";
     for (const bad of [null, 5, "rar-1", { ref: "", source: "live-rar" }, { ref: "rar-1", source: "unknown" }, { ref: "rar-1" }, { source: "live-rar" }]) {
