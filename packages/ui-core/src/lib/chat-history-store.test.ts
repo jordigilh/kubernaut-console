@@ -3247,21 +3247,21 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
   });
   it("UT-CONSOLE-402-007c: the restore-trim re-derivation and the trim boundaries", async () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    // The RESTORE-TRIM re-derivation (gate round: no probe existed): a
-    // stamped snapshot whose keyed pair sits in the OLDEST (trimmed) region
-    // re-derives to UNSTAMPED on restore — exact mode is never armed against
-    // a floor the trim removed.
+    // The RESTORE-TRIM re-derivation with the FLOOR ANCHOR (design
+    // amendment): a stamped snapshot whose ONLY keyed pair sits in the
+    // OLDEST region is that pair's anchor — the trim exempts it, evicts
+    // keyless entries instead, and the re-derived stamp HOLDS (the pair
+    // and its floor survive the restore).
     const bulkTrimMessages: ChatMessage[] = bulkMessages("bulk", CHAT_HISTORY_MAX_MESSAGES + 5);
     bulkTrimMessages[0] = { ...bulkTrimMessages[0]!, serverMessageId: "mid-trimmed", serverTime: VALID_TIME };
     write007(base007(bulkTrimMessages, { stitchingProvenance: "bridge" }));
     const trimmedRestored = store.load();
     expect(trimmedRestored).not.toBeNull();
-    // The trim removed the only pair — the restored provenance is GONE
-    // (the re-derivation branch: exact mode is never armed against a floor
-    // the trim removed).
-    expect(trimmedRestored!.stitchingProvenance).toBeUndefined();
+    // The anchor survived the trim — the restored provenance HOLDS (the
+    // floor and the stamp describe the same retained bytes).
+    expect(trimmedRestored!.stitchingProvenance).toBe("bridge");
     expect(trimmedRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
-    expect(trimmedRestored!.messages.some((m) => m.serverMessageId !== undefined)).toBe(false);
+    expect(trimmedRestored!.messages.some((m) => m.serverMessageId === "mid-trimmed")).toBe(true);
 
     // All-keyed: the trim evicts the OLDEST KEYED entries; the newest
     // pairs survive with the stamp.
@@ -3274,30 +3274,31 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(edgeRestored!.messages.some((m) => m.serverMessageId === "mid-edge-4")).toBe(false);
     expect(edgeRestored!.messages.some((m) => m.serverMessageId === `mid-edge-${CHAT_HISTORY_MAX_MESSAGES + 4}`)).toBe(true);
 
-    // A LONE pair anywhere in an over-cap snapshot is sacrificed first.
+    // A LONE pair anywhere in an over-cap snapshot is the FLOOR ANCHOR —
+    // it survives the trim and the stamp holds (design amendment).
     const evictedEdgeMessages: ChatMessage[] = bulkMessages("evict-edge", CHAT_HISTORY_MAX_MESSAGES + 5);
     evictedEdgeMessages[4] = { ...evictedEdgeMessages[4]!, serverMessageId: "mid-evict-edge", serverTime: VALID_TIME };
     write007(base007(evictedEdgeMessages, { stitchingProvenance: "bridge" }));
     const evictedEdgeRestored = store.load();
     expect(evictedEdgeRestored).not.toBeNull();
-    expect(evictedEdgeRestored!.stitchingProvenance).toBeUndefined();
-    expect(evictedEdgeRestored!.messages.some((m) => m.serverMessageId === "mid-evict-edge")).toBe(false);
+    expect(evictedEdgeRestored!.stitchingProvenance).toBe("bridge");
+    expect(evictedEdgeRestored!.messages.some((m) => m.serverMessageId === "mid-evict-edge")).toBe(true);
 
     const retainedMessages: ChatMessage[] = bulkMessages("keep", CHAT_HISTORY_MAX_MESSAGES + 5);
     retainedMessages[retainedMessages.length - 1] = { ...retainedMessages[retainedMessages.length - 1]!, serverMessageId: "mid-kept", serverTime: VALID_TIME };
     write007(base007(retainedMessages, { stitchingProvenance: "bridge" }));
     const retainedRestored = store.load();
     expect(retainedRestored).not.toBeNull();
-    expect(retainedRestored!.stitchingProvenance).toBeUndefined();
-    expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(false);
+    expect(retainedRestored!.stitchingProvenance).toBe("bridge");
+    expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(true);
   });
   it("UT-CONSOLE-402-007d: the count-cap and byte-cap eviction stamping", async () => {
-    // The COUNT-CAP EVICTION boundary (gate round): a save whose only
-    // keyed pair would be evicted by the message cap ends UNSTAMPED. The
-    // BYTE-cap path (draft-shrink, then message-trim, then text-truncate)
-    // re-serializes through the SAME stamping predicate — probed directly
-    // below (gate round: the earlier note-only disposition left the byte
-    // path unexercised).
+    // The COUNT-CAP EVICTION boundary with the FLOOR ANCHOR (design
+    // amendment): a save whose only keyed pair would have been evicted by
+    // the message cap KEEPS it — the pair is the anchor, keyless fill goes
+    // instead, and the save lands STAMPED. The BYTE-cap path
+    // (draft-shrink, then message-trim, then text-truncate) re-serializes
+    // through the SAME stamping predicate — probed directly below.
     const evictStore = createChatHistoryStore({ keys, storage, now: clock });
     expect(evictStore.save({
       conversationId: CONVERSATION_A,
@@ -3309,16 +3310,15 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       phase: undefined,
     })).toBe(true);
     const evictRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
-    expect(evictRaw.stitchingProvenance).toBeUndefined();
-    // The OBSERVABLE eviction (gate round: the stamp alone doesn't prove
-    // the cap ran): the message count is capped at MAX and the evicted
-    // pair is GONE from the raw messages.
+    expect(evictRaw.stitchingProvenance).toBe("bridge");
+    // The OBSERVABLE trim: the message count is capped at MAX while the
+    // anchor pair SURVIVES the cap.
     expect(evictRaw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
-    expect(evictRaw.messages.some((m) => m.serverMessageId === "mid-evicted")).toBe(false);
-    // The RESTORED VIEW agrees (gate round: raw-bytes-only assertion).
+    expect(evictRaw.messages.some((m) => m.serverMessageId === "mid-evicted")).toBe(true);
+    // The RESTORED VIEW agrees.
     const evictRestored = evictStore.load();
     expect(evictRestored).not.toBeNull();
-    expect(evictRestored!.stitchingProvenance).toBeUndefined();
+    expect(evictRestored!.stitchingProvenance).toBe("bridge");
 
     // The BYTE-CAP STAMPING probe (gate round): an oversized DRAFT forces
     // the byte-cap shrink loop (draft-first eviction preference) while the
@@ -3363,10 +3363,10 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(trimRaw.stitchingProvenance).toBe("bridge");
     expect((trimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-trim-byte")).toBe(true);
 
-    // The byte-path message-trim EVICTION direction (gate round: only the
-    // pair-SURVIVES side was probed): the pair at the OLDEST end is TRIMMED
-    // away — the re-serialized snapshot lands UNSTAMPED (the stamp derives
-    // from the final, trimmed array).
+    // The byte-path message-trim with the FLOOR ANCHOR (design amendment):
+    // the LONE pair at the OLDEST end is the anchor — the byte loop evicts
+    // keyless bulk instead, and the re-serialized snapshot lands STAMPED
+    // (the stamp derives from the final, trimmed array).
     const evictTrimStore = createChatHistoryStore({ keys, storage, now: clock });
     const evictBulk = Array.from({ length: 60 }, (_, i) => message({ id: `eb-${i}`, text: "w".repeat(8192), timestamp: i }));
     evictBulk.unshift(message({ id: "pair-oldest", serverMessageId: "mid-evict-trim", serverTime: VALID_TIME, timestamp: -1 }));
@@ -3377,8 +3377,8 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       phase: undefined,
     })).toBe(true);
     const evictTrimRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
-    expect(evictTrimRaw.stitchingProvenance).toBeUndefined();
-    expect((evictTrimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-evict-trim")).toBe(false);
+    expect(evictTrimRaw.stitchingProvenance).toBe("bridge");
+    expect((evictTrimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-evict-trim")).toBe(true);
 
     // The EXACT-CAP pass-through (gate round: the slice boundary — a save of
     // EXACTLY MAX messages trims nothing; the pair inside stays and the
@@ -3491,6 +3491,47 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(savedPasteA?.text).toBe(pasteA.text);
     expect(rawA.stitchingProvenance).toBe("bridge");
     expect(savedA.filter((m) => m.serverMessageId !== undefined).length).toBeLessThan(keyedA.length);
+  });
+
+  it("UT-CONSOLE-425-011: the floor anchor — neither trim evicts the max-serverTime keyed entry, so a partial trim never orphans keyed events above the surviving floor (design amendment)", () => {
+    // Save-side: excess EQUALS the keyed count. Pre-amendment the count
+    // trim evicted EVERY keyed pair (oldest-first), destroying the
+    // serverTime read floor; the amendment pins the max-serverTime entry
+    // (the anchor) — the OLDER keyed pair and a keyless entry go instead,
+    // and the save lands STAMPED with the anchor intact.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = bulkMessages("anchor", CHAT_HISTORY_MAX_MESSAGES);
+    const olderKeyed = message({ id: "anchor-old-keyed", text: "older keyed", timestamp: 200, serverMessageId: "mid-anchor-old", serverTime: "2026-12-21T09:00:00Z" });
+    const anchor = message({ id: "anchor-new-keyed", text: "anchor keyed", timestamp: 201, serverMessageId: "mid-anchor-new", serverTime: VALID_TIME });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyless, olderKeyed, anchor], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const saved = raw.messages ?? [];
+    expect(saved).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(raw.stitchingProvenance).toBe("bridge");
+    expect(saved.some((m) => m.id === "anchor-new-keyed" && m.serverTime === VALID_TIME)).toBe(true);
+    expect(saved.some((m) => m.id === "anchor-old-keyed")).toBe(false);
+    expect(saved.some((m) => m.id === "anchor-0")).toBe(false);
+    // The RESTORED view agrees and exact mode stays armed.
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.stitchingProvenance).toBe("bridge");
+    expect(restored!.messages.some((m) => m.serverMessageId === "mid-anchor-new")).toBe(true);
+
+    // Restore-side: the SAME shape through the reader's shared trim — the
+    // anchor survives the load trim and the re-derived stamp holds.
+    const restoreStore = createChatHistoryStore({ keys, storage, now: clock });
+    const rKeyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => msg007({ id: `ra-${i}`, text: `ra ${i}`, timestamp: i }));
+    write007(base007([
+      ...rKeyless,
+      msg007({ id: "ra-old", serverMessageId: "mid-ra-old", serverTime: "2026-12-21T09:00:00Z", timestamp: 200 }),
+      msg007({ id: "ra-anchor", serverMessageId: "mid-ra-anchor", serverTime: VALID_TIME, timestamp: 201 }),
+    ], { stitchingProvenance: "bridge" }));
+    const rRestored = restoreStore.load();
+    expect(rRestored).not.toBeNull();
+    expect(rRestored!.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(rRestored!.stitchingProvenance).toBe("bridge");
+    expect(rRestored!.messages.some((m) => m.serverMessageId === "mid-ra-anchor")).toBe(true);
+    expect(rRestored!.messages.some((m) => m.serverMessageId === "mid-ra-old")).toBe(false);
   });
 
   it("UT-CONSOLE-425-005: an astral-character paste truncates on a code-point boundary — no lone surrogate survives the cut", () => {

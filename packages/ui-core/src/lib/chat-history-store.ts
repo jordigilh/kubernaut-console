@@ -429,31 +429,73 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 }
 
 /**
+ * #425 floor anchor: the index of the COMPLETE bridge pair carrying the
+ * MAXIMUM serverTime (string compare — RFC3339 UTC from the same wire
+ * family; ties resolve to the LAST in array order), or -1 when no
+ * complete pair exists. Computed per trim invocation.
+ */
+function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
+  let anchor = -1;
+  let anchorTime = "";
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!;
+    if (!isCompleteBridgePair(message)) continue;
+    if (anchor === -1 || message.serverTime! >= anchorTime) {
+      anchor = i;
+      anchorTime = message.serverTime!;
+    }
+  }
+  return anchor;
+}
+
+/**
  * Count-cap trim in two sweeps, both in array order: SERVER-KEYED messages
  * first — their CONTENT is re-readable through the resync read while it
  * stays newer than the retained floor (the floor and provenance re-derive
  * from whatever survives) — keyless browser-only entries only when no
- * keyed message remains to sacrifice. Shared by the
- * save-side count cap and both restore-side trims so the retained windows
- * cannot diverge.
+ * keyed message remains to sacrifice. The FLOOR ANCHOR — the complete
+ * pair with the MAXIMUM serverTime — is exempt from BOTH sweeps: evicting
+ * it orphans keyed events older than the surviving floor (partial loss
+ * the degrade ladder does not cover). Degenerate exception: when the cap
+ * cannot be met without the anchor, the anchor goes — the degrade path
+ * already covers total loss. Shared by the save-side count cap and both
+ * restore-side trims so the retained windows cannot diverge.
  */
 function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): T[] {
   if (messages.length <= CHAT_HISTORY_MAX_MESSAGES) return messages;
   const excess = messages.length - CHAT_HISTORY_MAX_MESSAGES;
+  const anchor = floorAnchorIndex(messages);
   const drop = new Set<number>();
   for (let i = 0; i < messages.length && drop.size < excess; i++) {
-    if (isCompleteBridgePair(messages[i]!)) drop.add(i);
+    if (i !== anchor && isCompleteBridgePair(messages[i]!)) drop.add(i);
   }
   for (let i = 0; i < messages.length && drop.size < excess; i++) {
-    if (!drop.has(i) && !isCompleteBridgePair(messages[i]!)) drop.add(i);
+    if (!drop.has(i) && i !== anchor && !isCompleteBridgePair(messages[i]!)) drop.add(i);
   }
+  // Degenerate exception: the cap cannot be met without the anchor.
+  if (drop.size < excess && anchor !== -1) drop.add(anchor);
   return messages.filter((_, i) => !drop.has(i));
 }
 
-/** One byte-trim eviction step: same preference, per-iteration (the loop's exit is the serialized byte length). */
+/**
+ * One byte-trim eviction step: same preference, per-iteration (the loop's
+ * exit is the serialized byte length). The FLOOR ANCHOR — the complete
+ * pair with the MAXIMUM serverTime — is never evicted: non-anchor keyed
+ * entries go first (oldest in array order), keyless entries only when no
+ * non-anchor keyed message remains. Degenerate exception: when the anchor
+ * is the only eviction candidate left, it goes — the degrade path already
+ * covers total loss.
+ */
 function evictOneByReplayability<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): T[] {
-  const keyedIdx = messages.findIndex(isCompleteBridgePair);
-  const drop = keyedIdx === -1 ? 0 : keyedIdx;
+  const anchor = floorAnchorIndex(messages);
+  let drop = -1;
+  for (let i = 0; i < messages.length && drop === -1; i++) {
+    if (i !== anchor && isCompleteBridgePair(messages[i]!)) drop = i;
+  }
+  for (let i = 0; i < messages.length && drop === -1; i++) {
+    if (i !== anchor && !isCompleteBridgePair(messages[i]!)) drop = i;
+  }
+  if (drop === -1) drop = anchor === -1 ? 0 : anchor;
   return [...messages.slice(0, drop), ...messages.slice(drop + 1)];
 }
 
@@ -2261,7 +2303,8 @@ export function createChatHistoryStore(options: {
       // text alone exceeds the cap — eviction can never preserve it, and
       // at or under the cap the preference below keeps it intact — or, for
       // ordinary overflow, evict by replayability (oldest keyed first;
-      // keyless only when no keyed message remains). A single remaining
+      // keyless only when no keyed message remains; the #425 floor
+       // anchor — the max-serverTime pair — is never evicted). A single remaining
       // oversized message is text-truncated (with an explicit marker)
       // rather than dropping persistence for the live save.
       const TRUNCATION_MARKER = "\n\n[message truncated to fit browser storage limits]";
