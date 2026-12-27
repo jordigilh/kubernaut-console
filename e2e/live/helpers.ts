@@ -223,23 +223,28 @@ export async function waitForPhaseLabel(
 }
 
 /**
- * Polls point-in-time `.count()` via toPass rather than `toBeVisible()`, whose
- * actionability/stability checks intermittently never resolved on the churned
- * transcript surface even though the element was present and rendered — the
- * same failure family `waitForNoActionButton`'s poll already guards against.
- * `.count() > 0` is a point-in-time DOM query — no strict-mode multiplicity
- * throw into the caller's catch, no stability gate. Presence is DOM presence,
- * not visibility: a hidden-but-present element counts (raw CSS locators match
+ * Polls point-in-time `.count()` on a ~1s cadence until `locator` is present
+ * or the full `timeout` elapses, with a FINAL check at the deadline itself —
+ * a poll-only wait would stop one interval early and miss an element landing
+ * in that final interval. `.count() > 0` is a point-in-time DOM query — no
+ * actionability/stability gate (the churned-transcript never-resolve failure
+ * family `waitForNoActionButton`'s poll guards against), no strict-mode
+ * multiplicity throw into the caller's catch. Presence is DOM presence, not
+ * visibility: a hidden-but-present element counts (raw CSS locators match
  * hidden elements; role selectors exclude them — each probe's doc states its
- * locator's side). Abstains (`false`) on timeout, so a present-but-never-
- * resolved element converges instead of misclassifying.
+ * locator's side). Abstains (`false`) on timeout or a thrown count (e.g. the
+ * page closed), so a present-but-never-resolved element converges instead of
+ * misclassifying.
  */
 async function pollUntilPresent(locator: import("@playwright/test").Locator, timeout: number): Promise<boolean> {
+  const deadline = Date.now() + timeout;
   try {
-    await expect(async () => {
-      expect(await locator.count()).toBeGreaterThan(0);
-    }).toPass({ timeout, intervals: [1_000] });
-    return true;
+    for (;;) {
+      if ((await locator.count()) > 0) return true;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, remaining)));
+    }
   } catch {
     return false;
   }
@@ -324,14 +329,13 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * then gets a fixed 10s grace tail. Both race the same AwaitingApproval SSE
  * delivery + `kubernaut_get_approval_request` fetch (one fetch renders either
  * card), so the tail only covers the delivery's late-landing window beyond
- * `timeout`; a denial landing inside the main window is caught once the tail
- * starts polling — on its first poll, or a later one if it lands in the
- * final ~1s of the main window (each probe ends up to one interval before
- * its budget). Nominal worst case is `timeout` + 10s, but at the probes' 1s
- * poll cadence a `false` return actually lands at ≈`timeout` + 8s. `false`
- * therefore ABSTAINS: "no approval surface converged within the combined
- * window" — a conflation of genuine auto-approve with a slower-than-window
- * delivery that callers must not read as a confirmed auto-approve.
+ * `timeout`; a denial landing inside the main window is caught on the tail's
+ * first poll. Each probe polls on a ~1s cadence and performs a final check
+ * at its deadline, so a `false` return lands at ≈`timeout` + 10s — the full
+ * combined window. `false` therefore ABSTAINS: "no approval surface
+ * converged within the combined window" — a conflation of genuine
+ * auto-approve with a slower-than-window delivery that callers must
+ * not read as a confirmed auto-approve.
  */
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);

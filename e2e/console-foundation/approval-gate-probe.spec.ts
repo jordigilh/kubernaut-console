@@ -12,10 +12,9 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // no cluster, no served fixture, and no other lane can pick this file up
 // (production testMatch, root testIgnore, live testDir all exclude it).
 // Cell budgets are pinned small: the lane sets no per-test timeout, so
-// Playwright's 30s default applies and deadlineForMatcher caps each probe's
-// deadline at the EARLIER of its own budget and testDeadline−250ms — a
-// default-budget (30s) cell would be clipped below its budget and never
-// exercise the documented combined window (plan §3).
+// Playwright's 30s default bounds each test and the probes poll to their
+// own deadlines — a default-budget (30s) cell would run the combined
+// window (timeout + 10s) past the test envelope (plan §3).
 // Approximates the real card's visible copy (ChatContainer.tsx:2474-2475
 // renders it as <strong> + <p>); only the .kn-approval-denied class is
 // load-bearing for the probes.

@@ -47,25 +47,12 @@ already rendered when the tail starts and is caught on the tail's first
 poll (pinned by IT-CONSOLE-469-02); the tail only covers the delivery's
 late-landing window beyond `timeout`.
 
-**Poll-interval semantics:** with
-`intervals: [1_000]`, a budget-B probe's last poll starts at ≈B−1s and
-the probe returns then (Playwright's `pollAgainstDeadline` breaks before
-sleeping past the deadline) — each probe's effective window ends one
-interval before its budget, and the NEXT probe starts at that effective
-end, not at the nominal budget. Composed helper-relative figures (the
-only ones the doc contract may claim): the Approve probe abstains at
-≈`timeout − 1s`; the denied tail's deadline is therefore ≈`timeout + 9s`
-and its last poll ≈`timeout + 8s`, so the helper's abstention return is
-≈`timeout + 8s` — the documented coverage window ends there, not at the
-nominal `timeout + 10s` (an unreachable upper bound). The trade: a ~1s
-late-landing dead zone at each probe boundary (a card landing in the
-final ~1s of a probe's budget waits for the next probe's poll) replaces
-the unbounded #73 never-resolve flake — bounded and documented beats
-pathological; at live-lane budgets (30s+) the 1s is immaterial. An
-in-window denial landing before ≈`timeout − 1s` is caught on the tail's
-first poll; one landing in the final ~1s of the main window is caught on
-a later tail poll (cell -02 pins the property §3 states: an in-window
-denial is never lost).
+**Poll-interval semantics:** the probes poll point-in-time `.count()` on a
+~1s cadence and perform a FINAL check at each deadline (a poll-only wait
+would stop one interval early and miss an element landing in that final
+interval — the review-loop boundary cell pins this). Both probes
+therefore cover their full budgets; the helper's `false` return lands at
+≈`timeout` + 10s.
 
 **Probe mechanism:** widening the
 budget fixes only the budget axis. Both approval probes
@@ -76,9 +63,9 @@ intermittently never resolving while the element is present and rendered,
 i.e. a live-lane denial can still abstain `false` and reproduce the
 misclassification this PR closes. Lens-3 sweep: the hazard class hits
 BOTH probes; hardening one would mint a sibling-parity defect. Both move
-to the #73 mitigation already receipted in this file
-(`waitForNoActionButton`'s `toPass` + point-in-time `.count()`,
-helpers.ts:325-330) — repairs to existing lines, no new surface.
+to the #73 mitigation already receipted in this file (point-in-time
+`.count()` polling, the `waitForNoActionButton` precedent) — repairs to
+existing lines, no new surface.
 `.count() > 0` is also robust to strict-mode multiplicity that would
 make `toBeVisible()` throw into the catch and misclassify (probe verdict
 only — `approveIfRequested`'s downstream `.click()` on the same locator
@@ -95,16 +82,16 @@ silently drop the distinction.
 ## §2 Doc contract alignment (the helper's, not the callers')
 
 1. `assertApprovalGateReachable`: state the budget accounting (sequential
-   probes, `timeout` then a fixed 10s tail; nominal worst case
-   `timeout + 10s`, effective abstention return ≈`timeout + 8s` at the
-   1s poll cadence — each probe ends up to one interval before its
-   budget) and the **abstention semantics** of `false`: "no approval
+   probes, `timeout` then a fixed 10s tail; both probes poll on a ~1s
+   cadence with a final check at each deadline, so a `false` return lands
+   at ≈`timeout + 10s` — the full combined window) and the **abstention
+   semantics** of `false`: "no approval
    surface converged within the combined window" — conflation of
    genuine auto-approve with a slower-than-window delivery; callers must
    not read `false` as a confirmed auto-approve.
 2. `isApprovalDenied`: state the default budget (5s), the #73-hardened
-   poll mechanism (`toPass` + `.count()`, not `toBeVisible`), and that
-   `false` abstains ("not denied within budget"), never confirms
+   poll mechanism (point-in-time `.count()` polling, not `toBeVisible`),
+   and that `false` abstains ("not denied within budget"), never confirms
    non-denial.
 3. `isApprovalRequested`: same mechanism + abstention note (`false`
    conflates auto-approved with not-yet-delivered).
@@ -133,14 +120,16 @@ render — no live cluster, deterministic.
 - **IT-CONSOLE-469-03 (pin):** nothing lands within the combined window
   (helper budget 2s → the 10s tail abstains) → the helper returns
   `false` and never throws.
+- **IT-CONSOLE-469-04 (RED, review-loop boundary cell):** the Approve
+  card lands at `timeout` − 0.5s (1.5s of a 2s helper budget) → the
+  helper returns `true` (each probe's final check runs at its deadline;
+  a poll-only wait would stop one interval early and miss it).
 
 Cell budgets are pinned small deliberately: the foundation lane sets no
-per-test timeout, so Playwright's 30s default applies and its
-`deadlineForMatcher` clips every toPass deadline to testDeadline−250ms —
-a default-budget (30s) cell would never exercise the documented combined
-window and would run razor-thin against the runner's interruption. The
-pinned budgets keep every probe far inside the 30s envelope (~10s worst
-cell wall clock).
+per-test timeout, so Playwright's 30s default bounds each test — a
+default-budget (30s) cell would run the combined window
+(`timeout` + 10s) past the test envelope. The pinned budgets keep every
+probe far inside the 30s envelope (~12s worst cell wall clock).
 
 Control objectives (pinned in the spec header): **AU-2/AU-3** (an RBAC
 denial must not be misclassified — the alarm both fires when due and
@@ -164,18 +153,17 @@ the helper change at its nightly cadence (not PR-gated by design).
   interactively-clicked buttons, not SSE-delivered cards — different
   hazard class; unchanged.
 - **Residual (stated, not waived):** an interactive-path delivery slower
-  than the combined window still abstains `false`; at the 1s poll
-  cadence the helper's effective abstention return is ≈`timeout + 8s`
-  (nominal budgets `timeout` + 10s, each probe ending up to one interval
-  early). The doc contract makes the abstention explicit instead of
-  pretending convergence. Widening the tail further trades every
-  miss-path caller's wall clock for a diminishing class; the receipted
-  10s stands.
-- **#73 residual after the mechanism hardening:** the `toPass`+`.count()`
-  mitigation is receipted in-file as the fix for the churn-flake family;
-  a residual churn-induced abstention would be a NEW instance of #73
-  (probe mechanism), not of this budget race — re-file against #73, not
-  #469.
+  than the combined window still abstains `false` — each probe now covers
+  its full budget (final check at the deadline), so the abstention return
+  is ≈`timeout` + 10s. The doc contract makes the abstention explicit
+  instead of pretending convergence. Widening the tail further trades
+  every miss-path caller's wall clock for a diminishing class; the
+  receipted 10s stands.
+- **#73 residual after the mechanism hardening:** the point-in-time
+  `.count()` poll is receipted in-file as the fix for the churn-flake
+  family; a residual churn-induced abstention would be a NEW instance of
+  #73 (probe mechanism), not of this budget race — re-file against #73,
+  not #469.
 - The #406 merge will rework this region (its `isApprovalDenied` is
   absence-based with mount guards); the matching core call line minimizes
   the conflict. #457's `.last()` marker-scoping limit is 406-branch
@@ -183,7 +171,7 @@ the helper change at its nightly cadence (not PR-gated by design).
 
 ## §6 REFACTOR phase — EXECUTED
 
-The twin `toPass`+`.count()` bodies the fix batch grew across the two
+The twin point-in-time `.count()` bodies the fix batch grew across the two
 boolean probes folded into one named predicate, `pollUntilPresent`
 (behavior-identical; the #73 rationale lives there once; the probes keep
 their abstention contracts and locator-specific notes). Cells 3/3 green
