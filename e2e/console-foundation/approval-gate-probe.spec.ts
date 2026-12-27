@@ -16,7 +16,10 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // testDeadline−250ms — a default-budget (30s) cell would never exercise the
 // documented combined window (plan §3, loop round-3 finding 2).
 
-const DENIED_CARD_TEXT = "Approval Required — contact a team member with the approver role";
+// Models the real card's copy (ChatContainer.tsx:2474-2475); only the
+// .kn-approval-denied class is load-bearing for the probes.
+const DENIED_CARD_TEXT =
+  "Approval Required — You don't have permission to view the details of this approval request. Contact a team member with the approver role.";
 
 /** Schedules the `.kn-approval-denied` card render at `delayMs` (no card if undefined). */
 async function scheduleDeniedCard(page: import("@playwright/test").Page, delayMs?: number) {

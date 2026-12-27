@@ -332,9 +332,9 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
-  // #469: 2s was too tight for the SSE artifact to land after the main gate
-  // wait — give the denied-symptom probe a real grace budget so both probes
-  // converge or abstain together.
+  // #469: 2s was too tight for the denied card to render after the main
+  // gate wait (one delivery renders either card) — give the denied-symptom
+  // probe a real grace budget so both probes converge or abstain together.
   if (await isApprovalDenied(page, 10_000)) {
     throw new Error(
       "RemediationOrchestrator required approval and created a real RAR, but the console's " +
