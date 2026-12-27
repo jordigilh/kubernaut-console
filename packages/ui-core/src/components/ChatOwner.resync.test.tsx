@@ -678,6 +678,30 @@ it("IT-CONSOLE-425-007: the incomplete note survives remounts — a truncated me
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
 });
 
+it("IT-CONSOLE-425-008: the explicit clear drops the gap marker — the successor conversation renders no incomplete note (the automatic rotation carries it; its machinery is the #397 surface)", async () => {
+  // A truncated merge sets the marker; the New-conversation clear DISCARDS
+  // the transcript, so the marker retires with it — the successor renders
+  // no note. The AUTOMATIC rotation instead retains the transcript and
+  // carries the marker through the rekey (useChat's resetContext path);
+  // its trigger machinery is the #397 terminal-followup surface, probed
+  // there (the IT-402-024 convention).
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
+    ],
+  });
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-gap", text: "genuinely new turn" })] }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("genuinely new turn")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  // The explicit clear: New conversation → clear history.
+  fireEvent.click(screen.getByRole("button", { name: /new conversation/i }));
+  fireEvent.click(screen.getByRole("button", { name: /clear history/i }));
+  await waitFor(() => expect(screen.queryByText("Recorded progress incomplete")).not.toBeInTheDocument());
+});
+
 it("IT-CONSOLE-402-031: a send that COMPLETED during the pending read fences the merge (CodeRabbit Major: the streaming fence cannot see a finished send)", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",
