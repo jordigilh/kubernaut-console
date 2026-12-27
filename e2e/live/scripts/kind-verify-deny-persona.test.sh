@@ -173,7 +173,7 @@ fi
   echo "stub kubectl: KUBECONFIG is not a file: ${KUBECONFIG}" >&2
   exit 3
 }
-grep -qE "\"(token|username|password)\"|client-certificate|client-key|\"exec\"" "${KUBECONFIG}" 2>/dev/null
+grep -qE "\"(token|username|password)\"\\s*:|client-certificate|client-key|\"exec\"\\s*:" "${KUBECONFIG}" 2>/dev/null
 _grep_st=$?
 if [[ $_grep_st -eq 0 ]]; then
   echo "stub kubectl: bearer-only kubeconfig carries client credential keys: ${KUBECONFIG}" >&2
@@ -530,7 +530,7 @@ run_case "can-i yes (writer leak)" 1 "reader-ONLY" -- \
 # 9. can-i answers no with exit 1 → the happy refusal; preflight PASSES.
 #    KCTL_EXPECT_TOKEN pins that the can-i probe forwards the exact JWT
 #    the curl stub served (F3).
-run_case "can-i no (refusal)" 0 "reader-only (create refused)" -- \
+run_case "can-i no (refusal)" 0 "reader-only (create refused) — attributed as ${LIVE_E2E_DENY_USERNAME:-reader-user}" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 10. can-i tool error (garbage stdout, exit 2) → fail-closed; a non-auth

@@ -105,7 +105,7 @@ grep -q 'password=pass%20word%2B%26' <<<"$BODY" || fail "password not URL-encode
 # refusal ("no") ends the preflight successfully.
 KUBECTL_ARGV="$(cat "${WORK}/kubectl-argv.txt")"
 grep -q 'auth can-i create remediationrequests.kubernaut.ai' <<<"$KUBECTL_ARGV" || fail "can-i probe is not the writer check: ${KUBECTL_ARGV}"
-grep -q 'reader-only (create refused)' "${WORK}/stdout.txt" || fail "happy path did not reach the reader-only verdict"
+grep -q "reader-only (create refused) — attributed as reader user+&" "${WORK}/stdout.txt" || fail "happy path did not reach the attributed reader-only verdict"
 
 echo "==> writer leak: can-i answers yes -> preflight fails"
 echo yes >"${WORK}/can-i-answer.txt"
