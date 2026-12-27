@@ -1027,6 +1027,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // running server-side, per STREAM_INTERRUPTED_MESSAGE) — the not-delivered
     // note is never written for it; definite failures only.
     let streamInterrupted = false;
+    // Delivery evidence: any event this send's stream processed proves the
+    // request reached the server and produced output — an empty text field is
+    // then never read as non-delivery (rr_update, approval markers, thinking
+    // and artifacts all count).
+    let streamDelivered = false;
 
     if (!options?.silent) {
       const userMsg: ChatMessage = {
@@ -1444,6 +1449,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // send's late event must not write state (the error banner included)
       // into the successor's live conversation.
       if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+      // Delivery evidence for the not-delivered note gate.
+      streamDelivered = true;
 
       if (event.kind === "artifact-update") {
         const dataPart = event.artifact.parts.find(
@@ -2146,7 +2153,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // an honest not-delivered note (mirrors the follow-up branch's
       // finally); existing content stands. NEVER for the interrupted state —
       // STREAM_INTERRUPTED_MESSAGE is that ambiguous state's single surface.
-      if (!streamInterrupted) noteContentless(A2A_NOT_DELIVERED_MESSAGE);
+      if (!streamInterrupted && !streamDelivered) noteContentless(A2A_NOT_DELIVERED_MESSAGE);
       setIsStreamingTracked(false);
       if (!connectionDegraded) setConnectionStatus("idle");
     };

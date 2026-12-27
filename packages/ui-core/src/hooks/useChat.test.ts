@@ -3462,6 +3462,37 @@ describe("useChat", () => {
       expect(agent?.text ?? "").toBe("");
     });
 
+    it("UT-CONSOLE-418-008: a live-observed rr_update is delivered — a later stream failure never claims non-delivery (CodeRabbit PR #477 review comment)", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onEvent?: (event: unknown) => void;
+        onError?: (err: Error) => void;
+      }) => {
+        // A valid rr_update ACCEPTS the request (rrId/phase set, no text)...
+        options.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx",
+          status: { state: "working", message: { role: "agent", parts: [] } },
+          metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping" },
+        });
+        // ...then the stream fails (malformed-envelope class).
+        options.onError?.(new Error("kubernaut backend exploded mid-stream"));
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The failure IS reported (specific error, settled streaming)...
+      expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
+      expect(result.current.isStreaming).toBe(false);
+      // ...but the DELIVERED request keeps its rrId/phase — the empty text
+      // field is never read as non-delivery.
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.rrId).toBe("rr-test-001");
+      expect(agent?.text ?? "").toBe("");
+    });
+
     it("UT-CONSOLE-418-005 (OCR round-1 HIGH 2f834618290448e0): a malformed-payload error followed by a stream rejection settles streaming — never a stuck streaming bubble", async () => {
       vi.useRealTimers();
       vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
