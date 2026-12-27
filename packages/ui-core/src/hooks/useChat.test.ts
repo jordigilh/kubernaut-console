@@ -3407,8 +3407,8 @@ describe("useChat", () => {
       // published exactly once.
       expect(result.current.messages.filter((m) => m.role === "user" && m.text === "investigate")).toHaveLength(1);
       // The placeholder settles — never left as a stuck streaming bubble
-      // (round-3 settle note): a contentless placeholder
-      // carries the honest not-delivered note.
+      // (a contentless placeholder
+      // carries the honest not-delivered note).
       const agent = result.current.messages.find((m) => m.role === "agent");
       expect(agent?.isStreaming).toBe(false);
       expect(agent?.text).toBe("The message was not delivered.");

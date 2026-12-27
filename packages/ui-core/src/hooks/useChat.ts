@@ -1228,7 +1228,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       const { client, rrId, onOutcome } = options.followup;
       const controller = new AbortController();
       abortRef.current = controller;
-      // OCR round-2 MED 40170399ea4217a4 (parity with the A2A branch catch):
+      // Parity with the A2A branch catch:
       // true once the wire-catch REPORTED the error outcome (a specific
       // surface, e.g. the blocked alert, may exist); a throw from the settle
       // below keeps it. A throw from onOutcome itself never sets the flag —
@@ -2201,7 +2201,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           setConnectionStatus("idle");
         },
         onConnectionLost: () => {
-          // OCR round-1 MED 6670d7ad7f64e4f1 (sibling sweep): all five stream
+          // Sibling sweep: all five stream
           // callbacks share the abort fence — a superseded/cancelled send's
           // late degraded indication must not clobber its successor's status.
           if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
