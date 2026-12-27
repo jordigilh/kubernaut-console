@@ -1023,6 +1023,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // a degraded connection indication (lost/reconnecting) the
     // stream already surfaced survives the unexpected-rejection settle.
     let connectionDegraded = false;
+    // The interrupted state is AMBIGUOUS (the investigation may still be
+    // running server-side, per STREAM_INTERRUPTED_MESSAGE) — the not-delivered
+    // note is never written for it; definite failures only.
+    let streamInterrupted = false;
 
     if (!options?.silent) {
       const userMsg: ChatMessage = {
@@ -2131,8 +2135,34 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     setConnectionStatus("connected");
 
+    // ONE settle for the stream-failure paths —
+    // onError, both catch arms, and the USE_MOCK path share it so they
+    // cannot drift (the malformed-payload sites surface WITHOUT
+    // settling — settle unconditionally; a degraded indication the stream
+    // already surfaced survives the settle — guarded in onError too).
+    const settleStreamFailure = (): void => {
+      updateAgent({ isStreaming: false });
+      // a contentless placeholder renders
+      // an honest not-delivered note (mirrors the follow-up branch's
+      // finally); existing content stands. NEVER for the interrupted state —
+      // STREAM_INTERRUPTED_MESSAGE is that ambiguous state's single surface.
+      if (!streamInterrupted) noteContentless(A2A_NOT_DELIVERED_MESSAGE);
+      setIsStreamingTracked(false);
+      if (!connectionDegraded) setConnectionStatus("idle");
+    };
+
     if (USE_MOCK) {
-      await mockStreamA2A(text, handleEvent, controller.signal);
+      // Sibling parity: the mock stream gets the same fence-first catch —
+      // a rejecting mock never escapes to the container's generic fallback.
+      try {
+        await mockStreamA2A(text, handleEvent, controller.signal);
+      } catch (err) {
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
+        console.error("mock stream dispatch failed", err);
+        if (!streamErrorSurfaced) setError(friendlyError(err instanceof Error ? err.message : String(err)));
+        settleStreamFailure();
+        return true;
+      }
       if (!isCurrentConversation()) return true;
       updateAgent({ isStreaming: false });
       setIsStreamingTracked(false);
@@ -2152,21 +2182,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // post-publication failures never reject to the container's generic
     // dispatch fallback (which would restore the draft over the published
     // user bubble).
-    // ONE settle for the stream-failure paths —
-    // onError and both catch arms share it so they cannot drift (the
-    // malformed-payload sites surface WITHOUT
-    // settling — settle unconditionally; a degraded indication the stream
-    // already surfaced survives the settle, A1.4 — now guarded in onError
-    // too, closing the sibling gap).
-    const settleStreamFailure = (): void => {
-      updateAgent({ isStreaming: false });
-      // a contentless placeholder renders
-      // an honest not-delivered note (mirrors the follow-up branch's
-      // finally); existing content stands.
-      noteContentless(A2A_NOT_DELIVERED_MESSAGE);
-      setIsStreamingTracked(false);
-      if (!connectionDegraded) setConnectionStatus("idle");
-    };
 
     try {
       await streamA2A(request, {
@@ -2223,6 +2238,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // indication too — if THIS callback throws, the catch's settle must
           // preserve it like lost/reconnecting.
           connectionDegraded = true;
+          // The interrupted state is ambiguous — the catch's settle must
+          // not write the not-delivered note for it either (single flag
+          // shared with settleStreamFailure below).
+          streamInterrupted = true;
           setConnectionStatus("interrupted");
           // The interrupted banner is the single surface
           // for this ambiguous state (the investigation may still be running
