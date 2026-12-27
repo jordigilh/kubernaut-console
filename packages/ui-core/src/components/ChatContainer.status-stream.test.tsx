@@ -2372,9 +2372,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // 1's resolution never reached the shared marker.
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
-    // The re-armed round decides on the fresh binding via DECLINE (OCR round-7 F2:
-    // the fresh re-armed-round Decline handler — with its own phase flip — is the
-    // journey this cell's title promises).
+    // The re-armed round decides on the fresh binding via DECLINE: the
+    // fresh re-armed-round Decline handler — with its own phase flip — is the
+    // journey this cell's title promises.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Decline" }));
       await Promise.resolve();
@@ -2421,7 +2421,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await vi.advanceTimersByTimeAsync(600);
     });
     await sendFromComposer("continue investigating");
-    // Gate on the turn-2 user bubble (OCR round-7 F3: the observable of the
+    // Gate on the turn-2 user bubble (the observable of the
     // second send) AND the stream invocation (sync only: the agent bubble
     // renders no text in this harness). The later-turn PREMISE itself —
     // the re-armed-round marker minting on the turn-2 agent message — is
