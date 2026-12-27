@@ -3494,10 +3494,10 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
   });
 
   it("UT-CONSOLE-425-005: an astral-character paste truncates on a code-point boundary — no lone surrogate survives the cut", () => {
-    // The cut lands on the paste's low surrogate (the fixture's parity
-    // puts it there); the helper backs off one unit so the pair stays
-    // whole. Pre-fix the slice split the pair and left a lone high
-    // surrogate ahead of the marker.
+    // The cut lands on the paste's LOW surrogate (the trailing "x" makes
+    // the length odd, cut 69975 — a LOW index); the helper backs off one
+    // unit so the pair stays whole. Pre-fix the slice split the pair and
+    // left a lone high surrogate ahead of the marker.
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const keyed = Array.from({ length: 10 }, (_, i) => message({ id: `s-keyed-${i}`, text: "k".repeat(4 * 1024), timestamp: i, serverMessageId: `mid-s-${i}`, serverTime: VALID_TIME }));
     const paste = message({ id: "s-paste", text: "😀".repeat(70000) + "x", timestamp: 100 });
@@ -3508,12 +3508,13 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(savedPaste?.text).toContain("[message truncated to fit browser storage limits]");
     expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(savedPaste?.text ?? "")).toBe(false);
     expect(raw.stitchingProvenance).toBe("bridge");
-    // The HIGH-parity cut (a pair starts exactly AT the cut index): the
-    // slice excludes both halves — the refutation probe for the claimed
-    // lone-high case. Even-length astral text puts the cut on a high
-    // surrogate by parity.
+    // The HIGH-parity cut (the cut index holds a HIGH surrogate — a pair
+    // starts exactly there): the slice excludes both halves, no lone
+    // surrogate results. The "x" prefix shifts the parity so the cut lands
+    // on the HIGH half (cut 69978, even); the first probe's trailing "x"
+    // lands it on the LOW half (cut 69975, odd).
     const storeB = createChatHistoryStore({ keys, storage, now: clock });
-    const pasteB = message({ id: "s-paste-b", text: "😀".repeat(70000), timestamp: 200 });
+    const pasteB = message({ id: "s-paste-b", text: "x" + "😀".repeat(70000), timestamp: 200 });
     expect(storeB.save({ conversationId: CONVERSATION_A, messages: [...keyed, pasteB], draft: "", phase: undefined })).toBe(true);
     const rawB = readRawSnapshot<RawSnapshotView>(storage, keys!);
     const savedPasteB = (rawB.messages ?? []).find((m) => m.id === "s-paste-b") as { text?: string } | undefined;

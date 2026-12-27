@@ -2281,8 +2281,9 @@ export function createChatHistoryStore(options: {
         // With ALL-keyed content the loop's preference exhausts the older
         // keyed first, so the last message standing can itself be keyed —
         // truncating its text beats dropping persistence for the whole
-        // save; eviction has nothing left to protect. Each step strictly shortens the text (halve minus the
-        // marker so the marker cannot stall the loop at a fixed point).
+        // save; eviction has nothing left to protect. Each step strictly
+        // shortens the text (halve the content minus the marker, so the
+        // marker cannot stall the loop at a fixed point).
         while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages[0]!.text.length > TRUNCATION_MARKER.length) {
           messages = [truncateMessageText(messages[0]!, TRUNCATION_MARKER)];
           serialized = serialize();

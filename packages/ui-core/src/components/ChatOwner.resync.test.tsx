@@ -749,7 +749,12 @@ it("IT-CONSOLE-425-010: the marker's defining distinction — a COMPLETE page wi
   await waitFor(() => expect(screen.getByText("recover tail turn 29")).toBeInTheDocument());
   await settleResync();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
-  expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined();
+  // Non-vacuous absence: the merge APPENDED nine events, so the saved
+  // snapshot differs from the seed — the field's absence is the post-merge
+  // save's, not the seed's.
+  const saved010 = await readRawPersistedSnapshot();
+  expect((saved010.messages as unknown[]).length).toBeGreaterThan(CHAT_HISTORY_MAX_MESSAGES - 10);
+  expect(saved010.historyIncomplete).toBeUndefined();
   first.unmount();
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
