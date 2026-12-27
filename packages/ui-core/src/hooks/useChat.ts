@@ -1221,6 +1221,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "keepalive") return;
 
+      // A stale session or retired conversation abstains from every status
+      // branch below — malformed approval payloads included: a dead stream
+      // never raises the error banner in the successor conversation (AC-12).
+      if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+
       if (metaType === "approval_request") {
         try {
           const msgText = (event.status.message?.parts ?? [])
@@ -1249,7 +1254,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // converged a marker for this RAR (it can append its own
           // `approval-<rar>` message before this SSE artifact lands), the
           // artifact must not stamp a SECOND one.
-          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
           setMessages((prev) => {
             // The dedup is TURN-SCOPED (the hasRenderedApprovalMarker boundary
             // model: the current turn is at/after the last user message): only
@@ -1286,7 +1290,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // offering decisions on a decided request. Falls back to the
           // active agent message when no marker exists yet (the
           // pre-#406 behavior).
-          if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
           setMessages((prev) => {
             // findLastIndex (newest) matches sideCardResolution's findLast:
             // a re-armed RAR converges onto the current turn's marker.

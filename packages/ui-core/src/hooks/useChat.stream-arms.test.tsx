@@ -431,6 +431,44 @@ describe("useChat stream-event residual arms (#199)", () => {
       expect(result.current.currentPhase).toBeUndefined();
     });
 
+    it("UT-CONSOLE-406-056: a stale session's malformed approval resolution abstains — no banner, no transcript write", async () => {
+      // AC-12: the malformed-payload banner is decision-critical feedback
+      // for the LIVE conversation — a fenced stream's garbage must never
+      // surface in the successor conversation.
+      let stale = false;
+      const lifecycle: AuthLifecycle = { generation: 2, isCurrent: () => !stale, invalidate: vi.fn(), observeBackendIncarnation: vi.fn() };
+      const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
+
+      mockStream(({ onEvent, onComplete }) => {
+        stale = true;
+        onEvent(statusEvent({ type: "approval_request_resolved" }, "42"));
+        onComplete();
+      });
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      expect(result.current.error).toBeNull();
+      expect(lastAgent(result)?.approvalResolution).toBeUndefined();
+      expect(lastAgent(result)?.approvalRef).toBeUndefined();
+    });
+
+    it("UT-CONSOLE-406-057: a stale session's malformed approval request abstains — no banner, no marker write", async () => {
+      // AC-12: the malformed-approval banner and the approval_ref marker
+      // belong to the live conversation; a fenced stream writes neither.
+      let stale = false;
+      const lifecycle: AuthLifecycle = { generation: 2, isCurrent: () => !stale, invalidate: vi.fn(), observeBackendIncarnation: vi.fn() };
+      const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
+
+      mockStream(({ onEvent, onComplete }) => {
+        stale = true;
+        onEvent(statusEvent({ type: "approval_request" }, "42"));
+        onComplete();
+      });
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      expect(result.current.error).toBeNull();
+      expect(lastAgent(result)?.approvalRef).toBeUndefined();
+    });
+
     it("UT-CONSOLE-199-018: the resolved auth token is passed to the stream and incarnation observations reach the lifecycle", async () => {
       const { lifecycle, observeBackendIncarnation } = lifecycleFor(() => true);
       const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
