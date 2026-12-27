@@ -15,7 +15,8 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // live testDir all exclude it). Cell budgets are pinned small: the lane sets
 // no per-test timeout, so Playwright's 30s default bounds each test and the
 // probes poll to their own deadlines — a default-budget (30s) cell would run
-// the combined window (timeout + 10s) past the test envelope (plan §3).
+// the full discrimination chain (timeout + 10s tail + 10s side-card re-probe
+// + 2s resolution check ≈ timeout + 22s) past the test envelope (plan §3).
 // Approximates the real marker's visible shape (AgentBubble.tsx renders
 // data-testid="approval-ref-marker"); only that testid is load-bearing for
 // the probes — no Approve button is ever injected, so the symptom's
@@ -121,9 +122,16 @@ test("IT-CONSOLE-469-06: a RAR already decided elsewhere throws the decided-else
   // (marker + resolution line, no controls) is a DECIDED RAR, not an RBAC
   // denial (AU-2/AU-3: the alarm must never fire for a legitimate
   // decision). Pre-branch the flow falls through to the RBAC error.
+  // Fixture fidelity: the DECIDED marker copy (AgentBubble.tsx:191 renders
+  // "Approval was required" for resolved markers — the pending copy's
+  // "Review and decide" sentence is omitted).
   await page.setContent("<!DOCTYPE html><html><body></body></html>");
-  await scheduleDeniedSymptom(page, 0);
   await page.evaluate(() => {
+    const marker = document.createElement("div");
+    marker.className = "kn-approval-ref-marker";
+    marker.dataset.testid = "approval-ref-marker";
+    marker.textContent = "Approval was required — This decision required human approval. Reference: rar-fixture.";
+    document.body.appendChild(marker);
     const resolution = document.createElement("p");
     resolution.dataset.testid = "approval-ref-resolution";
     resolution.textContent = "Approved by someone-else.";

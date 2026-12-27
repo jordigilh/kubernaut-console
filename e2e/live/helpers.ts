@@ -294,12 +294,11 @@ export async function approveIfRequested(page: Page): Promise<void> {
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
   if (!(await pollUntilPresent(page.getByTestId("approval-ref-marker"), timeout))) return false;
-  try {
-    await expect(page.getByRole("button", { name: "Approve" })).not.toBeVisible({ timeout });
-    return true;
-  } catch {
-    return false;
-  }
+  // Point-in-time PRESENCE check at marker convergence (the doc's "absent
+  // once the marker has converged"): count() observes the same DOM fact
+  // pollUntilPresent does — no visibility gate, no retry budget, no
+  // strict-mode throw (the absence half must not burn the timeout).
+  return (await page.getByRole("button", { name: "Approve" }).count()) === 0;
 }
 
 /**
@@ -339,16 +338,19 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  *
  * Budget contract: the two probes run SEQUENTIALLY, each with its own
  * budget — the Approve-card probe gets `timeout`; the denied-symptom probe
- * then gets a fixed 10s grace tail. Both race the same AwaitingApproval SSE
- * delivery + `kubernaut_get_approval_request` fetch (one fetch renders either
- * surface — the side card or the denied symptom), so the tail only covers the delivery's late-landing window beyond
+ * then gets a fixed 10s grace tail. Both race the same AwaitingApproval
+ * SSE delivery window (the marker from the live approval_request
+ * artifact; the side card from the `kubernaut_get_approval_request`
+ * read it triggers), so the tail only covers the delivery's late-landing window beyond
  * `timeout`; a denial landing inside the main window is caught on the tail's
  * first poll. Each probe polls on a ~1s cadence and performs a final check
- * at its deadline, so a `false` return lands at ≈`timeout` + 10s — the full
- * combined window. `false` therefore ABSTAINS: "no approval surface
- * converged within the combined window" — a conflation of genuine
- * auto-approve with a slower-than-window delivery that callers must
- * not read as a confirmed auto-approve.
+ * at its deadline. A `false` return lands at ≈`timeout` + 10s (the two
+ * probes' combined window); a TRUE-symptom verdict runs the full
+ * discrimination chain — denied tail + 10s side-card re-probe + 2s
+ * resolution check — ≈`timeout` + 22s. `false` therefore ABSTAINS: "no
+ * approval surface converged within the combined window" — a conflation
+ * of genuine auto-approve with a slower-than-window delivery that
+ * callers must not read as a confirmed auto-approve.
  */
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
