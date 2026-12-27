@@ -408,7 +408,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // explicit array sets/clears (clearConversation resets to []), and
       // null (no restore, no abandonment yet) means undefined: preserve
       // whatever the same conversation stored.
-      // #425: the gap marker rides the same M-6 carry rule — this flush
+      // The gap marker rides the same M-6 carry rule — this flush
       // omits historyIncomplete and the store preserves the stored value.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
     });
@@ -1847,7 +1847,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded: (history?.degraded ?? false) || rekeyDegraded, peerKept,
     /** #402 (D7): the resync outcome — drives the honest notes. */
     resyncOutcome,
-    /** #425: the sticky unresolved-gap marker. */
+    /** The sticky unresolved-gap marker. */
     historyIncomplete,
     pendingWorkflowSelection,
     // R18-4: owner-held in-flight approval decisions by RAR.

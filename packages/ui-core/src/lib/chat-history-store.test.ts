@@ -3257,8 +3257,8 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     write007(base007(bulkTrimMessages, { stitchingProvenance: "bridge" }));
     const trimmedRestored = store.load();
     expect(trimmedRestored).not.toBeNull();
-    // The anchor survived the trim — the restored provenance HOLDS (the
-    // floor and the stamp describe the same retained bytes).
+    // The restored provenance HOLDS: the floor and the stamp describe the
+    // same retained bytes.
     expect(trimmedRestored!.stitchingProvenance).toBe("bridge");
     expect(trimmedRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     expect(trimmedRestored!.messages.some((m) => m.serverMessageId === "mid-trimmed")).toBe(true);
@@ -3584,7 +3584,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
   it("UT-CONSOLE-425-007: the historyIncomplete marker round-trips — never-set absent, set persists, omitted carries (the M-6 rule), explicit false clears", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const content = [message({ id: "h-1", text: "gap", timestamp: 1 })];
-    // Never set: the field is absent (pre-#425 snapshots unchanged).
+    // Never set: the field is absent (legacy snapshots unchanged).
     expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
     expect(store.load()!.historyIncomplete).toBeUndefined();
     // Set: persists and restores.

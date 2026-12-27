@@ -337,7 +337,7 @@ describe("UT-CONSOLE-402-002: fail-closed state rendering — every ConsoleReadS
   it("a CONSISTENT truncated page (ready + truncated + events) is the honest ready-with-cut (gate round: only the inconsistent pairings were probed)", async () => {
     // The adapter carries the cut through (completeness truncated, events
     // present); the ORCHESTRATOR's exact-key stitch and the truncated note
-    // own the downstream semantics (#425; IT-402-018/020 pin that rendering).
+    // own the downstream semantics.
     const fetchImpl = pageFetch(apiPage({
       completeness: "truncated",
       events: [{ ...apiEvent, message_id: "mid-cut", text: "recorded turn past the window cut" }],

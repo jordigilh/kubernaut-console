@@ -305,11 +305,11 @@ export interface RestoredChatHistory {
    */
   stitchingProvenance?: "bridge";
   /**
-   * #425 (CodeRabbit inline, #467): set when a truncated resync left a
+   * Set when a truncated resync left a
    * permanent gap (window-cut events the floor can no longer reach) —
    * the incomplete-history note renders from this across remounts,
    * independent of the latest read's completeness, until backward paging
-   * recovers the gap (#466).
+   * recovers the gap.
    */
   historyIncomplete?: true;
   /**
@@ -345,10 +345,10 @@ interface StoredSnapshot {
    */
   stitchingProvenance?: "bridge";
   /**
-   * #425: sticky on saves whose conversation has an unresolved recorded-
+   * Sticky on saves whose conversation has an unresolved recorded-
    * progress gap (a truncated resync); the incomplete-history note renders
    * from it across remounts. Optional and load-compatible: absent on every
-   * pre-#425 snapshot; a wrong-typed value rejects the field (presentation-
+   * legacy snapshot; a wrong-typed value rejects the field (presentation-
    * only, never fatal).
    */
   historyIncomplete?: true;
@@ -429,7 +429,7 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 }
 
 /**
- * #425 floor anchor: the index of the COMPLETE bridge pair carrying the
+ * Floor anchor: the index of the COMPLETE bridge pair carrying the
  * MAXIMUM serverTime (string compare — RFC3339 UTC from the same wire
  * family; ties resolve to the LAST in array order), or -1 when no
  * complete pair exists. Computed per trim invocation.
@@ -1637,7 +1637,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     // falls back to pre-change semantics (gate round: passing the raw stamp
     // through armed exact mode with no floor).
     stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
-    // #425: presentation-only — a wrong-typed stored value drops the field
+    // Presentation-only — a wrong-typed stored value drops the field
     // rather than rejecting the snapshot (unlike the provenance stamp, it
     // decides no mode).
     historyIncomplete: snapshot.historyIncomplete === true ? true : undefined,
@@ -1790,7 +1790,7 @@ export interface ChatHistorySaveInput {
   draft: string;
   phase: ChatMessage["phase"] | undefined;
   /**
-   * #425: the gap marker. `true` persists it, `false` clears it, and
+   * The gap marker. `true` persists it, `false` clears it, and
    * `undefined` CARRIES FORWARD the same conversation's stored value (the
    * M-6 rule — the draft/pagehide flushes omit the field and must never
    * drop the marker).
@@ -2303,7 +2303,7 @@ export function createChatHistoryStore(options: {
       // text alone exceeds the cap — eviction can never preserve it, and
       // at or under the cap the preference below keeps it intact — or, for
       // ordinary overflow, evict by replayability (oldest keyed first;
-      // keyless only when no keyed message remains; the #425 floor
+      // keyless only when no keyed message remains; the floor
       // anchor — the max-serverTime pair — is never evicted). A single
       // remaining oversized message is text-truncated (with an explicit
       // marker) rather than dropping persistence for the live save.

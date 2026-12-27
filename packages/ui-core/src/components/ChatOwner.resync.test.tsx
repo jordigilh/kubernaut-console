@@ -694,8 +694,8 @@ it("IT-CONSOLE-425-008: the explicit clear drops the gap marker — the successo
   // the transcript, so the marker retires with it — the successor renders
   // no note. The AUTOMATIC rotation instead retains the transcript and
   // carries the marker through the rekey (useChat's resetContext path);
-  // its trigger machinery is the #397 terminal-followup surface, probed
-  // there (the IT-402-024 convention).
+  // its trigger machinery is the terminal-followup surface, probed
+  // there (the reset-cell convention).
   await seedSnapshot({
     stitchingProvenance: "bridge",
     messages: [
