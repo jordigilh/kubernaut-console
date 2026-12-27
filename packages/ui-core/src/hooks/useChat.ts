@@ -2170,7 +2170,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         settleStreamFailure();
         return true;
       }
-      if (!isCurrentConversation()) return true;
+      // The success settle carries the same fence as the catch arm and the
+      // real onComplete (all three legs) — a superseded or retired send's
+      // late mock return must not clear its successor's streaming state.
+      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
       updateAgent({ isStreaming: false });
       setIsStreamingTracked(false);
       setConnectionStatus("idle");
