@@ -222,23 +222,33 @@ export async function waitForPhaseLabel(
   await expect(page.locator(".kn-phase-label")).toHaveText(label, { timeout });
 }
 
-/** True once an ApprovalCard is rendered (workflow requires human sign-off).
- * Abstention contract (#469): `false` means "no card within `timeout`" — an
- * abstention that conflates auto-approved with not-yet-delivered, never a
- * confirmed auto-approve. Polls point-in-time `.count()` via toPass (the
- * kubernaut-console#73 mitigation) rather than `toBeVisible()`, whose
- * actionability/stability checks intermittently never resolved on this exact
- * churned-transcript surface; `.count() > 0` also cannot throw a strict-mode
- * violation on element multiplicity into the catch. */
-export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
+/**
+ * #73 mitigation shared by the approval probes: poll point-in-time `.count()`
+ * via toPass rather than `toBeVisible()`, whose actionability/stability checks
+ * intermittently never resolved on the churned transcript surface
+ * (kubernaut-console#73, 2026-08-08 — the same mitigation `waitForNoActionButton`
+ * already carries) even though the element was present and rendered. `.count()
+ * > 0` is a point-in-time DOM query — no strict-mode multiplicity throw into
+ * the caller's catch, no stability gate. Abstains (`false`) on timeout, so a
+ * present-but-never-resolved element converges instead of misclassifying.
+ */
+async function pollUntilPresent(locator: import("@playwright/test").Locator, timeout: number): Promise<boolean> {
   try {
     await expect(async () => {
-      expect(await page.getByRole("button", { name: "Approve" }).count()).toBeGreaterThan(0);
+      expect(await locator.count()).toBeGreaterThan(0);
     }).toPass({ timeout, intervals: [1_000] });
     return true;
   } catch {
     return false;
   }
+}
+
+/** True once an ApprovalCard is rendered (workflow requires human sign-off).
+ * Abstention contract (#469): `false` means "no card within `timeout`" — an
+ * abstention that conflates auto-approved with not-yet-delivered, never a
+ * confirmed auto-approve. Mechanism: `pollUntilPresent` (#73). */
+export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
+  return pollUntilPresent(page.getByRole("button", { name: "Approve" }), timeout);
 }
 
 export async function approveIfRequested(page: Page): Promise<void> {
@@ -260,23 +270,15 @@ export async function approveIfRequested(page: Page): Promise<void> {
  *
  * Abstention contract (#469): `false` means "not denied within `timeout`" —
  * an abstention, never a confirmed non-denial; a delivery slower than the
- * budget reads the same false. Polls point-in-time `.count()` via toPass (the
- * kubernaut-console#73 mitigation, per `isApprovalRequested`). Unlike the
- * Approve probe's role selector, this raw CSS locator has no hidden filter —
- * `.count() > 0` sees a hidden-but-present card `toBeVisible()` would abstain
- * on (unreachable today: the card is conditionally rendered, always visible
- * when mounted); the flip fires the RBAC alarm for a real denial, so it is
- * verdict-correct in the gate.
+ * budget reads the same false. Mechanism: `pollUntilPresent` (#73). Unlike
+ * the Approve probe's role selector, this raw CSS locator has no hidden
+ * filter — `.count() > 0` sees a hidden-but-present card `toBeVisible()` would
+ * abstain on (unreachable today: the card is conditionally rendered, always
+ * visible when mounted); the flip fires the RBAC alarm for a real denial, so
+ * it is verdict-correct in the gate.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
-  try {
-    await expect(async () => {
-      expect(await page.locator(".kn-approval-denied").count()).toBeGreaterThan(0);
-    }).toPass({ timeout, intervals: [1_000] });
-    return true;
-  } catch {
-    return false;
-  }
+  return pollUntilPresent(page.locator(".kn-approval-denied"), timeout);
 }
 
 /**
