@@ -1028,9 +1028,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // note is never written for it; definite failures only.
     let streamInterrupted = false;
     // Delivery evidence: any event this send's stream processed proves the
-    // request reached the server and produced output — an empty text field is
+    // request was delivered and produced output — an empty text field is
     // then never read as non-delivery (rr_update, approval markers, thinking
-    // and artifacts all count).
+    // and artifacts all count; mock-mode events count by parity).
     let streamDelivered = false;
 
     if (!options?.silent) {

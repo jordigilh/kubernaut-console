@@ -3493,6 +3493,37 @@ describe("useChat", () => {
       expect(agent?.text ?? "").toBe("");
     });
 
+    it("UT-CONSOLE-418-009: a delivered event WITHOUT rr_id also suppresses the note (the divergent pin — an rrId gate or a surfaced-flag gate would still write it)", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onEvent?: (event: unknown) => void;
+      }) => {
+        // A reasoning event carries no rr_id and writes no text — but it
+        // PROVES the stream is delivering...
+        options.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx",
+          status: { state: "working", message: { role: "agent", parts: [] } },
+          metadata: { type: "reasoning" },
+        });
+        // ...then the stream rejects with nothing else surfaced.
+        throw new Error("kubernaut backend exploded mid-stream");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The failure IS reported (the thrown message, verbatim)...
+      expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
+      expect(result.current.isStreaming).toBe(false);
+      // ...but the DELIVERED request is never labeled not-delivered: the
+      // placeholder stays contentless (this fails under an !m.rrId gate and
+      // under an !streamErrorSurfaced gate — only delivery evidence passes).
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.text ?? "").toBe("");
+    });
+
     it("UT-CONSOLE-418-005 (OCR round-1 HIGH 2f834618290448e0): a malformed-payload error followed by a stream rejection settles streaming — never a stuck streaming bubble", async () => {
       vi.useRealTimers();
       vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
