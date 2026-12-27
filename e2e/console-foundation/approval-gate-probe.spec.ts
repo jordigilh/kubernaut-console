@@ -19,10 +19,12 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // + 2s resolution check ≈ timeout + 22s) past the test envelope (plan §3).
 // Approximates the real marker's visible shape (AgentBubble.tsx renders
 // data-testid="approval-ref-marker"); only that testid is load-bearing for
-// the probes. The denial-family cells (469-01/02/03/06) inject no Approve
+// the probes. The denial-family cells (469-01/02/03) inject no Approve
 // button, so the symptom's controls-absent half holds for their whole test;
-// cell 05 injects the button at 1.5s as its discriminating shape (the
-// re-probe branch it pins requires it).
+// cell 05 injects an ENABLED button at 1.5s as its discriminating shape
+// (the re-probe branch it pins requires it); cells 06/07 inject the
+// resolved card's DISABLED buttons — the enabled-only probe must not count
+// them (a decided RAR is not an actionable gate).
 const DENIED_MARKER_TEXT =
   "Approval required — This decision requires human approval. Reference: rar-fixture.";
 
@@ -121,12 +123,15 @@ test("IT-CONSOLE-469-05: a slow authorized read is never misread as denial — t
 
 test("IT-CONSOLE-469-06: a RAR already decided elsewhere throws the decided-elsewhere error, never the RBAC alarm", async ({ page }) => {
   // Discriminates the decided-elsewhere branch: a resolved marker
-  // (marker + resolution line, no controls) is a DECIDED RAR, not an RBAC
-  // denial (AU-2/AU-3: the alarm must never fire for a legitimate
-  // decision). Pre-branch the flow falls through to the RBAC error.
-  // Fixture fidelity: the DECIDED marker copy (AgentBubble.tsx:191 renders
-  // "Approval was required" for resolved markers — the pending copy's
-  // "Review and decide" sentence is omitted).
+  // (marker + resolution line) AND a resolved side card (disabled
+  // buttons — the real ApprovalCard resolved shape) both report
+  // decided-elsewhere (AU-2/AU-3: the alarm must never fire for a
+  // legitimate decision). Pre-branch the flow falls through to the RBAC
+  // error. Fixture fidelity: the DECIDED marker copy (AgentBubble renders
+  // "Approval was required" for resolved markers) and the resolved card's
+  // DISABLED Approve/Decline buttons (ApprovalCard renders them
+  // unconditionally with `disabled` — a presence-blind probe would
+  // misread this card as an actionable gate).
   await page.setContent("<!DOCTYPE html><html><body></body></html>");
   await page.evaluate(() => {
     const marker = document.createElement("div");
@@ -138,6 +143,49 @@ test("IT-CONSOLE-469-06: a RAR already decided elsewhere throws the decided-else
     resolution.dataset.testid = "approval-ref-resolution";
     resolution.textContent = "Approved by someone-else.";
     document.body.appendChild(resolution);
+    const card = document.createElement("aside");
+    card.dataset.testid = "approval-side-card";
+    for (const label of ["Approve", "Decline"]) {
+      const button = document.createElement("button");
+      button.textContent = label;
+      button.disabled = true;
+      card.appendChild(button);
+    }
+    const cardResolution = document.createElement("small");
+    cardResolution.dataset.testid = "approval-card-resolution";
+    cardResolution.textContent = "Approved by someone-else.";
+    card.appendChild(cardResolution);
+    document.body.appendChild(card);
+  });
+  await expect(assertApprovalGateReachable(page, 100)).rejects.toThrow(/already decided by another approver/);
+});
+
+test("IT-CONSOLE-469-07: a READ-SOURCED decided card with no transcript resolution still reports decided-elsewhere", async ({ page }) => {
+  // CR #3's second use case: a decision reported only by the read (the
+  // side card's resolved row) need not produce a transcript resolution —
+  // the gate must recognize the card's resolved state and never fire the
+  // RBAC alarm (AU-2/AU-3). The marker uses the PENDING copy (no
+  // transcript resolution exists by construction).
+  await page.setContent("<!DOCTYPE html><html><body></body></html>");
+  await page.evaluate(() => {
+    const marker = document.createElement("div");
+    marker.className = "kn-approval-ref-marker";
+    marker.dataset.testid = "approval-ref-marker";
+    marker.textContent = "Approval required — An approval was requested on this decision. Reference: rar-fixture.";
+    document.body.appendChild(marker);
+    const card = document.createElement("aside");
+    card.dataset.testid = "approval-side-card";
+    for (const label of ["Approve", "Decline"]) {
+      const button = document.createElement("button");
+      button.textContent = label;
+      button.disabled = true;
+      card.appendChild(button);
+    }
+    const cardResolution = document.createElement("small");
+    cardResolution.dataset.testid = "approval-card-resolution";
+    cardResolution.textContent = "Approved by someone-else.";
+    card.appendChild(cardResolution);
+    document.body.appendChild(card);
   });
   await expect(assertApprovalGateReachable(page, 100)).rejects.toThrow(/already decided by another approver/);
 });

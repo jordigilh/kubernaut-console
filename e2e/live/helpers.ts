@@ -250,13 +250,24 @@ async function pollUntilPresent(locator: import("@playwright/test").Locator, tim
   }
 }
 
+/** The enabled Approve button — the ACTIONABLE decision control.
+ * Resolved cards retain their buttons DISABLED (ApprovalCard renders them
+ * unconditionally with `disabled`); `:enabled` filters them so a
+ * read-sourced decided card never reads as an actionable gate. Both the
+ * gate's presence probe and the symptom's absence check use this ONE
+ * locator, so both halves observe the same DOM fact. */
+function approveActionButton(page: Page) {
+  return page.getByRole("button", { name: "Approve" }).and(page.locator("button:enabled"));
+}
+
 /** True once an ApprovalCard is rendered (workflow requires human sign-off).
  * Defaults to a 5s budget. Abstention contract: `false` means "no card
  * within `timeout`" — an abstention that conflates auto-approved with
  * not-yet-delivered, never a confirmed auto-approve. Mechanism:
- * `pollUntilPresent` (role selector — hidden buttons do not count). */
+ * `pollUntilPresent` on the ENABLED Approve button (role selector — hidden
+ * buttons do not count; disabled ones are not actionable). */
 export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
-  return pollUntilPresent(page.getByRole("button", { name: "Approve" }), timeout);
+  return pollUntilPresent(approveActionButton(page), timeout);
 }
 
 export async function approveIfRequested(page: Page): Promise<void> {
@@ -295,12 +306,13 @@ export async function approveIfRequested(page: Page): Promise<void> {
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
   if (!(await pollUntilPresent(page.getByTestId("approval-ref-marker"), timeout))) return false;
   // Point-in-time check at marker convergence (the doc's "absent once the
-  // marker has converged"): count() on the SAME getByRole locator the
-  // caller's re-probe polls — role selectors exclude hidden elements on
-  // both halves, so the symptom check and the re-probe observe one DOM
-  // fact; no retry budget, no strict-mode throw (the absence half must
-  // not burn the timeout).
-  return (await page.getByRole("button", { name: "Approve" }).count()) === 0;
+  // marker has converged"): count() on the SAME enabled-Approve locator the
+  // caller's re-probe polls — role selectors exclude hidden elements and
+  // the `:enabled` filter excludes a resolved card's disabled buttons, so
+  // both halves of the symptom check observe one DOM fact; no retry
+  // budget, no strict-mode throw (the absence half must not burn the
+  // timeout).
+  return (await approveActionButton(page).count()) === 0;
 }
 
 /**
@@ -372,15 +384,22 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
     // a slow (but successful) read must not read as an RBAC regression.
     if (await isApprovalRequested(page, 10_000)) return true;
     // A RAR already decided by another approver
-    // shows the same marker/no-button shape as an RBAC denial — the
-    // resolution line distinguishes them; never report a decided RAR as
-    // an RBAC regression. (A try/catch visibility probe — the file's
-    // abstention idiom.)
+    // shows the same marker/no-button shape as an RBAC denial — a decided
+    // RAR is distinguished by EITHER surface: the transcript resolution
+    // line OR the side card's resolved row (a read-sourced decision need
+    // not produce a transcript resolution). Never report a decided RAR as
+    // an RBAC regression. (Two try/catch visibility probes — the file's
+    // abstention idiom; checked separately: both surfaces can co-exist and
+    // a combined locator would strict-mode throw.)
     let decidedElsewhere = true;
     try {
       await expect(page.getByTestId("approval-ref-resolution")).toBeVisible({ timeout: 2_000 });
     } catch {
-      decidedElsewhere = false;
+      try {
+        await expect(page.getByTestId("approval-card-resolution")).toBeVisible({ timeout: 2_000 });
+      } catch {
+        decidedElsewhere = false;
+      }
     }
     if (decidedElsewhere) {
       throw new Error(

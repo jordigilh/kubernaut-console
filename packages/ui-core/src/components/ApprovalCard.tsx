@@ -203,7 +203,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
           )}
           {isResolved && (
             <span className="kn-push-end">
-              <small>
+              <small data-testid="approval-card-resolution">
                 {/* 14b: empty decided_by renders no dangling "by " (sibling AgentBubble's guarded shape). */}
                 {resolution.decision}{resolution.decidedBy ? ` by ${resolution.decidedBy}` : ""}
               </small>
