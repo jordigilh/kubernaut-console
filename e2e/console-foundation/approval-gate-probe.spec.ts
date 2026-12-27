@@ -12,12 +12,13 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // no cluster, no served fixture, and no other lane can pick this file up
 // (production testMatch, root testIgnore, live testDir all exclude it).
 // Cell budgets are pinned small: the lane sets no per-test timeout, so
-// Playwright's 30s default applies and deadlineForMatcher clips every probe to
-// testDeadline−250ms — a default-budget (30s) cell would never exercise the
-// documented combined window (plan §3, loop round-3 finding 2).
-
-// Models the real card's copy (ChatContainer.tsx:2474-2475); only the
-// .kn-approval-denied class is load-bearing for the probes.
+// Playwright's 30s default applies and deadlineForMatcher caps each probe's
+// deadline at the EARLIER of its own budget and testDeadline−250ms — a
+// default-budget (30s) cell would be clipped below its budget and never
+// exercise the documented combined window (plan §3, loop round-3 finding 2).
+// Approximates the real card's visible copy (ChatContainer.tsx:2474-2475
+// renders it as <strong> + <p>); only the .kn-approval-denied class is
+// load-bearing for the probes.
 const DENIED_CARD_TEXT =
   "Approval Required — You don't have permission to view the details of this approval request. Contact a team member with the approver role.";
 
