@@ -66,6 +66,13 @@ import { validExecutionReference, type ExecutionEffectiveness } from "./executio
 import { AuthenticationUnavailableError } from "../providers/auth";
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
+// #429 fold A: the private isValidRfc3339 (which carried the clock-field
+// checks this family already pinned — UT-CONSOLE-381-116) folds onto the
+// #402 canonical isValidRFC3339Timestamp. Parity-only: every acceptance
+// and rejection class is preserved (probed, plan §2.1; RED-pinned by
+// UT-CONSOLE-429-HIS-101). instantLess is a comparator, NOT the validator
+// — untouched. Control objectives: SI-10, FedRAMP AU-2/AU-3, ASVS V5.1.
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 
 export const EXECUTION_HISTORY_LIST_PATH = "/api/v1/console/execution-history";
 
@@ -93,9 +100,6 @@ const APPLICATION_OUTCOMES: readonly string[] = ["Remediated", "NoActionRequired
 
 /** Row-error codes carried verbatim from the DS reconstruction. */
 const ROW_ERROR_CODES: readonly string[] = ["contradictory-events"];
-
-/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
-const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
 /** Opaque DS continuation tokens (pinned OAS pattern, base64url-class). */
 const DS_CURSOR_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -150,32 +154,8 @@ function strictOptionalString(value: unknown): string | undefined | null {
   return value;
 }
 
-/** RFC 3339 validation beyond layout: the calendar date and time-of-day
- * must be real (same defense-in-depth as executions-read), INCLUDING
- * explicit time-of-day bounds — hour < 24, minute < 60, second < 60 —
- * because spec-compliant engines may accept hour 24 (e.g. Node's
- * Date.parse reads 2026-12-14T24:00:00Z as the next midnight) and the
- * adapter returns the ORIGINAL string as provenance, never a re-parsed
- * value. */
-function isValidRfc3339(value: string): boolean {
-  if (!RFC3339_PATTERN.test(value)) return false;
-  const year = Number(value.slice(0, 4));
-  const month = Number(value.slice(5, 7));
-  const day = Number(value.slice(8, 10));
-  const hour = Number(value.slice(11, 13));
-  const minute = Number(value.slice(14, 16));
-  const second = Number(value.slice(17, 19));
-  if (hour > 23 || minute > 59 || second > 59) return false;
-  if (month < 1 || month > 12 || day < 1) return false;
-  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-  if (day > daysInMonth) return false;
-  const normalized = value.replace(" ", "T").replace("t", "T").replace("z", "Z");
-  return !Number.isNaN(Date.parse(normalized));
-}
-
 function asDate(value: unknown): string | undefined {
-  return typeof value === "string" && isValidRfc3339(value) ? value : undefined;
+  return typeof value === "string" && isValidRFC3339Timestamp(value) ? value : undefined;
 }
 
 /** A present-but-malformed optional date invalidates the body (fail closed). */
@@ -444,7 +424,7 @@ function parseEnvelope(body: unknown): ParsedEnvelope | null {
   if (!isRecord(body)) return null;
   if (typeof body.state !== "string" || !WIRE_STATES.includes(body.state as ConsoleWireState)) return null;
   if (body.source !== "workflow-execution-history") return null;
-  if (typeof body.observed_at !== "string" || !isValidRfc3339(body.observed_at)) return null;
+  if (typeof body.observed_at !== "string" || !isValidRFC3339Timestamp(body.observed_at)) return null;
   const message = typeof body.message === "string" && body.message.length > 0 ? body.message : undefined;
   return { state: body.state as ConsoleWireState, message, observedAt: body.observed_at, body };
 }

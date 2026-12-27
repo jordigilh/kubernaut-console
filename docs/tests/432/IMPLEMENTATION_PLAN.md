@@ -125,7 +125,7 @@ gets a cross-reference amendment in this PR — its residual entry gains a
 "retired by #432" pointer citing the ratification receipt on the issue —
 rather than being rewritten.
 
-### Named residual (owner disposition, 2026-12-23): sibling adapters
+### Named residual (owner disposition, 2026-12-23): sibling adapters — RETIRED BY #434
 
 The post-implementation sibling sweep found the SAME timeout→"invalid
 response" dishonesty in two more adapters: `resources-read.ts:310-319`
@@ -137,3 +137,7 @@ clusters-read only) — documented as follow-up issue #434 and linked from
 this PR:
 
 https://github.com/jordigilh/kubernaut-console/issues/434
+
+**Retired by #434** (fix/434-sibling-timeout-message; the #434 working
+session, 2026-12-24): both sibling sites gained the timedOut ternary per
+this plan's §3 pattern. The ratification receipt lives on issue #434.

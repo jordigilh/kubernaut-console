@@ -567,6 +567,20 @@ single-presenter rule the P-cell dispatches are sequential, not
 time-overlapping — genuine concurrent same-user MCP dispatch is a Rev 2
 surface question.
 
+**Owner ruling — M-10 ruling reversal (2026-12-24):** ruling D (2026-12-24,
+API-side bearer denial) is superseded by the owner ruling of the same date.
+Corpus: the #214 deny cell (`e2e/live/audit-lifecycle.spec.ts:669-770`, green
+on this exact kind lane) proves reader-user DOES authenticate into the
+console UI here — the upstream `demo_operator.go` default that grounded
+ruling D does not hold on this lane — and the lane's oauth2-proxy validates
+bearers against a DEX issuer, so a Keycloak-minted bearer would be rejected.
+M-10 is the #214-precedent UI-login deny shape: fresh context, empty
+storageState override, Keycloak login form, typed refusal, refusal-audit poll.
+The spec was restored MECHANICALLY from main
+(`git checkout origin/main -- e2e/live/two-context-interruption-matrix.spec.ts`),
+not hand-reverted — the branch's ruling-D edits are discarded wholesale and
+the cell is main's exact bytes (PR #400's harvested shape).
+
 ## 9. Confidence score
 
 **0.72** — high. Grounded: the re-scope reads current main (3e3a282) directly

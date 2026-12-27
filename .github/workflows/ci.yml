@@ -111,6 +111,22 @@ jobs:
         # round's state/dual-probe requirements — regress them cluster-free.
         run: bash e2e/live/scripts/test-kind-thanos-dataplane-gate.sh
 
+      - name: Regression-test deny-persona preflight grant + refusal
+        # #459: the preflight must password-grant as the realm's
+        # direct-grant client (kubernaut-apifrontend) with the secret in
+        # the #437 stdin body, and stay fail-closed on every tool error —
+        # regress the assertions cluster-free against stubbed curl/kubectl.
+        run: bash e2e/live/scripts/test-kind-verify-deny-persona.sh
+
+      - name: Regression-test the deny-persona preflight probe
+        # #437: the preflight is a fail-closed gate for the qualification
+        # lane — its curl/kubectl stubs pin the stdin credential transport,
+        # the can-i stdout tri-state, the KUBECONFIG wiring and every
+        # ::error:: branch, cluster-free (the $v unbound-variable abort
+        # shipped because nothing executed the script; this lane closes
+        # that gap). Requires real jq (preinstalled on ubuntu-latest).
+        run: bash e2e/live/scripts/kind-verify-deny-persona.test.sh
+
       - name: Self-test the artifact credential scanner
         # The scanner is an upload gate: verify it still catches real
         # same-line credential assignments while ignoring YAML schema

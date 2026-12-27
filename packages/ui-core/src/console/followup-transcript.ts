@@ -146,12 +146,10 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
  * PAIR (fail-closed, mirroring the fabricated-pairing guard): the answer
  * renders as an orphan exchange and the query degrades to
  * answerNotRecorded. Never fabricate a temporal order on a malformed row.
+ * #442: the key computation lives per-call (see the keyMemo inside
+ * projectFollowupTranscript) — same semantics, each distinct timestamp
+ * string parses at most once per projection.
  */
-const timeKey = (time: string): number => {
-  const parsed = Date.parse(time);
-  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
-};
-const isUnparseable = (time: string): boolean => Number.isNaN(Date.parse(time));
 /**
  * CodeRabbit PR #407 (r5005195362/r5008585701): sub-millisecond precision.
  * Date.parse collapses fractional seconds to whole milliseconds, and a
@@ -171,54 +169,6 @@ const compareFraction = (a: string, b: string): number => {
   const pb = b.padEnd(len, "0");
   return pa === pb ? 0 : pa < pb ? -1 : 1;
 };
-/**
- * Total chronological order: numeric key, then the string-padded fraction,
- * then the localeCompare only as the final stable tie-break (equal key AND
- * equal fraction — semantically the same instant, so this is display
- * stability only, never an ordering claim).
- */
-const byTime = (a: { time: string }, b: { time: string }): number => {
-  // OCR round-2 8f405b9: with BOTH times unparseable the -Infinity keys
-  // subtract to NaN — never let it leak into the comparator; go straight
-  // to the fraction/string order. (A single unparseable side keeps the
-  // -Infinity key semantics: sorts first.)
-  if (isUnparseable(a.time) && isUnparseable(b.time)) {
-    return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
-  }
-  const keyDiff = timeKey(a.time) - timeKey(b.time);
-  if (keyDiff !== 0) return keyDiff;
-  return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
-};
-
-/**
- * Pairing ELIGIBILITY (CodeRabbit PR #407 round 2, r5008427466/r5008588095):
- * a query is eligible for an outcome only when it is NOT chronologically
- * after it. Semantically equal timestamps (equal key and fraction —
- * "10:00:00Z" vs "10:00:00.000Z") are eligible; BOTH-unparseable times
- * fall to the string order (the -Infinity keys would subtract to NaN,
- * which must never leak into a boolean); a single unparseable side keeps
- * the -Infinity key semantics above (sorts first; eligible only as the
- * QUERY side — see the asymmetry note at timeKey, grounded round-11 O7).
- */
-/**
- * OCR round-4 (medium): notAfter DERIVES from byTime — one comparison
- * ladder, no re-implementation to drift. byTime's STRING tiebreak is a
- * total-order device (sort stability) that must NOT leak into pairing
- * eligibility: semantically equal instants of different precision
- * ("...10:00:00Z" vs "...10:00:00.000Z") are MUTUALLY eligible, so
- * notAfter adds the explicit sameInstant rule on top of the ladder.
- */
-const sameInstant = (x: string, y: string): boolean =>
-  // Grounded round-8: mutual eligibility requires BOTH times parseable —
-  // two UNPARSEABLE strings both key -Infinity and would otherwise be
-  // treated as the same instant, making them mutually eligible regardless
-  // of string order; they fall to byTime's string order instead (one-way),
-  // exactly as the adjacent ladder documents.
-  Number.isFinite(timeKey(x)) && Number.isFinite(timeKey(y))
-  && timeKey(x) === timeKey(y) && compareFraction(fractionDigits(x), fractionDigits(y)) === 0;
-
-const notAfter = (a: { time: string }, b: { time: string }): boolean =>
-  byTime(a, b) <= 0 || sameInstant(a.time, b.time);
 
 /**
  * Project the follow-up Q&A transcript from a loaded lifecycle's events.
@@ -287,6 +237,68 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     };
   }
 
+  // #442 (docs/tests/442/IMPLEMENTATION_PLAN.md §3.4): per-call timestamp
+  // key memo — the sort and the pairing comparisons re-parsed the same
+  // strings O(n log n) times; each distinct timestamp string now parses at
+  // most once per projection. Semantics are the ladder's, unchanged (NaN →
+  // -Infinity, no normalization; the memo is keyed by the input string).
+  const keyMemo = new Map<string, number>();
+  const timeKey = (time: string): number => {
+    const cached = keyMemo.get(time);
+    if (cached !== undefined) return cached;
+    const parsed = Date.parse(time);
+    const key = Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+    keyMemo.set(time, key);
+    return key;
+  };
+  const isUnparseable = (time: string): boolean => !Number.isFinite(timeKey(time));
+  /**
+   * Total chronological order: numeric key, then the string-padded
+   * fraction, then the localeCompare only as the final stable tie-break
+   * (equal key AND equal fraction — semantically the same instant, so this
+   * is display stability only, never an ordering claim).
+   */
+  const byTime = (a: { time: string }, b: { time: string }): number => {
+    // OCR round-2 8f405b9: with BOTH times unparseable the -Infinity keys
+    // subtract to NaN — never let it leak into the comparator; go straight
+    // to the fraction/string order. (A single unparseable side keeps the
+    // -Infinity key semantics: sorts first.)
+    if (isUnparseable(a.time) && isUnparseable(b.time)) {
+      return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
+    }
+    const keyDiff = timeKey(a.time) - timeKey(b.time);
+    if (keyDiff !== 0) return keyDiff;
+    return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
+  };
+  /**
+   * Pairing ELIGIBILITY (CodeRabbit PR #407 round 2, r5008427466/r5008588095):
+   * a query is eligible for an outcome only when it is NOT chronologically
+   * after it. Semantically equal timestamps (equal key and fraction —
+   * "10:00:00Z" vs "10:00:00.000Z") are eligible; BOTH-unparseable times
+   * fall to the string order (the -Infinity keys would subtract to NaN,
+   * which must never leak into a boolean); a single unparseable side keeps
+   * the -Infinity key semantics above (sorts first; eligible only as the
+   * QUERY side — see the asymmetry note at timeKey, grounded round-11 O7).
+   */
+  /**
+   * OCR round-4 (medium): notAfter DERIVES from byTime — one comparison
+   * ladder, no re-implementation to drift. byTime's STRING tiebreak is a
+   * total-order device (sort stability) that must NOT leak into pairing
+   * eligibility: semantically equal instants of different precision
+   * ("...10:00:00Z" vs "...10:00:00.000Z") are MUTUALLY eligible, so
+   * notAfter adds the explicit sameInstant rule on top of the ladder.
+   */
+  const sameInstant = (x: string, y: string): boolean =>
+    // Grounded round-8: mutual eligibility requires BOTH times parseable —
+    // two UNPARSEABLE strings both key -Infinity and would otherwise be
+    // treated as the same instant, making them mutually eligible regardless
+    // of string order; they fall to byTime's string order instead (one-way),
+    // exactly as the adjacent ladder documents.
+    Number.isFinite(timeKey(x)) && Number.isFinite(timeKey(y))
+    && timeKey(x) === timeKey(y) && compareFraction(fractionDigits(x), fractionDigits(y)) === 0;
+  const notAfter = (a: { time: string }, b: { time: string }): boolean =>
+    byTime(a, b) <= 0 || sameInstant(a.time, b.time);
+
   // Pair queries with their answer/refusal within the same follow-up MCP
   // session (AC-4: session-to-rr binding; the rr binding is the lifecycle
   // scope itself). Oldest-first so the transcript reads chronologically.
@@ -295,6 +307,51 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // earliest by construction.
   const ordered = followup.slice().sort(byTime);
   const orderedQueries = ordered.filter((event) => event.type === FOLLOWUP_EVENT_TYPES.queryReceived);
+  // #442 (docs/tests/442/IMPLEMENTATION_PLAN.md §3.1/§3.2): per-call
+  // indexes over orderedQueries. Every bucket below is a SINGLE-FILTER
+  // pass over the time-sorted orderedQueries, inheriting its order —
+  // never a merge of sublists, which could reorder byTime-equal rows whose
+  // relative order decides which query takeQuery's first match consumes
+  // (pre-implementation adversarial review round 1, finding 1).
+  // - queriesById: O(1) event-id lookups for the group-ambiguity post-pass
+  //   and the unanswered loop (formerly an orderedQueries.find /
+  //   ordered.find per entry — O(queries) each).
+  // - queriesByExchangeId: the exact-link candidates for an id-bearing
+  //   outcome (formerly a full orderedQueries.filter per outcome). A
+  //   duplicate id across queries keeps bucket length ≠ 1 and fails
+  //   closed exactly as the former unique-match rule did.
+  // - sessionlessQueries / queriesBySession: the FIFO candidate buckets,
+  //   verbatim the candidateScopeOf arms below. The sessionless predicate
+  //   is (q.mcpSessionId ?? "") === "" — an empty-string session id IS
+  //   sessionless there (the adapter preserves "" as a record anomaly,
+  //   never masked), while the session bucket keys on the RAW value with
+  //   ===, so a ""-session query is sessionless for the sessionless arm
+  //   AND a === "" match for the session arm — it appears in both buckets
+  //   by design (the arms are disjoint; review round 2 finding (b)).
+  // Under crossBucketSafe every query's mcpSessionId is undefined or the
+  // single distinct session, so the same-session-or-sessionless scope is
+  // literally orderedQueries — the arms below return it verbatim (review
+  // round 2 finding (a)); no merged list ever exists.
+  const queriesById = new Map<string, AuditEventRecord>();
+  const queriesByExchangeId = new Map<string, AuditEventRecord[]>();
+  const queriesBySession = new Map<string, AuditEventRecord[]>();
+  const sessionlessQueries: AuditEventRecord[] = [];
+  // #442 / CodeRabbit PR #452 review: the stable EMPTY scope — a fresh []
+  // per candidateScopeOf call would defeat the per-bucket cursor's
+  // identity keying below (and leak a key per call).
+  const EMPTY_SCOPE: readonly AuditEventRecord[] = [];
+  const pushBucket = (map: Map<string, AuditEventRecord[]>, key: string, event: AuditEventRecord): void => {
+    const bucket = map.get(key);
+    if (bucket === undefined) map.set(key, [event]);
+    else bucket.push(event);
+  };
+  for (const query of orderedQueries) {
+    queriesById.set(query.id, query);
+    const exchangeId = exchangeIdOf(query);
+    if (exchangeId !== undefined) pushBucket(queriesByExchangeId, exchangeId, query);
+    if (query.mcpSessionId !== undefined) pushBucket(queriesBySession, query.mcpSessionId, query);
+    if ((query.mcpSessionId ?? "") === "") sessionlessQueries.push(query);
+  }
   // Cross-bucket fallback scope (post-implementation review, store finding
   // 6): a session-less answer matches the earliest unconsumed query across
   // buckets ONLY while the trail holds a single session (upstream enforces
@@ -328,18 +385,33 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // round-2 r6489551771 moved the exact link to a conflict-only session
   // check — see resolveOutcomeQuery. The FIFO path keeps this pool
   // scoping.)
-  const candidateScopeOf = (event: AuditEventRecord): AuditEventRecord[] => {
+  const candidateScopeOf = (event: AuditEventRecord): readonly AuditEventRecord[] => {
     // OCR escalation round: flat early-return ladder — the mandatory
-    // style rule prohibits nested ternaries.
+    // style rule prohibits nested ternaries. #442: each arm returns its
+    // precomputed bucket (single-filter pass over orderedQueries, order
+    // preserved); the crossBucketSafe arms return orderedQueries itself
+    // because under crossBucketSafe every query's session is undefined or
+    // the single distinct session, so the arm's filter passes everything.
     if (event.mcpSessionId === undefined) {
-      if (crossBucketSafe) return orderedQueries;
-      return orderedQueries.filter((q) => (q.mcpSessionId ?? "") === "");
+      return crossBucketSafe ? orderedQueries : sessionlessQueries;
     }
-    if (crossBucketSafe) {
-      return orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId || q.mcpSessionId === undefined);
-    }
-    return orderedQueries.filter((q) => q.mcpSessionId === event.mcpSessionId);
+    if (crossBucketSafe) return orderedQueries;
+    return queriesBySession.get(event.mcpSessionId) ?? EMPTY_SCOPE;
   };
+  // #442 / CodeRabbit PR #452 review (Minor): per-bucket cursor. The
+  // first-match scan restarted at the bucket head per outcome,
+  // re-skipping the consumed prefix — quadratic on all-FIFO trails at the
+  // scan bound (measured: 10k×10k single-session trail ≈ 720 ms before
+  // this cursor). The cursor skips ONLY entries already consumed when the
+  // scan last ended (consumption is monotonic within a call: entries
+  // before the first unconsumed one can never become eligible again), and
+  // only entries the scan already passed — it NEVER advances past
+  // unconsumed entries that merely fail the current outcome's predicates,
+  // and the consumedQueries check below is kept for entries consumed
+  // through other pairing paths (the exchange-id link) after the cursor
+  // was set. Keyed by the bucket array's identity — candidateScopeOf
+  // returns stable references.
+  const scopeCursors = new Map<readonly AuditEventRecord[], number>();
   const takeQuery = (event: AuditEventRecord, requireQuestionText?: string): AuditEventRecord | undefined => {
     // Prefer the question carried by the answer/refusal event itself;
     // otherwise match the earliest unconsumed PRECEDING query of the same
@@ -351,15 +423,38 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // NOT FIFO-eligible — its outcome is determinately the server-linked
     // one (possibly not loaded yet); a legacy outcome consuming it here
     // would fabricate the exact misattribution the link exists to prevent.
-    const candidates = candidateScope.filter((candidate) =>
-      !consumedQueries.has(candidate.id) && exchangeIdOf(candidate) === undefined
-      && notAfter(candidate, event)
-      && (requireQuestionText === undefined || candidate.question === requireQuestionText));
-    const match = candidates[0];
-    if (match) {
-      consumedQueries.add(match.id);
-      return match;
+    // #442 (§3.3): first-match iteration — identical selection to the
+    // former filter(...)[0] over the same predicates, without the full
+    // list pass; the bucket is time-ordered so the first match IS the
+    // earliest unconsumed candidate.
+    let index = scopeCursors.get(candidateScope) ?? 0;
+    let firstUnconsumed = -1;
+    for (; index < candidateScope.length; index += 1) {
+      const candidate = candidateScope[index];
+      if (consumedQueries.has(candidate.id)) continue;
+      if (firstUnconsumed < 0) firstUnconsumed = index;
+      if (exchangeIdOf(candidate) !== undefined) continue;
+      // #442 / OCR round-2 (low): the bucket is time-ordered (byTime total
+      // order), so the first candidate that is NOT notAfter-eligible for
+      // this outcome proves every later candidate is also ineligible
+      // (strictly-after by key, or equal key with a greater fraction —
+      // both propagate through the sorted order; the both-unparseable
+      // subset is totally ordered by the same string ladder). Break, never
+      // continue: skipping evaluation of provably-ineligible candidates
+      // cannot change the first-match selection.
+      if (!notAfter(candidate, event)) break;
+      if (requireQuestionText !== undefined && candidate.question !== requireQuestionText) continue;
+      consumedQueries.add(candidate.id);
+      // A match implies an unconsumed entry was seen (the match itself):
+      // firstUnconsumed >= 0 by construction (OCR round-1 finding).
+      scopeCursors.set(candidateScope, firstUnconsumed);
+      return candidate;
     }
+    // No match: advance the cursor past the consumed prefix only — to the
+    // first unconsumed entry seen (rescanned next call, as before), or to
+    // the bucket end when the whole scanned tail was consumed.
+    if (firstUnconsumed >= 0) scopeCursors.set(candidateScope, firstUnconsumed);
+    else scopeCursors.set(candidateScope, index);
     return undefined;
   };
 
@@ -417,8 +512,11 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // corrupt record and fail closed as unmatched; a missing session on
       // either side never conflicts with an otherwise unique link. A
       // duplicate id across candidate queries is likewise corrupt — only
-      // a UNIQUE unconsumed link pairs.
-      const linked = orderedQueries.filter((q) => !consumedQueries.has(q.id) && exchangeIdOf(q) === exchangeId
+      // a UNIQUE unconsumed link pairs. #442: the candidates come from
+      // the queriesByExchangeId bucket (queries carrying exactly this id)
+      // instead of a full orderedQueries.filter per outcome; the
+      // linked.length === 1 unique-match rule is unchanged.
+      const linked = (queriesByExchangeId.get(exchangeId) ?? []).filter((q) => !consumedQueries.has(q.id)
         && !(q.mcpSessionId !== undefined && event.mcpSessionId !== undefined && q.mcpSessionId !== event.mcpSessionId));
       const query = linked.length === 1 ? linked[0] : undefined;
       if (query !== undefined) consumedQueries.add(query.id);
@@ -574,8 +672,9 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       push(attemptsByKey, groupKey(event), event);
     }
     for (const [queryId, { outcome, pairedById }] of consumedBy) {
-      // consumedBy keys are query ids; find the query row to read its text.
-      const query = orderedQueries.find((q) => q.id === queryId);
+      // consumedBy keys are query ids; #442: the query row comes from the
+      // per-call queriesById index (formerly orderedQueries.find per entry).
+      const query = queriesById.get(queryId);
       // A consumed query always exists in orderedQueries (takeQuery drew
       // from it); undefined only if ids collided, which the dedup prevents.
       // #438: an EXCHANGE-ID pairing is determinate — the server supplied
@@ -614,19 +713,22 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     if (eligibleAttemptIds === undefined) return false;
     return Array.from(eligibleAttemptIds)
       .filter((attemptId) => {
-        const attempt = orderedQueries.find((q) => q.id === attemptId);
+        // #442: queriesById lookup (formerly orderedQueries.find per attempt).
+        const attempt = queriesById.get(attemptId);
         return attempt !== undefined && notAfter(attempt, outcome);
       }).length > 1;
   };
   for (const [queryId, { outcome, exchangeIndex, pairedById }] of consumedBy) {
-    const query = orderedQueries.find((q) => q.id === queryId);
+    const query = queriesById.get(queryId);
     // #438: exchange-id pairings are determinate — never flagged.
     if (query !== undefined && !pairedById && outcomeAmbiguous(outcome, query)) {
       exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
     }
   }
   for (const [queryId, exchangeIndex] of unansweredIndices) {
-    const query = ordered.find((q) => q.id === queryId);
+    // #442: queriesById lookup — the unanswered loop's rows are
+    // query_received events, all in orderedQueries (formerly ordered.find).
+    const query = queriesById.get(queryId);
     // Round-13: only DEMAND-ELIGIBLE attempts flag — a temporally
     // unreachable unanswered attempt is determinately unanswered.
     if (query !== undefined) {

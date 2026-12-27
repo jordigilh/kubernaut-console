@@ -1,5 +1,5 @@
 import type { McpClientOptions, McpResult } from "./mcp-client";
-import { boundedBodyText, normalizeNonOkMcpResult, nonOkMcpResult } from "./mcp-client";
+import { boundedBodyText, isBodyQuotingMcpError, normalizeNonOkMcpResult, nonOkMcpResult } from "./mcp-client";
 import { parseMcpResponse, parseScopedMcpMessage, readScopedMessages, type ScopedMcpServerRequest } from "./mcp-wire";
 
 type TransportOptions = Pick<McpClientOptions, "baseUrl"> & {
@@ -47,7 +47,11 @@ const SUPPORTED_PROTOCOL_VERSION = "2025-03-26";
 type SessionCapture = { sessionAtDispatch: string | undefined };
 
 function isExpiredSession(error: McpResult["error"]): boolean {
-  return error?.code === 404 || error?.message.includes("invalid during session initialization") === true;
+  // #416 c5a561 sweep: the MESSAGE arm never fires on a body-quoting -1 —
+  // a poisoned marker inside quoted body text must not convert an unknown
+  // outcome into a session clear (see isBodyQuotingMcpError).
+  return error?.code === 404
+    || (error !== undefined && !isBodyQuotingMcpError(error) && error.message.includes("invalid during session initialization") === true);
 }
 
 function isSameOriginProxyTarget(url: string): boolean {

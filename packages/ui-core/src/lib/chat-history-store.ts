@@ -2,6 +2,10 @@ import type { ChatMessage } from "../hooks/useChat";
 import { isApprovalRefMarker } from "./approval-ref";
 import { generateConversationId } from "./investigation-pane-registry";
 import type { ChatStorage } from "./session-state";
+// #402: the canonical RFC3339 timestamp shape (gate round: this was the
+// codebase's eighth verbatim copy of the pattern; the sibling-file
+// consolidation is #424-class family debt).
+import { isValidRFC3339Timestamp } from "./rfc3339";
 
 /**
  * Browser-owned, scope-partitioned conversation history store (issue #167).
@@ -162,7 +166,7 @@ function principalSegmentOf(key: string): string | undefined {
 // ---------------------------------------------------------------------------
 
 export type HistorySnapshotMessage = Pick<ChatMessage, "id" | "role" | "text" | "timestamp"> & Partial<
-  Pick<ChatMessage, "phase" | "alertName" | "namespace" | "resource" | "clusterId" | "rrId" | "recoverySignal" | "rca" | "approvalRef">
+  Pick<ChatMessage, "phase" | "alertName" | "namespace" | "resource" | "clusterId" | "rrId" | "recoverySignal" | "rca" | "approvalRef" | "serverMessageId" | "serverTime" | "resyncMarker">
 >;
 
 const PHASES = new Set(["investigation", "decision", "remediation", "verifying", "failed", "timed_out", "complete"]);
@@ -242,6 +246,12 @@ export function projectRestoredMessage(value: HistorySnapshotMessage): HistorySn
   // projection (D7, mirrors projectRca): extra keys on a tampered snapshot
   // marker never reach the restored message.
   if (value.approvalRef !== undefined) out.approvalRef = { ref: value.approvalRef.ref, source: value.approvalRef.source };
+  // #402 (D4/D5): bridge identity + server time + the resync marker survive
+  // save and restore — the allowlist exists precisely so these are not
+  // stripped at rest (adversarial-loop round-1 finding 2).
+  if (value.serverMessageId !== undefined) out.serverMessageId = value.serverMessageId;
+  if (value.serverTime !== undefined) out.serverTime = value.serverTime;
+  if (value.resyncMarker === true) out.resyncMarker = true;
   return out;
 }
 
@@ -262,6 +272,22 @@ export function isHistorySnapshotMessage(value: unknown): value is HistorySnapsh
   // tampered marker can only influence inert transcript text; it backs no
   // link or action without live verification against the approvals read).
   if (m.approvalRef !== undefined && !isApprovalRefMarker(m.approvalRef)) return false;
+  // #402: bridge fields validate strictly — a wrong-typed identity must
+  // reject the message (and therefore the snapshot), never flow into the
+  // exact-key stitching; the marker is true-only (and saves copy TRUE only,
+  // keeping save/load symmetric); empty strings are rejected to match the
+  // stream and adapter's non-empty requirement; serverTime must parse as a
+  // finite timestamp (a tampered non-timestamp value must not silently
+  // become a floor candidate).
+  // TRIM-gated id (gate round: a whitespace-only id is an unkeyable blank —
+  // the same predicate isCompleteBridgePair enforces, kept in lockstep).
+  if (m.serverMessageId !== undefined && (typeof m.serverMessageId !== "string" || m.serverMessageId.trim().length === 0)) return false;
+  // serverTime must be a full RFC3339 timestamp — the SAME shape and parse
+  // the bridge-pair predicate enforces, INLINED here (gate round: delegating
+  // through isCompleteBridgePair with a synthetic id coupled this
+  // single-field check to the id's semantics).
+  if (m.serverTime !== undefined && (typeof m.serverTime !== "string" || !isValidRFC3339Timestamp(m.serverTime))) return false;
+  if (m.resyncMarker !== undefined && m.resyncMarker !== true) return false;
   return true;
 }
 
@@ -280,6 +306,14 @@ export interface RestoredChatHistory {
   interruptedAtSave: boolean;
   /** rrIds present only in restored (not live-observed) content — D10. */
   restoredRrIds: Set<string>;
+  /**
+   * #402 (D5): "bridge" when the PROJECTED messages carry ≥1 COMPLETE bridge
+   * pair (non-empty serverMessageId + RFC3339 serverTime — exact-key
+   * stitching mode with a floor) and the raw snapshot carried the stamp;
+   * undefined on pre-#402 snapshots, pair-less saves, and over-trimmed
+   * restores (pre-change labeled recorded append).
+   */
+  stitchingProvenance?: "bridge";
   /**
    * #340 M-6: rr_ids whose investigation had a cancellation REQUESTED on
    * page abandonment (kubernaut#2370 contract; best-effort delivery, server
@@ -302,6 +336,16 @@ interface StoredSnapshot {
    * tampered marker must not destroy an otherwise valid transcript — it can
    * only influence one notice sentence). */
   abandonmentCancelledRrIds?: readonly string[];
+  /**
+   * #402 (D5, round-2 N2): the stitching-provenance marker — stamped ONLY
+   * when the save carries ≥1 COMPLETE bridge pair (serverMessageId AND a
+   * parseable serverTime — exact mode needs both the key and the floor), so
+   * exact mode always has a floor by construction. Optional and
+   * load-compatible: absent on every pre-#402 snapshot, and a wrong-typed
+   * or wrong-valued stamp rejects the whole snapshot (it decides the
+   * stitching mode — it is not presentation-only).
+   */
+  stitchingProvenance?: "bridge";
 }
 
 /** Fields persisted per message — the exhaustive D7 allowlist. */
@@ -332,7 +376,59 @@ function toSnapshotMessage(message: ChatMessage): HistorySnapshotMessage {
   // precedent above): runtime objects can carry extra properties past the
   // validated shape; only approved fields belong at rest.
   if (message.approvalRef !== undefined && isApprovalRefMarker(message.approvalRef)) out.approvalRef = { ref: message.approvalRef.ref, source: message.approvalRef.source };
+  // #402 (D4): the bridge pair (serverMessageId + parseable serverTime) is
+  // ATOMIC at rest: the id saves only with a usable time, matching the
+  // load-side pair cross-check exactly (a lone id — e.g. the stream stamped
+  // message_id but no event timestamp yet — is not persisted until paired;
+  // without the time it cannot participate in the floor anyway). The marker
+  // saves as true ONLY (save/load symmetry). The predicate is the ONE
+  // shared isCompleteBridgePair — a value the load side would reject never
+  // persists.
+  if (isCompleteBridgePair(message)) {
+    out.serverMessageId = message.serverMessageId;
+    out.serverTime = message.serverTime;
+  }
+  if (message.resyncMarker === true) out.resyncMarker = true;
   return out;
+}
+
+/**
+ * #402 (D4/D5): the COMPLETE BRIDGE PAIR predicate — the ONE definition
+ * shared by the save side (toSnapshotMessage), the stamping (serialize),
+ * the load-side cross-check and the restore-trim re-derivation. A pair is
+ * a non-empty string serverMessageId with an RFC3339-shaped serverTime;
+ * anything less never persists and never stamps.
+ */
+function isCompleteBridgePair(message: Pick<ChatMessage, "serverMessageId" | "serverTime">): boolean {
+  return (
+    // TRIM-gated id (gate round: a whitespace-only id passed the
+    // zero-length check — an unkeyable blank masquerading as a key).
+    // The id is stored RAW (gate round: a PADDED but non-blank id like
+    // " mid-1 " is ACCEPTED and kept byte-for-byte — the stream stamp,
+    // the resync event key and the stored copy must key-match exactly or
+    // adoption and dedupe miss; the trim GATE tests keyability, it never
+    // normalizes identity).
+    typeof message.serverMessageId === "string" && message.serverMessageId.trim().length > 0 &&
+    // The FULL predicate (CodeRabbit): calendar-invalid but
+    // native-parseable dates never form a pair.
+    typeof message.serverTime === "string" && isValidRFC3339Timestamp(message.serverTime)
+  );
+}
+
+/**
+ * #402 (D5): the load-side stamping cross-check — pair-atomicity, BOTH
+ * halves, both directions. At rest a message carries the COMPLETE pair
+ * (non-empty id + parseable time) or NEITHER: the save-side never persists
+ * a lone half. Stamped: >=1 pair and every half paired. Unstamped: zero
+ * bridge fields of either kind (any lone id OR lone time is tampered —
+ * the save could not have written it).
+ */
+function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistorySnapshotMessage[]): boolean {
+  const keyed = messages.filter((message) => message.serverMessageId !== undefined || message.serverTime !== undefined);
+  if (stamp === "bridge") {
+    return keyed.length > 0 && keyed.every((message) => isCompleteBridgePair(message));
+  }
+  return keyed.length === 0;
 }
 
 /**
@@ -360,7 +456,16 @@ function isLoadableStoredSnapshotShape(parsed: unknown): parsed is StoredSnapsho
     snapshot.messages.every((message) => projectRestoredMessage(message) !== undefined) &&
     typeof snapshot.draft === "string" &&
     (snapshot.phase === null || (typeof snapshot.phase === "string" && PHASES.has(snapshot.phase))) &&
-    typeof snapshot.interruptedAtSave === "boolean"
+    typeof snapshot.interruptedAtSave === "boolean" &&
+    // #402 (D5): the load-side stamping cross-check (store-review finding 4 +
+    // gate finding): the FULL pair-atomicity invariant, matching the
+    // save-side exactly — a "bridge" stamp requires >=1 COMPLETE bridge pair
+    // (id AND parseable serverTime) with every id paired; an UNstamped
+    // snapshot carries NO ids at all (the save-side pair-atomicity drops
+    // lone ids, so any id without the stamp is tampered). Either mismatch
+    // is tampered data that never reaches exact mode.
+    (snapshot.stitchingProvenance === undefined || snapshot.stitchingProvenance === "bridge") &&
+    stampingCrossCheckHolds(snapshot.stitchingProvenance, snapshot.messages)
   );
 }
 
@@ -1447,6 +1552,14 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     interruptedAtSave: snapshot.interruptedAtSave,
     restoredRrIds,
     abandonmentCancelledRrIds,
+    // #402 (D5): the stitching-mode provenance — "bridge" only when the
+    // PROJECTED messages (post-retention-trim) carry >=1 COMPLETE bridge
+    // pair AND the raw snapshot carried the stamp. The trim can remove the
+    // snapshot's only keyed messages: the restored provenance re-derives
+    // from what the resync will actually see, so an over-trimmed restore
+    // falls back to pre-change semantics (gate round: passing the raw stamp
+    // through armed exact mode with no floor).
+    stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
   };
 }
 
@@ -2069,6 +2182,15 @@ export function createChatHistoryStore(options: {
       ...(abandonmentCancelledRrIds && abandonmentCancelledRrIds.length > 0
         ? { abandonmentCancelledRrIds }
         : {}),
+      // #402 (D5 stamping invariant): stamped ONLY when this save actually
+      // carries ≥1 COMPLETE bridge pair — the ONE shared predicate
+      // (isCompleteBridgePair), so the stamp can never describe a pair the
+      // rest of the pipeline would reject. Exact mode requires both the key
+      // and the floor; an id without a usable time never persists, so the
+      // unstamped save is correctly pre-change.
+      ...(messages.some((message) => isCompleteBridgePair(message))
+        ? { stitchingProvenance: "bridge" as const }
+        : {}),
     } satisfies StoredSnapshot);
     try {
       let serialized = serialize();
@@ -2176,6 +2298,11 @@ export function createChatHistoryStore(options: {
         : [];
       if (existing.includes(rrId)) return true;
       snapshot.abandonmentCancelledRrIds = [...existing, rrId];
+      // #402 SIBLING NOTE (gate round): this amend-rewrite serializes the
+      // WHOLE parsed snapshot (never a rebuild), so the #402 fields —
+      // stitchingProvenance and the messages' bridge pairs — round-trip
+      // intact (the savedAt refresh and the marker array are the ONLY
+      // amendments — nothing else is touched). Pinned by UT-402-007e.
       // The record counts as a save: refresh savedAt so the marker cannot
       // ride an expiring timestamp, and bound the serialized size.
       snapshot.savedAt = now();

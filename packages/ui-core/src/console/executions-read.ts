@@ -61,6 +61,15 @@ import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./re
 import { AuthenticationUnavailableError } from "../providers/auth";
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
+// #429 fold A: the private isValidRfc3339 (month/day/leap checks, no
+// clock-field checks) folds onto the #402 canonical isValidRFC3339Timestamp
+// — the fold's one acceptance flip is hour 24 (V8's Date.parse is finite
+// for 24:00:00 and rolls it to next midnight; the canonical rejects it,
+// RED-pinned by UT-CONSOLE-429-EXE-101). The family's permissive forms
+// (space separator, lowercase t/z) and every other rejection class are
+// parity (probed, plan §2.1). Control objectives: SI-10, FedRAMP
+// AU-2/AU-3, ASVS V5.1.
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 
 export const EXECUTIONS_LIST_PATH = "/api/v1/console/executions";
 
@@ -86,9 +95,6 @@ const ASSESSMENT_REASONS: readonly string[] = ["Full", "Partial", "NoExecution",
 
 /** RR-recorded application outcomes (separately qualified, never merged). */
 const APPLICATION_OUTCOMES: readonly string[] = ["Remediated", "NoActionRequired", "ManualReviewRequired", "VerificationTimedOut", "Inconclusive", "DryRun"];
-
-/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
-const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
 
 /** Server-issued continuation tokens (pinned OAS pattern, v1:<offset>). */
 const CURSOR_PATTERN = /^v1:[1-9][0-9]*$/;
@@ -142,31 +148,8 @@ function strictOptionalString(value: unknown): string | undefined | null {
   return value;
 }
 
-/** RFC 3339 validation beyond layout: the calendar date and time-of-day
- * must be real. Spec-compliant engines (V8/JSC/modern SpiderMonkey)
- * already return NaN for ISO-format overflow dates, so the explicit
- * month/day checks below are defense-in-depth for determinism and legacy
- * engines — they must not rely on Date.parse's legacy-format rollover
- * behavior. Valid values pass through verbatim. */
-function isValidRfc3339(value: string): boolean {
-  if (!RFC3339_PATTERN.test(value)) return false;
-  const year = Number(value.slice(0, 4));
-  const month = Number(value.slice(5, 7));
-  const day = Number(value.slice(8, 10));
-  // Explicit bounds: month 1..12 and day >= 1 (the pattern pins two
-  // digits but not their range), then the month's real day count with
-  // leap-year handling — 2026-02-30 and 2026-04-31 are not moments,
-  // 2028-02-29 is.
-  if (month < 1 || month > 12 || day < 1) return false;
-  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-  if (day > daysInMonth) return false;
-  const normalized = value.replace(" ", "T").replace("t", "T").replace("z", "Z");
-  return !Number.isNaN(Date.parse(normalized));
-}
-
 function asDate(value: unknown): string | undefined {
-  return typeof value === "string" && isValidRfc3339(value) ? value : undefined;
+  return typeof value === "string" && isValidRFC3339Timestamp(value) ? value : undefined;
 }
 
 /** A present-but-malformed optional date invalidates the body (fail closed). */
@@ -354,14 +337,14 @@ function parseEnvelope(body: unknown, requireFreshness: boolean): ParsedEnvelope
   if (!isRecord(body)) return null;
   if (typeof body.state !== "string" || !WIRE_STATES.includes(body.state as ConsoleWireState)) return null;
   if (body.source !== "workflow-execution") return null;
-  if (typeof body.observed_at !== "string" || !isValidRfc3339(body.observed_at)) return null;
+  if (typeof body.observed_at !== "string" || !isValidRFC3339Timestamp(body.observed_at)) return null;
   if (requireFreshness) {
     if (
       !isRecord(body.freshness)
       || typeof body.freshness.state !== "string"
       || (body.freshness.state !== "fresh" && body.freshness.state !== "stale")
       || typeof body.freshness.as_of !== "string"
-      || !isValidRfc3339(body.freshness.as_of)
+      || !isValidRFC3339Timestamp(body.freshness.as_of)
     ) {
       return null;
     }

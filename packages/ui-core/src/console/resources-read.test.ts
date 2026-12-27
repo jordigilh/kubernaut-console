@@ -9,7 +9,7 @@
 // cursor paging only via the server-issued token.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MANAGED_RESOURCES_PATH, readManagedResources, createManagedResourcesRead, wireResource } from "./resources-read";
+import { MANAGED_RESOURCES_PATH, readManagedResources, createManagedResourcesRead, wireResource, type ResourcesRequest } from "./resources-read";
 import type { FetchFn } from "../providers/config";
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -380,6 +380,67 @@ describe("UT-CONSOLE-199-RES: scope, error-prose and degradation arms", () => {
   });
 });
 
+// #439 — UT-CONSOLE-439-RES: the resources family folds its shape-only
+// RFC3339_PATTERN onto the canonical isValidRFC3339Timestamp. Control
+// objectives: validated provenance timestamps (FedRAMP AU-2/AU-3), input
+// validation at the adapter gate (SI-10, OWASP ASVS V5.1), and fail-closed
+// withholding on every rejection class (AC-6). Probed 2026-12-23
+// (Node 26/V8): the shape-only pattern ACCEPTED hour 24, minute/second 60,
+// out-of-range offsets and impossible calendars; the canonical rejects them.
+describe("UT-CONSOLE-439-RES: observed_at and freshness.as_of fold onto the canonical RFC3339 predicate", () => {
+  const rejectedByFold = [
+    "2026-12-14T24:00:00Z", // hour 24 — parse FINITE, rolled pre-fold
+    "2026-12-14T24:00:00.5Z",
+    "2026-12-14T10:60:00Z", // minute 60
+    "2026-12-14T10:00:60Z", // second 60 (ordinary minute)
+    "2026-12-14T10:00:61Z", // second 61
+    "1990-12-31T23:59:60Z", // leap second
+    "2026-12-14T10:00:00+25:00", // out-of-range offset
+    "2026-12-14T10:00:00+99:99", // offset both-fields out of range
+    "2026-12-14T10:00:00+24:00",
+    "2026-12-14T10:00:00-24:00",
+    "2026-12-14T10:00:00+00:60",
+    "2026-02-30T00:00:00Z", // impossible calendar — parse FINITE, rolled pre-fold
+    "2026-13-01T00:00:00Z",
+    "2027-02-29T00:00:00Z", // non-leap Feb 29 — parse FINITE, rolled pre-fold
+  ];
+
+  it("envelope: rejects the shape-valid-but-unreal observed_at values (fail closed)", async () => {
+    for (const observed_at of rejectedByFold) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ observed_at })));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("freshness: rejects the same unreal values in freshness.as_of", async () => {
+    for (const as_of of rejectedByFold) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ freshness: { state: "fresh", as_of } })));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+      expect(outcome.data).toBeUndefined();
+    }
+  });
+
+  it("keeps accepting the permissive-but-real forms at both seams (family disposition, rfc3339.ts header)", async () => {
+    const accepted = ["2026-12-14T10:00:00Z", "2026-12-14T10:00:00-00:00", "0000-01-01T00:00:00Z", "2028-02-29T00:00:00Z", "2026-12-05 12:00:00Z", "2026-12-05t23:59:59z"];
+    for (const [observed_at, as_of] of accepted.map((v) => [v, v] as const)) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ observed_at, freshness: { state: "fresh", as_of } })));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("ready");
+    }
+  });
+
+  it("still rejects the comma fraction at both seams (family-wide decision, rfc3339.ts header)", async () => {
+    for (const [observed_at, as_of] of [["2026-12-14T10:00:00,123Z", "2026-12-02T12:00:00Z"], ["2026-12-02T12:00:00Z", "2026-12-14T10:00:00,123Z"]] as const) {
+      const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, contractPage({ observed_at, freshness: { state: "fresh", as_of } })));
+      const outcome = await readManagedResources({ kind: "list", clusterId: "spoke-a" }, { fetchFn });
+      expect(outcome.status).toBe("unavailable");
+    }
+  });
+});
+
 describe("UT-CONSOLE-337-001: adapter fails closed on a resource id a route cannot address (#337 identity gate; AC-6 fail-closed, ASVS V5)", () => {
   it("fails a served row whose id is a dot segment closed as a whole-read unavailable, mirroring the executions row gate", async () => {
     // A "." / ".." resource id can never compose its own
@@ -423,5 +484,61 @@ describe("UT-CONSOLE-337-001: adapter fails closed on a resource id a route cann
     const outcome = await readManagedResources({ kind: "list" }, { fetchFn });
     expect(outcome.status).toBe("ready");
     expect(wireResource(contractResource({ id: " .." }))).toMatchObject({ id: " .." });
+  });
+});
+
+// #434: body-read timeout honesty in the #424 race — the #432 clusters-read
+// fix applied to this adapter's two null-body arms. Control objectives:
+// FedRAMP AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late
+// asynchronous work, OWASP ASVS V4/V5.1 fail-closed error handling. When a
+// 200 body stalls past the deadline, the race's `.catch(() => null)` maps
+// the deadline's rejection to the null body; the null arms must report the
+// honest timeout, never "invalid response". Fake timers
+// (setTimeout/clearTimeout/Date, keeping setImmediate real for the
+// unhandledRejection flush) fire the deadline deterministically under any
+// load — the #432 UT-CONSOLE-424-002 body-cell discipline.
+//
+// Shared probe for both arms (OCR round 1: the two cells were line-for-line
+// identical except the request): one fake-timer body-read race per arm, the
+// json discriminator asserted before the deadline fires, the honest message
+// asserted after, and the late-loser rejection flushed with no unhandled
+// rejection.
+async function assertBodyReadTimeoutHonesty(request: ResourcesRequest): Promise<void> {
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    let rejectBody: (reason?: unknown) => void = () => {};
+    const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
+    const response = { status: 200, ok: true, json } as unknown as Response;
+    const fetchFn = vi.fn(() => Promise.resolve(response)) as unknown as FetchFn;
+    const pending = readManagedResources(request, { fetchFn, timeoutMs: 100 });
+    await vi.advanceTimersByTimeAsync(0);
+    // The body stage RAN before the deadline (kills the vacuous pass;
+    // fetch-to-json is pure microtasks).
+    expect(json).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.status).toBe("unavailable");
+    expect(result.message).toBe("Managed-resource read timed out.");
+    expect(result.data).toBeUndefined();
+    rejectBody(new Error("body stream finally errored"));
+    await new Promise((r) => setImmediate(r));
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    process.off("unhandledRejection", unhandled);
+  }
+}
+
+describe("UT-CONSOLE-434-001: a body read crossing the deadline reports the honest timeout, never \"invalid response\" (detail arm)", () => {
+  it("detail: the deadline wins the body race and the message says timed out, with late-loser hygiene intact", async () => {
+    await assertBodyReadTimeoutHonesty({ kind: "detail", resourceId: "res-e2e-a" });
+  });
+});
+
+describe("UT-CONSOLE-434-002: a body read crossing the deadline reports the honest timeout, never \"invalid response\" (list arm)", () => {
+  it("list: the deadline wins the body race and the message says timed out, with late-loser hygiene intact", async () => {
+    await assertBodyReadTimeoutHonesty({ kind: "list", clusterId: "spoke-a" });
   });
 });
