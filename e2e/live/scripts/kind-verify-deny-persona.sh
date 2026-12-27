@@ -21,8 +21,12 @@
 #      kubernaut-console in the token's aud).
 #   2. The token's groups claim carries console-remediation-reader.
 #   3. The persona's token cannot create remediation requests (writer
-#      posture refused; can-i stdout `no` = refused, `yes` = writer leak;
-#      anything else = error).
+#      posture refused), probed on a BEARER-ONLY kubeconfig so the hub
+#      kubeconfig's client cert cannot shadow --token, and the "no" is
+#      positively attributed to the persona via `kubectl auth whoami`
+#      (can-i stdout `no` = refused pending attribution, `yes` = writer
+#      leak; anything else = error; Unauthorized from either probe = the
+#      demo lane's missing OIDC authenticator, fail-closed).
 #
 # The former binding check (the demo-console-reader ClusterRoleBinding
 # lookup) was removed per owner ruling 2026-12-24 (superseding ruling D of
@@ -142,28 +146,142 @@ if ! jq -e --arg g "console-remediation-reader" 'type == "array" and (index($g) 
 fi
 echo "✅ token carries console-remediation-reader"
 
-# 3. Writer posture refused: can-i exits 0 for yes, 1 for no; anything
-#    else is an error and fails the preflight. can-i's stdout text is the
-# contract: exit 1 IS the refusal ("no"), so the substitution runs under
-# set +e and its stdout is not clobbered — an empty/unexpected stdout
-# falls to the error branch, which reports kubectl's captured stderr.
+# 3. Writer posture refused, fail-closed everywhere (owner option-B ruling
+#    2026-12-26 on #459: no skip-with-receipt). can-i's stdout is the
+#    contract: exit 1 IS the refusal ("no"), so the substitution runs under
+#    set +e and its stdout is not clobbered — an empty/unexpected stdout
+#    falls to the error branch, which reports kubectl's captured stderr.
+#    The probes ride a BEARER-ONLY kubeconfig: a cert-bearing kubeconfig
+#    shadows --token and authenticates as its client cert (kubernetes-admin,
+#    X509 credential-id — #459 probe receipt), so the admin credentials are
+#    stripped from the view output before the token ever reaches kubectl.
+#    can-i fires FIRST; a "no" is then positively attributed via
+#    `kubectl auth whoami -o json` (bare username or under a single
+#    prefix segment — the family's OIDC wiring emits keycloak:<user>).
+#    An Unauthorized-shaped failure from EITHER probe is the demo lane's
+#    missing OIDC authenticator (upstream kubernaut demo-lane OIDC +
+#    audience wiring) — fail-closed, never a silent pass.
+BEARER_KUBECONFIG="$(mktemp "${TMPDIR:-/tmp}/deny-persona-bearer-kubeconfig.XXXXXX")"
+BUILD_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/deny-persona-build-stderr.XXXXXX")"
 CAN_I_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/deny-persona-cani-stderr.XXXXXX")"
+WHOAMI_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/deny-persona-whoami-stderr.XXXXXX")"
+trap 'rm -f "${BEARER_KUBECONFIG}" "${BUILD_STDERR_FILE}" "${CAN_I_STDERR_FILE}" "${WHOAMI_STDERR_FILE}"' EXIT
+
+# The option-B message for ANY Unauthorized-shaped failure (whoami or
+# can-i): the hub cannot authenticate the persona's token — the demo
+# lane's kind apiserver has no OIDC authenticator yet.
+upstream_gap_error() {
+  echo "::error::deny persona preflight: the hub cannot authenticate the deny persona's token (Unauthorized) — most likely the demo lane's kind apiserver carries no OIDC authenticator yet (upstream kubernaut demo-lane OIDC + audience wiring); any authentication rejection fails closed here (#459 option B: no skip-with-receipt)" >&2
+  exit 1
+}
+
+# kubectl wraps authentication failures as "(Unauthorized)" (v1.36.1:
+# 'error: You must be logged in to the server (Unauthorized)' /
+# 'Error from server (Unauthorized): ...' — #459 probe receipts). The
+# parenthesized shape is the discriminator: an unrelated error merely
+# CONTAINING the word must not claim the OIDC upstream-gap cause.
+is_unauthorized_shaped() { grep -q '(Unauthorized)' <<<"$1"; }
+
+# Build the bearer-only kubeconfig from the hub kubeconfig: keep
+# server + CA, drop every user credential. ."current-context" is quoted —
+# jq lexes the unquoted form as subtraction. BOTH pipeline stages write
+# their stderr to the capture file so the error message reports whichever
+# stage failed.
+build_bearer_kubeconfig() {
+  set +e
+  KUBECONFIG="${HUB_KUBECONFIG}" kubectl config view --minify --flatten -o json 2>"${BUILD_STDERR_FILE}" \
+    | jq '.contexts[0].context.user = "deny-persona" | .users = [{"name": "deny-persona", "user": {}}] | ."current-context" = .contexts[0].name' \
+      2>>"${BUILD_STDERR_FILE}" >"${BEARER_KUBECONFIG}"
+  local view_status="${PIPESTATUS[0]}" jq_status="${PIPESTATUS[1]}"
+  set -e
+  local build_stderr; build_stderr="$(cat "${BUILD_STDERR_FILE}")"
+  if [[ "${view_status}" -ne 0 || "${jq_status}" -ne 0 ]]; then
+    echo "::error::deny persona preflight: cannot build the bearer-only kubeconfig from the hub kubeconfig (kubectl config view / jq pipeline error, stderr: '${build_stderr}') — a tool failure is a preflight failure, never a silent pass" >&2
+    exit 1
+  fi
+  # Sanity check the BUILT kubeconfig: a view that served no cluster
+  # leaves nothing to probe. Its own message, distinct from the pipeline
+  # error above; the file is truncated first so a non-fatal pipeline
+  # warning cannot leak into the sanity message; the sanity jq's own
+  # diagnostics are captured too (an unparseable build reports jq's
+  # parse error, not a bare label).
+  : > "${BUILD_STDERR_FILE}"
+  if ! jq -er '.clusters[0].cluster.server // empty' "${BEARER_KUBECONFIG}" >/dev/null 2>>"${BUILD_STDERR_FILE}"; then
+    echo "::error::deny persona preflight: the built bearer-only kubeconfig carries no cluster server (sanity check; stderr: '$(cat "${BUILD_STDERR_FILE}")') — cannot probe the writer posture" >&2
+    exit 1
+  fi
+}
+build_bearer_kubeconfig
+
 set +e
-WRITE_ANSWER="$(KUBECONFIG="${HUB_KUBECONFIG}" kubectl auth can-i create remediationrequests.kubernaut.ai \
+WRITE_ANSWER="$(KUBECONFIG="${BEARER_KUBECONFIG}" kubectl auth can-i create remediationrequests.kubernaut.ai \
   --token="${ACCESS_TOKEN}" 2>"${CAN_I_STDERR_FILE}")"
 set -e
 WRITE_STDERR="$(cat "${CAN_I_STDERR_FILE}")"
-rm -f "${CAN_I_STDERR_FILE}"
 case "${WRITE_ANSWER}" in
   yes)
     echo "::error::deny persona preflight: the deny persona can create remediation requests — the persona must be reader-ONLY" >&2
     exit 1
     ;;
   no)
-    echo "✅ deny persona is reader-only (create refused) — M-10 will run"
+    # The refusal still needs positive attribution (below) — a "no" from
+    # any other identity (e.g. the kubeconfig's client cert) is not this
+    # persona's refusal.
     ;;
   *)
+    # This branch fires FIRST for an unauthenticatable token: whoami is
+    # never reached, so the option-B message is not silently killed.
+    is_unauthorized_shaped "${WRITE_STDERR}" && upstream_gap_error
     echo "::error::deny persona preflight: can-i writer probe errored (answer: '${WRITE_ANSWER}', stderr: '${WRITE_STDERR}') — a tool failure is a preflight failure, never a silent pass" >&2
     exit 1
     ;;
 esac
+
+# Positive attribution: whoami must report the deny persona (bare, or
+# under a single oidc:/keycloak prefix). Quoted case patterns — unquoted
+# glob patterns break on metacharacters in the persona name.
+set +e
+WHOAMI_OUT="$(KUBECONFIG="${BEARER_KUBECONFIG}" kubectl auth whoami --token="${ACCESS_TOKEN}" -o json 2>"${WHOAMI_STDERR_FILE}")"
+WHOAMI_CODE=$?
+set -e
+WHOAMI_STDERR="$(cat "${WHOAMI_STDERR_FILE}")"
+if [[ "${WHOAMI_CODE}" -ne 0 ]]; then
+  is_unauthorized_shaped "${WHOAMI_STDERR}" && upstream_gap_error
+  echo "::error::deny persona preflight: whoami attribution probe errored (exit ${WHOAMI_CODE}, stderr: '${WHOAMI_STDERR}') — a tool failure is a preflight failure, never a silent pass" >&2
+  exit 1
+fi
+# Truncate the stderr file before the jq read: kubectl already left its
+# (empty-on-success) stderr there, and the no-username branch's message
+# must carry only the jq diagnostics, not stale kubectl output.
+: > "${WHOAMI_STDERR_FILE}"
+WHOAMI_USER="$(jq -er '.status.userInfo.username // empty' <<<"${WHOAMI_OUT}" 2>>"${WHOAMI_STDERR_FILE}")" || {
+  echo "::error::deny persona preflight: whoami payload carries no username (payload: '${WHOAMI_OUT}', stderr: '$(cat "${WHOAMI_STDERR_FILE}")') — the refusal cannot be attributed, never assumed" >&2
+  exit 1
+}
+# Positive attribution: whoami must report the deny persona — bare, or
+# under exactly ONE prefix segment carrying no further ':' or '/'. The
+# kubernaut family's only OIDC wiring sets UsernamePrefix "keycloak:" on
+# claim preferred_username (upstream test/infrastructure/fleet_e2e.go:1202
+# and :1531), so real shapes are 'reader-user' or 'keycloak:reader-user';
+# multi-segment shapes (serviceaccount names) are rejected per the owner
+# option-B ruling 2026-12-26 — lens 6: the widening has no convention
+# support. Quoted patterns throughout — glob metacharacters in the persona
+# name must match literally.
+is_attributed() {
+  local u="$1" e="$2" pre
+  [[ "$u" == "$e" ]] && return 0
+  case "$u" in
+    *:"$e") pre="${u%:"$e"}" ;;
+    */"$e") pre="${u%/"$e"}" ;;
+    *) return 1 ;;
+  esac
+  # A prefix segment must be non-empty (':<user>' carries no prefix) and
+  # contain no further ':' or '/'.
+  [[ -n "$pre" && "$pre" != *:* && "$pre" != */* ]]
+}
+if is_attributed "${WHOAMI_USER}" "${DENY_USERNAME}"; then
+  echo "✅ deny persona is reader-only (create refused) — attributed as ${WHOAMI_USER} — M-10 will run"
+else
+  echo "::error::deny persona preflight: the can-i refusal is not positively attributable to the deny persona (whoami username: '${WHOAMI_USER}', expected: '${DENY_USERNAME}' bare or under a single prefix segment with no further ':' or '/') — a refusal from any other identity must not pass the preflight" >&2
+  exit 1
+fi
