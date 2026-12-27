@@ -305,6 +305,14 @@ export interface RestoredChatHistory {
    */
   stitchingProvenance?: "bridge";
   /**
+   * #425 (CodeRabbit inline, #467): set when a truncated resync left a
+   * permanent gap (window-cut events the floor can no longer reach) —
+   * the incomplete-history note renders from this across remounts,
+   * independent of the latest read's completeness, until backward paging
+   * recovers the gap (#466).
+   */
+  historyIncomplete?: true;
+  /**
    * #340 M-6: rr_ids whose investigation had a cancellation REQUESTED on
    * page abandonment (kubernaut#2370 contract; best-effort delivery, server
    * is the source of truth). Presentation honesty only — a restored
@@ -336,6 +344,14 @@ interface StoredSnapshot {
    * stitching mode — it is not presentation-only).
    */
   stitchingProvenance?: "bridge";
+  /**
+   * #425: sticky on saves whose conversation has an unresolved recorded-
+   * progress gap (a truncated resync); the incomplete-history note renders
+   * from it across remounts. Optional and load-compatible: absent on every
+   * pre-#425 snapshot; a wrong-typed value rejects the field (presentation-
+   * only, never fatal).
+   */
+  historyIncomplete?: true;
 }
 
 /** Fields persisted per message — the exhaustive D7 allowlist. */
@@ -1574,6 +1590,10 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     // falls back to pre-change semantics (gate round: passing the raw stamp
     // through armed exact mode with no floor).
     stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
+    // #425: presentation-only — a wrong-typed stored value drops the field
+    // rather than rejecting the snapshot (unlike the provenance stamp, it
+    // decides no mode).
+    historyIncomplete: snapshot.historyIncomplete === true ? true : undefined,
   };
 }
 
@@ -1722,6 +1742,13 @@ export interface ChatHistorySaveInput {
   messages: ChatMessage[];
   draft: string;
   phase: ChatMessage["phase"] | undefined;
+  /**
+   * #425: sticky gap marker — `true` persists `historyIncomplete` on the
+   * saved snapshot (the incomplete-history note renders from it across
+   * remounts until #466's recovery). `undefined`/`false` omit the field;
+   * the CALLER owns stickiness.
+   */
+  historyIncomplete?: boolean;
   /**
    * #340 M-6: the abandonment-cancellation record. `undefined` carries
    * forward the record currently stored for the SAME conversation (the
@@ -2193,6 +2220,7 @@ export function createChatHistoryStore(options: {
       draft,
       phase: input.phase ?? null,
       interruptedAtSave,
+      ...(input.historyIncomplete === true ? { historyIncomplete: true as const } : {}),
       ...(abandonmentCancelledRrIds && abandonmentCancelledRrIds.length > 0
         ? { abandonmentCancelledRrIds }
         : {}),

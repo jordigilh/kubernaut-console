@@ -3521,6 +3521,26 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.stitchingProvenance).toBe("bridge");
   });
 
+  it("UT-CONSOLE-425-007: the historyIncomplete marker round-trips — set on save, restored on load, absent when never set", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const withFlag = [message({ id: "h-1", text: "gap", timestamp: 1 })];
+    expect(store.save({ conversationId: CONVERSATION_A, messages: withFlag, draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true);
+    // Without the flag the field is absent (pre-#425 snapshots unchanged).
+    const withoutFlag = [message({ id: "h-2", text: "clean", timestamp: 2 })];
+    expect(store.save({ conversationId: CONVERSATION_A, messages: withoutFlag, draft: "", phase: undefined })).toBe(true);
+    const clean = store.load();
+    expect(clean).not.toBeNull();
+    expect(clean!.historyIncomplete).toBeUndefined();
+    // A wrong-typed stored value drops the field, never rejects the snapshot.
+    write007(base007([msg007({})], { historyIncomplete: "yes" }));
+    const tampered = store.load();
+    expect(tampered).not.toBeNull();
+    expect(tampered!.historyIncomplete).toBeUndefined();
+  });
+
   it("UT-CONSOLE-425-001: byte-cap eviction prefers SERVER-KEYED messages — browser-only originals survive byte pressure while any replayable pair remains (CodeRabbit Major, #467)", () => {
     // Pre-fix: the byte-trim loop dropped the OLDEST message blindly, so
     // the keyless browser-only originals (the oldest entries) were evicted

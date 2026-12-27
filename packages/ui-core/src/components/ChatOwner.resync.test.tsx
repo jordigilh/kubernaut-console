@@ -649,6 +649,35 @@ it("IT-CONSOLE-425-004: the fetch-only bound — a full snapshot re-FETCHES the 
   expect(persisted.messages.filter((m) => (m.text ?? "").startsWith("capped tail turn"))).toHaveLength(9);
 });
 
+it("IT-CONSOLE-425-007: the incomplete note survives remounts — a truncated merge persists the gap marker; an all-known complete read never clears it (CodeRabbit inline, #467)", async () => {
+  // Mount 1: a truncated page appends an unknown event — the merge lands,
+  // the note renders, and the save carries historyIncomplete.
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [
+      { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-1", serverTime: "2026-12-21T09:30:00Z" },
+    ],
+  });
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-gap", text: "genuinely new turn" })] }))));
+  const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("genuinely new turn")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  const raw = localStorage.getItem((await deriveChatHistoryKeys(SCOPE, CONVERSATION))!.snapshot);
+  expect(raw).not.toBeNull();
+  expect((JSON.parse(raw!) as { historyIncomplete?: boolean }).historyIncomplete).toBe(true);
+  first.unmount();
+  // Mount 2: the floor advanced past the cut; the read returns ONLY the
+  // already-known event as COMPLETE — the honest zero-delta "applied"
+  // outcome — yet the note STILL renders from the persisted marker.
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "complete", events: [apiEvent({ message_id: "mid-gap", text: "genuinely new turn" })] }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  await settleResync();
+  expect(screen.getByText("genuinely new turn")).toBeInTheDocument();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+});
+
 it("IT-CONSOLE-402-031: a send that COMPLETED during the pending read fences the merge (CodeRabbit Major: the streaming fence cannot see a finished send)", async () => {
   await seedSnapshot({
     stitchingProvenance: "bridge",

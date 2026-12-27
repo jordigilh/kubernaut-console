@@ -458,7 +458,7 @@ function rekeyStoreAfterRotation(
   /** Latest transcript/phase read at the ASYNC retarget completion — the
    * re-save must persist the state the hook holds when the successor keys
    * arrive, never a stale closure from the rotation call site. */
-  persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined } },
+  persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined }; historyIncompleteRef: { current: boolean } },
   /** Round 9: automatic (terminal-status rotation) preserves the last
    * transcript; explicit (New conversation) discards it. */
   mode: "explicit" | "automatic",
@@ -523,6 +523,9 @@ function rekeyStoreAfterRotation(
               messages,
               draft,
               phase: persistState.phaseRef.current,
+              // #425: the gap marker carries across the rotation with the
+              // retained transcript.
+              ...(persistState.historyIncompleteRef.current ? { historyIncomplete: true } : {}),
               // Round 18: carry the M-6 markers across the rotation.
               ...(carriedMarkers.length > 0 ? { abandonmentCancelledRrIds: carriedMarkers } : {}),
             });
@@ -730,6 +733,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // state (clearHistory below resets it; the resync effect settles it).
   const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
   const resyncSettledRef = useRef<unknown>(null);
+  // #425 (CodeRabbit inline, #467): the unresolved-gap marker — sticky past
+  // the latest read's completeness so the incomplete-history note survives
+  // remounts. Seeded from the restored snapshot; set when a truncated
+  // outcome lands; cleared only with the conversation (rotation/clear) —
+  // recovery is #466's backward-paging work.
+  const historyIncompleteRef = useRef(false);
+  const [historyIncomplete, setHistoryIncompleteState] = useState(false);
+  const setHistoryIncomplete = useCallback((value: boolean) => {
+    historyIncompleteRef.current = value;
+    setHistoryIncompleteState(value);
+  }, []);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? []);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -836,10 +850,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // #167 (SC-28 minimization): an empty conversation with no draft is
       // not persisted — nothing to restore.
       if (history && contextIdRef.current && (messages.length > 0 || history.getDraft() !== "")) {
-        history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase });
+        history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase, historyIncomplete: historyIncompleteRef.current });
       }
     }
-  }, [messages, isStreaming, history, currentPhase]);
+    // historyIncomplete in the deps: a zero-delta truncated merge changes
+    // NO messages, so without the flag here its save would never fire and
+    // the marker would be lost.
+  }, [messages, isStreaming, history, currentPhase, historyIncomplete]);
 
   useEffect(() => {
     savePersistedPhase(currentPhase, storage);
@@ -862,6 +879,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // settled ref deliberately does NOT reset here: the resync is once per
     // owner mount by design; a re-restored conversation gets a fresh mount.)
     setResyncOutcome({ kind: "none" });
+    // #425: the gap marker retires with the conversation (same rule as the
+    // outcome — the successor has no gap).
+    setHistoryIncomplete(false);
     // CodeRabbit #360 round 3 (terminal-status alignment): rotateContext is
     // the OTHER path that changes the conversation id. The retained
     // transcript survives, but the drawer must follow the identity — the
@@ -873,7 +893,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // only stale rekey completions are rejected.
     rekeyEpochRef.current += 1;
     if (history?.scope && history.store && contextIdRef.current) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "automatic");
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef }, "automatic");
     }
   }, [session, history]);
 
@@ -2049,6 +2069,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // resync, and a re-fire would read the retired conversation's data
     // against the new context (the session-id fence would waste the call).
     setResyncOutcome({ kind: "none" });
+    // #425: the gap marker retires with the conversation (same rule as the
+    // outcome).
+    setHistoryIncomplete(false);
     // An EXPLICIT clear retires streams (the conversationGeneration fence
     // the terminal reset deliberately does not touch — round 5). The
     // REKEY epoch is NOT bumped here: round 10 (r4949584068) — a FAILED
@@ -2118,7 +2141,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // the predecessor drawer stays — the rekey must not evaluate its
       // lease again (no retarget removal, no failure-path clear retry).
       const predecessorKept = discard === "skipped-peer" || discard === "skipped-unreadable";
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "explicit", { predecessorKept });
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef }, "explicit", { predecessorKept });
     }
     return true;
   }, [session, history, storage]);
@@ -2144,6 +2167,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // failed), and D2 pins ONE read per owner mount with the commit fences
     // carrying currency. The guard remains defensive, not load-bearing.
     if (!restored || !contextIdRef.current) return;
+    // #425: seed the gap marker from the persisted snapshot — the note
+    // renders from it regardless of what this mount's read returns.
+    setHistoryIncomplete(restored.historyIncomplete === true);
     // By design (D2): ONE resync per owner mount — `restored` is a stable
     // object per mount (the store's validated projection), so this effect
     // fires once; a re-restored conversation (after a rotation or reselect)
@@ -2292,6 +2318,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // could append a half-window, and the incomplete-history note is
           // the honest rendering either way (the discard is deliberate).
           setResyncOutcome({ kind: "truncated" });
+          // #425: the partial/stale discard is a gap the floor may not
+          // recover — the marker is sticky.
+          setHistoryIncomplete(true);
           return;
         }
         if (result.status === "empty") {
@@ -2467,6 +2496,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // OLDEST tail part was withheld to protect browser-only history),
         // and a later read reaches the dropped part again.
         setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(result, exact));
+        // #425: a truncated page or a locally-withheld tail leaves a gap
+        // the floor may not recover — the marker is sticky.
+        if (tailCapped || result.completeness === "truncated") setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
         // surface as the honest unavailable note, never an unhandled
@@ -2529,5 +2561,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     restoredFromHistory: restored !== null,
     /** #402 (D2/D5/D7): the resync outcome — drives the honest notes. */
     resyncOutcome,
+    /** #425: the sticky unresolved-gap marker — the incomplete note renders from it across remounts. */
+    historyIncomplete,
   };
 }
