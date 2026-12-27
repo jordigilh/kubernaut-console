@@ -1208,6 +1208,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       const { client, rrId, onOutcome } = options.followup;
       const controller = new AbortController();
       abortRef.current = controller;
+      // OCR round-2 MED 40170399ea4217a4 (parity with the A2A branch catch):
+      // true once a follow-up wire failure FULLY surfaced (outcome reported
+      // AND the per-exchange note written) — a later tail throw keeps the
+      // specific surface; the branch catch's generic message is
+      // last-resort only, same contract as the A2A catch.
+      let followupErrorSurfaced = false;
       try {
         // Grounded round-8 (connectionStatus parity): the follow-up wire
         // exchange manages connectionStatus like every sibling send path —
@@ -1238,6 +1244,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // normalize so the outcome contract always carries a string.
               const message = err instanceof Error ? err.message : String(err);
               onOutcome?.({ kind: "error", message });
+              // The outcome was REPORTED — a specific surface may exist (the
+              // blocked alert); a throw from the settle below keeps it.
+              followupErrorSurfaced = true;
               updateAgent({ isStreaming: false, text: FOLLOWUP_DISPATCH_FAILED_MESSAGE });
               return "settled";
             });
@@ -1327,6 +1336,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // to the container's generic fallback over the published bubble.
         if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
         console.error("follow-up dispatch tail failed", err);
+        // OCR round-2 MED 40170399ea4217a4: a fully-surfaced specific error
+        // stands — the generic message is last-resort only (A2A parity).
+        if (followupErrorSurfaced) {
+          updateAgent({ isStreaming: false });
+          return true;
+        }
         setError(FOLLOWUP_DISPATCH_FAILED_MESSAGE);
         updateAgent({ isStreaming: false, text: FOLLOWUP_DISPATCH_FAILED_MESSAGE });
         return true;
@@ -2150,6 +2165,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
         // #418: specific error surfaced — the catch below must not overwrite it.
         streamErrorSurfaced = true;
+        // OCR round-2 LOW 4528e775052177dd: "interrupted" is a degraded
+        // indication too — if THIS callback throws, the catch's settle must
+        // preserve it like lost/reconnecting.
+        connectionDegraded = true;
         setConnectionStatus("interrupted");
         setError(STREAM_INTERRUPTED_MESSAGE);
         updateAgent({ isStreaming: false });
@@ -2167,28 +2186,24 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // settles via its own ownership logic, never here.
       if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
       console.error("a2a stream dispatch failed", err);
-      // A specific error already surfaced: it stands, and the settle below
-      // guarantees the streaming state cannot be left latched.
-      if (streamErrorSurfaced) {
-        // OCR round-1 HIGH 2f834618290448e0: the malformed-payload sites
-        // surface WITHOUT settling — settle here unconditionally so the
-        // streaming state can never be left latched regardless of which
-        // site set the flag (idempotent for onError, which already settled).
+      // OCR round-2 LOW 642f0a5127e66d60: ONE settle for both catch arms so
+      // they cannot drift (OCR round-1 HIGH 2f834618290448e0: the
+      // malformed-payload sites surface WITHOUT settling — settle
+      // unconditionally, idempotent for onError; a degraded indication the
+      // stream already surfaced survives the settle).
+      const settleStreamFailure = (): void => {
         updateAgent({ isStreaming: false });
         setIsStreamingTracked(false);
-        // #418 (adversarial finding 2): a mid-stream surfaced error (the
-        // malformed-payload sites) can die with the in-flight status still
-        // "connected" — settle it; onStreamInterrupted's "interrupted"
-        // cannot reach here (the stream returns normally after it).
         if (!connectionDegraded) setConnectionStatus("idle");
+      };
+      // A specific error already surfaced: it stands, and the settle
+      // guarantees the streaming state cannot be left latched.
+      if (streamErrorSurfaced) {
+        settleStreamFailure();
         return true;
       }
       setError(friendlyError(err instanceof Error ? err.message : String(err)));
-      updateAgent({ isStreaming: false });
-      setIsStreamingTracked(false);
-      // #418 (A1.4): a lost/reconnecting indication the stream already
-      // surfaced survives the settle.
-      if (!connectionDegraded) setConnectionStatus("idle");
+      settleStreamFailure();
       return true;
     }
     // The A2A stream was dispatched: report dispatched=true (#397 draft-
