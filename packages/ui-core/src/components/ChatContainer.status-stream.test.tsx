@@ -2182,8 +2182,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // name:reviewToken key is unchanged, so the card INSTANCE survives the
     // re-arm (the #2953-adjacent same-token window cell 005 probes).
     const readToken = () => (options?.sameToken ? `v1:` : `v${readSeq}:`) + "aa".repeat(32);
-    // Read holding (OCR round-5 HIGH cell): once armed, every read resolves
-    // only via resolveHeldRead — for the deferred-window interleaving. A
+    // Read holding (OCR round-5 HIGH cell): once armed, reads resolve only
+    // via resolveHeldRead until one is released (single-shot — the arming
+    // clears with it); for the deferred-window interleaving. A
     // second concurrent hold records a FAULT the accessors rethrow (the
     // component swallows read-path rejections, so a thrown/rejected mock
     // never reaches the test output; the fault flag does).
@@ -2244,6 +2245,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         resolve(pendingBindingRead(readToken()));
       },
       resolveRound1: (status: string) => {
+        if (heldFault) throw heldFault;
         if (!resolveRound1) throw new Error("round-1 kubernaut_approve was never dispatched — the harness flow broke before this point");
         const resolve = resolveRound1;
         resolveRound1 = undefined;

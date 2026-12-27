@@ -1580,13 +1580,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // `submitted` latch.
   const dispatchApprovalDecision = useCallback(
     async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<ApprovalDecisionResult> => {
-      // Approval refusal-latch follow-up to CodeRabbit 4973276697: the
-      // return value is the card's ACCEPTANCE signal — `false` only from
-      // paths that provably did NOT record a decision (read-only restore,
-      // missing/stale reviewed-content binding, a DEFINITIVE server-side
-      // rejection), so ApprovalCard releases its `submitted` latch and the
-      // operator can decide again instead of waiting for a presenter
-      // remount. Transport/parse failures with an unknown outcome (the
+      // Approval refusal-latch follow-up to CodeRabbit 4973276697: at THIS
+      // dispatch level `false` comes only from paths that provably did NOT
+      // record a decision (read-only restore, missing/stale
+      // reviewed-content binding, a DEFINITIVE server-side rejection), so
+      // the caller may release the card's `submitted` latch. The card's
+      // ACCEPTANCE signal is the HANDLERS' return (round-guarded per #475 —
+      // see the ApprovalDecisionResult layer-split note); this dispatch
+      // `false` is one of its two sources. Transport/parse failures with an
+      // unknown outcome (the
       // MCP client's synthesized code -1), hard fences, and the in-flight
       // guard keep returning `undefined`: the approve may have recorded
       // server-side, and a re-enabled button must not re-fire it.
