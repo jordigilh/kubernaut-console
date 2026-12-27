@@ -125,14 +125,22 @@ export function isValidRFC3339Timestamp(value: string): boolean {
   return true;
 }
 
-/** The sub-millisecond fraction of an RFC3339 time, compared DIGIT-WISE
- * (CodeRabbit + fresh-eyes): RFC3339 permits arbitrary fraction digits, so
- * a fixed-width numeric conversion mis-compares beyond 9 digits
- * (.0000000001 would equal .000000001). Padding both digit strings to the
- * LONGER length and comparing lexically is exact for digit-only strings of
- * equal length. Only called for times equal at whole milliseconds.
- * #466 (riding 3): shared by useChat's resync floor and the store's
- * floorAnchorIndex — ONE comparator, no private copies. */
+/** The sub-millisecond fraction of an RFC3339 time, compared DIGIT-WISE:
+ * RFC3339 permits arbitrary fraction digits, so a fixed-width numeric
+ * conversion mis-compares beyond 9 digits (.0000000001 would equal
+ * .000000001). Padding both digit strings to the LONGER length and
+ * comparing lexically is exact for digit-only strings of equal length.
+ * PRECONDITION: both inputs are VALIDATED times
+ * (isValidRFC3339Timestamp or the store's pair predicate) — the fraction
+ * regex silently yields "0" (no fraction) for near-miss shapes the family
+ * predicate rejects (e.g. a comma fraction); a raw/unvalidated caller gets
+ * a silently wrong comparison, never a visible error. Only called for
+ * times equal at whole milliseconds.
+ * #466: shared by useChat's resync floor and the store's
+ * floorAnchorIndex. SIBLING NOTE: the older execution-history
+ * (instantLess) and followup-transcript (compareFraction) comparators
+ * remain private copies — folding them is #424-class family debt,
+ * pre-existing out of this change's diff (the budget-clamp pattern). */
 export function compareTimeFractions(a: string, b: string): number {
   const fractionDigits = (time: string): string => {
     const match = /\.(\d+)/.exec(time);

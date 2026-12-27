@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
-import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent, type SessionTranscriptRead } from "../console/session-transcript-read";
 import { isValidRFC3339Timestamp, normalizeRFC3339, compareTimeFractions } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { CHAT_HISTORY_MAX_MESSAGES } from "../lib/chat-history-store";
@@ -719,11 +719,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // state (clearHistory below resets it; the resync effect settles it).
   const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
   const resyncSettledRef = useRef<unknown>(null);
-  // The unresolved-gap marker — sticky past
-  // the latest read's completeness so the incomplete-history note survives
-  // remounts. Seeded from the restored snapshot; set when a truncated
-  // outcome lands; cleared only with the conversation (rotation/clear) —
-  // recovery is the backward-paging follow-up.
+  // The unresolved-gap marker — sticky past the latest read's completeness
+  // so the incomplete-history note survives remounts. Seeded from the
+  // restored snapshot; set ONLY by a FAILED walk (appended, uncapped;
+  // #466 Option A); never auto-cleared — cleared only with the
+  // conversation (rotation/clear).
   // Initialized FROM THE RESTORED SNAPSHOT (not false): the persist
   // effect below is declared BEFORE the resync effect that reads
   // `restored`, so a false-initialized ref would clear the stored marker
@@ -839,14 +839,24 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     if (!isStreaming) {
       // #167 (SC-28 minimization): an empty conversation with no draft is
       // not persisted — nothing to restore.
-      // historyIncomplete rides the dep array below — a zero-delta
-      // truncated merge changes NO messages, so without the flag there the
-      // save would never fire and the marker would be lost. The explicit
-      // ref value (never undefined) means false CLEARS the stored marker
-      // (the rotation/clear resets rely on that); the ChatContainer flush
-      // omits the field and rides the store's M-6 carry instead.
+      // historyIncomplete rides the dep array below as belt-and-braces: the
+      // marker sets only on a walk failure that appended (messages change
+      // too), but the dep keeps the save's marker input reliable rather
+      // than resting on that inference. Both this save and the container
+      // flush pass the ref EXPLICITLY when a restore exists and omit
+      // otherwise (the no-restore guard below) — one authority.
       if (history && contextIdRef.current && (messages.length > 0 || history.getDraft() !== "")) {
-        history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase, historyIncomplete: historyIncompleteRef.current });
+        history.store.save({
+          conversationId: contextIdRef.current,
+          messages,
+          draft: history.getDraft(),
+          phase: currentPhase,
+          // The same no-restore guard as the container flush: without a
+          // restored snapshot the ref is meaningless (seeds false), so the
+          // save omits and the store carries the stored value — an explicit
+          // false would clear a marker this mount never saw.
+          historyIncomplete: restored ? historyIncompleteRef.current : undefined,
+        });
       }
     }
   }, [messages, isStreaming, history, currentPhase, historyIncomplete]);
@@ -2260,93 +2270,79 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // omits the header — the adapter handles both.
           ...(authCtx?.provider ? { getToken: () => authCtx.provider.getToken() } : {}),
         });
-        let result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_DEFAULT, signal: controller.signal });
-        if (controller.signal.aborted) return;
-        // AC-7: the ambiguous 503 degrades to exactly ONE bounded smaller-tail
-        // retry (heuristic), then to the honest note. The retry reuses the
-        // fire-time session id: an automatic terminal rotation between the two
-        // reads must not redirect the retry at the successor conversation.
-        if (result.status === "unavailable" && result.mayRetryWithSmallerTail === true) {
-          // Fence-check BEFORE re-issuing (gate round: the retry re-issued
-          // an authenticated read even after a rotation/sign-out) — a stale
-          // context must not spend the retry. The retry is ONE bounded
-          // re-read (no loop); its result flows through the SAME commit
-          // fences and status branches as the first read's — the contract
-          // below is shared, not per-read (gate round: the drift hazard).
-          if (!commitFenceHolds()) return;
-          // The retry REUSES the first read's `after` floor (gate round: it
-          // is the STORED server time — a constant of the snapshot, not of
-          // either read; recomputing it would change the window's semantics
-          // mid-retry).
-          result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
-          if (controller.signal.aborted) return;
-        }
+        // ONE read-with-retry shape for the first read and every walk page.
+        // AC-7: the ambiguous 503 degrades to exactly ONE bounded
+        // smaller-tail retry, reusing the fire-time session id and the
+        // read's own `after` floor (the STORED server time — a constant of
+        // the snapshot); fence-check before re-issuing. A null return is
+        // the silent abort/fence exit — nothing merges, nothing settles.
+        // A retried page counts ONCE against the walk cap: the caller
+        // counts CALLS, not fetches. Plan D2/D3.
+        const readWithRetry = async (tail: number, cursor?: string): Promise<SessionTranscriptRead | null> => {
+          const issue = (t: number) => adapter.read(sessionId, cursor === undefined ? { after, tail: t, signal: controller.signal } : { after, tail: t, cursor, signal: controller.signal });
+          let page = await issue(tail);
+          if (controller.signal.aborted) return null;
+          if (page.status === "unavailable" && page.mayRetryWithSmallerTail === true) {
+            if (!commitFenceHolds()) return null;
+            page = await issue(RESYNC_TAIL_RETRY);
+            if (controller.signal.aborted) return null;
+          }
+          return page;
+        };
+        const result = await readWithRetry(RESYNC_TAIL_DEFAULT);
+        if (result === null) return;
         // EVICTION GUARD budget (#447 review; hoisted pre-walk — the walk's
         // budget shortcut needs it): the append is bounded to the cap budget
-        // the pre-existing entries leave, so one restore can never evict
-        // every original entry and the seam marker. Server content is
-        // RE-READABLE; evicted browser-only content is not — the asymmetry
-        // the guard enforces. The fences guarantee the projection at merge
-        // equals `restored.messages`, so the budget derives from the
-        // restored snapshot. Overflow drops the OLDEST appended events (the
-        // newest content renders) and forces the truncated outcome; the
-        // strip in the updater keeps the dropped part re-fetchable.
-        // Pre-change descent is bounded by the walk's budget shortcut
-        // (below) — retained stamps arm mode escalation after the first
-        // save.
+        // the pre-existing entries leave; overflow drops the OLDEST appended
+        // events and the strip in the updater keeps the dropped part
+        // re-fetchable. Plan D2.
         const evictionGuardBudget = Math.max(0, CHAT_HISTORY_MAX_MESSAGES - restored.messages.length);
         const appendBudget = Math.max(0, evictionGuardBudget - 1); // the seam marker's slot
         const seenOutside = exact
           ? new Set(restored.messages.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
           : undefined;
         // #466: THE BACKWARD WALK (kubernaut#2952). A truncated page's
-        // window-cut events sit strictly below its oldest stored position,
-        // reachable only through the cursor. The walk collects pages
-        // (cursor = each page's FIRST wire event — the spec's bound is
-        // positional and pages are contiguous stored windows, so any
-        // in-page pick loses nothing) until complete/empty, then merges
-        // ONCE below. Walk pages have their OWN exits: every non-complete
-        // exit (404 not_found — restart/retention, the honest limit;
-        // unavailable after the per-page one-shot smaller-tail retry;
-        // forbidden; partial; stale; the page cap; the no-progress guard)
-        // is a WALK FAILURE (Option A, owner ruling 2026-12-27): the merged
-        // stamps bury the un-walked remainder below the next mount's floor
-        // and the marker notes it. The abort check PRECEDES the unavailable
-        // classification (an unmount/rotation abort is a cancellation,
-        // never a note).
+        // cut events are reachable only through the cursor; the walk
+        // collects pages (cursor = each page's FIRST wire event — the
+        // bound is positional, pages contiguous) until complete/empty and
+        // merges ONCE below. Every non-complete exit is a WALK FAILURE
+        // (#466 Option A): the merged stamps bury the un-walked remainder
+        // below the next floor and the marker notes it. Exits, ordering
+        // and bounds: plan D2/D3.
         let finalResult = result;
         let walkFailed = false;
-        // Cross-page dedupe: a re-serving page (skewed cursor, no-progress
-        // server) can repeat an already-collected event — the adapter only
-        // dedupes WITHIN one page. The set is keyed by messageId; identical
-        // ids name the identical event, so the first copy wins.
+        // Cross-page dedupe: a re-serving page can repeat an
+        // already-collected event — the adapter only dedupes WITHIN one
+        // page; identical ids name the identical event, first copy wins.
         const collectedIds = new Set<string>((result.events ?? []).map((ev) => ev.messageId));
         const collected: SessionTranscriptEvent[] = [...(result.events ?? [])];
         if (result.status === "ready" && result.completeness === "truncated") {
           let pages = 1;
-          let previousCursor: string | undefined;
+          // No-progress guard over EVERY sent cursor: a repeat of ANY sent
+          // cursor is a failing exit (an A→B→A cycle must not spin to the
+          // cap).
+          const sentCursors = new Set<string>();
           while (finalResult.completeness === "truncated" && pages < RESYNC_WALK_MAX_PAGES) {
             // Budget shortcut (checked BEFORE fetching): nothing beyond the
-            // budget can merge; the capped arm (strip, no marker) owns this
-            // exit, and a pointless fetch wastes the walk.
+            // budget can merge — the capped arm (strip, no marker) owns this
+            // exit, and a pointless fetch wastes the walk. No walkFailed
+            // here: the same predicate forces tailCapped at the merge, so
+            // the flag could never influence the gate.
             const unknownSoFar = seenOutside ? collected.filter((ev) => !seenOutside.has(ev.messageId)).length : collected.length;
-            if (unknownSoFar > appendBudget) { walkFailed = true; break; }
+            if (unknownSoFar > appendBudget) break;
             const cursor = (finalResult.events ?? [])[0]?.messageId;
-            if (cursor === undefined || cursor === previousCursor) { walkFailed = true; break; }
-            previousCursor = cursor;
+            if (cursor === undefined || sentCursors.has(cursor)) { walkFailed = true; break; }
+            sentCursors.add(cursor);
             if (controller.signal.aborted) return;
             if (!commitFenceHolds()) return;
-            let page = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_DEFAULT, cursor, signal: controller.signal });
-            if (controller.signal.aborted) return;
-            if (page.status === "unavailable" && page.mayRetryWithSmallerTail === true) {
-              if (!commitFenceHolds()) return;
-              page = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, cursor, signal: controller.signal });
-              if (controller.signal.aborted) return;
-            }
+            const page = await readWithRetry(RESYNC_TAIL_DEFAULT, cursor);
+            if (page === null) return;
             pages += 1; // a retried page counts ONCE against the cap
             if ((page.status === "ready" || page.status === "empty") && page.sessionId !== sessionId) {
-              // The echo fence fails the WHOLE read closed (gate round):
-              // nothing merges off a page that names another session.
+              // The echo fence fails the WHOLE read closed: nothing merges
+              // off a page that names another session; fenced identically
+              // to every settle path (the same triple).
+              if (!commitFenceHolds()) return;
               settled = true;
               resyncSettledRef.current = restored;
               setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
@@ -2555,16 +2551,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // OLDEST tail part was withheld to protect browser-only history),
         // and a later read reaches the dropped part again.
         setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(finalResult, exact));
-        // #466 (Option A, owner ruling 2026-12-27): only a FAILED walk
-        // leaves a permanent gap — its retained stamps bury the un-walked
-        // remainder below the next mount's floor (the after floor composes
-        // before the cursor, so no later read can reach it), and the marker
-        // is the honest standing note. Gated: the merge appended (the
-        // outside proxy — nothing merged buries nothing) and the tail was
-        // not capped (the strip kept the floor, so the withheld events stay
-        // re-fetchable; the per-mount note renders instead). The R5
-        // send-interleave window can diverge this gate in both directions;
-        // bounded, carried as an extension of the standing R5 residual.
+        // #466 (Option A): a failed walk's retained stamps bury the
+        // un-walked remainder below the next floor; the marker is the
+        // honest standing note. Gated on the merge appending (the outside
+        // proxy) and the tail NOT being capped (the R7 strip kept the
+        // floor — the per-mount note renders instead). The R5
+        // send-interleave divergence: plan D3.
         if (walkFailed && !tailCapped && unknownOutside.length > 0) setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
@@ -2630,10 +2622,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     resyncOutcome,
     /** The sticky unresolved-gap marker — the incomplete note renders from it across remounts. */
     historyIncomplete,
-    /** #466 (riding 1): the marker's SYNCHRONOUS authority (updated in-setter,
-     * seeded from the restore, the automatic save's existing input) — read by
-     * the container's unload flush so a tab closed mid-stream never persists
-     * the stale stored value. */
+    /** #466 (D6): the marker's SYNCHRONOUS authority (in-setter
+     * updated, restore-seeded, the automatic save's existing input) — read
+     * by the container's unload flush. */
     historyIncompleteRef,
   };
 }

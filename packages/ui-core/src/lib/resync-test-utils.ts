@@ -65,7 +65,7 @@ export const expectedReadUrl = (session: string): string =>
  * lives in each cell's expectedReadUrl assertion. */
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-export const transcriptRouteStub = (respond: (sessionId: string, url: string) => Response) =>
+export const transcriptRouteStub = (respond: (sessionId: string, url: string) => Response | Promise<Response>) =>
   async (url: string): Promise<Response> => {
     // Composed from the adapter's pinned route constant and ANCHORED
     // end-or-query (gate rounds: a bare prefix match let both sibling

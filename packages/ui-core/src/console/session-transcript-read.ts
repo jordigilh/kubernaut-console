@@ -2,9 +2,10 @@
 // (frozen contract; OpenAPI spec api/apifrontend/openapi/apifrontend-v1.yaml
 // at the pinned commit is the single source of truth — vendored at
 // packages/ui-core/oas/apifrontend-v1.yaml, pin.json records the pinned
-// kubernaut commit (currently the #2908 prose-amendment pin)).
+// kubernaut commit (currently the #2952 backward-paging pin — the cursor
+// query param and its composition are that pin's).
 //
-// GET /api/v1/console/sessions/{sessionID}/events?after&tail
+// GET /api/v1/console/sessions/{sessionID}/events?after&cursor&tail
 // — read-only (AU-9), same-origin through the console reverse proxy, Bearer
 // token when the host supplies one (oauth2-proxy mode injects headers
 // instead). The adapter maps the typed, sanitized SessionTranscriptPage onto
@@ -384,21 +385,18 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
   return {
     async read(sessionId, options = {}) {
       // Generated, schema-typed query surface (SI-10). COMPOSITION per the
-      // PINNED spec (3aeb1a76b): the inclusive after floor applies first,
-      // then tail selects the most recent N floor-passing events. The WIRE
-      // order of the two keys is the generated client's detail.
+      // PINNED spec (#2952): the inclusive after floor applies first, then
+      // the cursor bound (stored position), then tail selects the most
+      // recent N bound-passing events. The WIRE order of the keys is the
+      // generated client's detail.
       const tail = options?.tail !== undefined && Number.isInteger(options.tail) && options.tail >= TAIL_MIN && options.tail <= TAIL_MAX ? options.tail : TAIL_DEFAULT;
       // Only UNDEFINED after/cursor omit their params (gate finding: the
       // falsy check silently dropped an empty string — the server rejects
       // an empty value with an honest 400 rather than the client inventing
-      // a different query). The cursor composes after-floor → cursor bound
-      // → tail per the #2952 pin; the WIRE order of the keys is the
-      // generated client's detail.
-      const query: ConsoleGetQuery<typeof SESSION_EVENTS_PATH> =
-        options?.after !== undefined && options?.cursor !== undefined ? { after: options.after, tail, cursor: options.cursor }
-        : options?.after !== undefined ? { after: options.after, tail }
-        : options?.cursor !== undefined ? { tail, cursor: options.cursor }
-        : { tail };
+      // a different query). Built branch-by-branch, never a nested ternary.
+      const query: ConsoleGetQuery<typeof SESSION_EVENTS_PATH> = { tail };
+      if (options?.after !== undefined) query.after = options.after;
+      if (options?.cursor !== undefined) query.cursor = options.cursor;
       // One deadline across token acquisition, the whole generated-client
       // call (transport plus the client's non-ok body consumption) AND the
       // success-body read: a stalled token provider, a stalled error body or

@@ -409,14 +409,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // null (no restore, no abandonment yet) means undefined: preserve
       // whatever the same conversation stored.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
-      // #466 (riding 1): the gap marker rides its SYNCHRONOUS ref — an
-      // explicit pass, never the omit-carry. The useChat save effect
-      // skips while a stream is live, so this flush can be the last write
-      // before a tab close; omitting here would persist the stale stored
-      // value while the stamped walk appends advance the next floor —
-      // burial without a note. The ref seeds from the restore, so a
-      // stored marker is never wrongly cleared.
-      historyIncomplete: historyIncompleteRef.current,
+      // #466 (D6): the gap marker rides its SYNCHRONOUS ref — an explicit
+      // pass when a restore exists, never the omit-carry (a tab closed
+      // mid-stream would persist the stale stored value while the stamped
+      // appends advance the next floor — burial without a note). With NO
+      // restored snapshot the ref is meaningless (seeds false) — omit, and
+      // the store carries the stored value instead of clearing it.
+      historyIncomplete: history?.restored ? historyIncompleteRef.current : undefined,
     });
   }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one

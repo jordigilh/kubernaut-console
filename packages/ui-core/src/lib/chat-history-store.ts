@@ -307,7 +307,7 @@ export interface RestoredChatHistory {
   /**
    * Set when a resync's backward walk failed to complete (a 404 honest
    * limit — restart/retention — or a transient failure after the per-page
-   * retry; Option A, owner ruling 2026-12-27): the merged stamps bury the
+   * retry; #466 Option A): the merged stamps bury the
    * un-walked remainder below the next mount's floor, and the
    * incomplete-history note renders from this across remounts,
    * independent of later reads' completeness. Pre-#466 markers (buried
@@ -434,11 +434,17 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 /**
  * Floor anchor: the index of the COMPLETE bridge pair carrying the
  * MAXIMUM serverTime (the family floor convention — parsed on the
- * NORMALIZED value with the fraction tie-break, exactly like useChat's
- * resync floor; ties resolve to the LAST in array order), or -1 when no
+ * NORMALIZED value with the fraction tie-break, the family floor
+ * convention; EXACT ties resolve to the LAST in array order — the #425
+ * R6 anchor rule, deliberately DIFFERENT from useChat's resync floor,
+ * which keeps the FIRST exact-tie maximum: the anchor's last-wins
+ * preserves the pre-#466 eviction behavior the UT-425-002/003 cells
+ * pin), or -1 when no
  * complete pair exists. Computed per trim invocation. A wrong anchor can
  * only LOWER the floor (conservative direction — more events stay
- * re-fetchable), never raise it past a surviving event.
+ * re-fetchable), never raise it past a surviving event. The pair
+ * predicate's finite-parse half guarantees the normalized parse below
+ * is finite — no defensive isFinite skip.
  */
 function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
   let anchor = -1;
@@ -450,7 +456,6 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
     // the normalized value; parsing raw would reintroduce the
     // engine-dependence the predicate disclaims).
     const ms = Date.parse(normalizeRFC3339(message.serverTime!));
-    if (!Number.isFinite(ms)) continue;
     if (anchor === -1 || ms > anchorMs || (ms === anchorMs && compareTimeFractions(message.serverTime!, messages[anchor]!.serverTime!) >= 0)) {
       anchor = i;
       anchorMs = ms;
@@ -467,7 +472,7 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
  * keyed message remains to sacrifice. The FLOOR ANCHOR — the complete
  * pair with the MAXIMUM serverTime — is exempt from BOTH sweeps: evicting
  * it orphans keyed events older than the surviving floor (partial loss
- * the degrade ladder does not cover). INVARIANT (riding 2): the excess is
+ * the degrade ladder does not cover). INVARIANT (#466 D7): the excess is
  * always satisfiable without the anchor — non-anchor droppables =
  * len-1 ≥ excess = len-CHAT_HISTORY_MAX_MESSAGES at MAX ≥ 1, and at
  * anchor === -1 the two sweeps cover every index — so no anchor-evicting
@@ -496,7 +501,7 @@ function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverT
  * exit is the serialized byte length). The FLOOR ANCHOR — the complete
  * pair with the MAXIMUM serverTime — is never evicted: non-anchor keyed
  * entries go first (oldest in array order), keyless entries only when no
- * non-anchor keyed message remains. INVARIANT (riding 2): the byte loop
+ * non-anchor keyed message remains. INVARIANT (#466 D7): the byte loop
  * calls this only while MORE THAN ONE message remains, so a non-anchor
  * candidate always exists — the anchor-evicting fallback is gone; a
  * future call-site edit that breaks the guard fails the invariant throw
@@ -2267,7 +2272,9 @@ export function createChatHistoryStore(options: {
     let messages = trimToCountCap(input.messages).map(toSnapshotMessage);
     let draft = input.draft;
     // #340 M-6 (CodeRabbit final pass): the #167 automatic saves
-    // (useChatWithSession's message-change effect) omit the marker, so an
+    // (useChatWithSession's message-change effect) omit the M-6
+    // abandonment record (abandonmentCancelledRrIds — the GAP marker, by
+    // contrast, is passed explicitly there), so an
     // OMITTED input carries forward the currently stored record — but only
     // for the SAME conversation, and best-effort: an absent, unparsable,
     // oversized, or foreign-conversation stored value preserves nothing and

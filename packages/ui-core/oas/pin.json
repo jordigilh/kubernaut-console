@@ -3,7 +3,7 @@
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
   "commit": "29a5027284913d2bf158307a0c2da42140673cc7",
   "branch": "main (kubernaut#2950 merged as #2952 PR-2952 on 2026-12-27; supersedes the 53d1d3b6 pin from #2908)",
-  "upstream": "kubernaut#2952 (merged as 29a5027284913d2bf158307a0c2da42140673cc7): backward paging — optional `cursor` query param on GET /api/v1/console/sessions/{sessionID}/events (opaque message_id of a previously served page's oldest event; after floor, then cursor bound, then tail; truncated=keep-walking, well-formed-but-unstored=404 not_found); plus the #2947 session-resume/attachment semantics notes (fresh-start discriminator metadata, ActiveContextRegistry window) — additive only vs the 53d1d3b6 pin.",
+  "upstream": "kubernaut#2952 (merged as 29a5027284913d2bf158307a0c2da42140673cc7): backward paging — optional `cursor` query param on GET /api/v1/console/sessions/{sessionID}/events (opaque message_id of a previously served page's oldest event; after floor, then cursor bound, then tail; truncated=keep-walking, well-formed-but-unstored=404 not_found); plus the #2947 session-resume/attachment semantics notes (fresh-start discriminator metadata, ActiveContextRegistry window); WIRE-SURFACE additive vs the 53d1d3b6 pin (SessionTranscriptPage/SessionEvent schemas unchanged) — prose amendments delete the no-backward-paging paragraph and restate truncated's keep-walking semantics",
   "fetched": "2026-12-27",
   "spec_sha256": "081753f34f276ac33246b56279946acfb7719d7c4fb37dad6f41a27e1671903f",
   "openapi-typescript": "7.13.0"
