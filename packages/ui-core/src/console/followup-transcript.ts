@@ -136,7 +136,7 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
 };
 
 /**
- * PAIRING-COMPARATOR CONTRACT (#417, authoritative — docs/tests/417/IMPLEMENTATION_PLAN.md §1).
+ * PAIRING-COMPARATOR CONTRACT (authoritative statement: docs/tests/417/IMPLEMENTATION_PLAN.md §1).
  * Two distinct orders govern the projection; conflating them is the defect
  * class this contract closes.
  *
@@ -150,8 +150,9 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
  * string as the final tiebreak. Rung (3) exists ONLY to make the order
  * total: it is a string hint about display order, never a claim about
  * temporal sequence, and must never leak into pairing eligibility — the
- * same hazard class as #406's approval_ref caveat (a model-supplied hint
- * never treated as authoritative identity, kubernaut#2908).
+ * same hazard class as the transcript read's model-supplied approval_ref
+ * hint (never authoritative identity until bound to verified decision
+ * state; tracked upstream as kubernaut issue 2908).
  *
  * notAfter — MUTUAL ELIGIBILITY for pairing: a query is eligible for an
  * outcome iff the query is not chronologically after it. It derives from
@@ -177,11 +178,12 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
  *   equality is environment-dependent and never assumed by a cell);
  *   the -Infinity subtraction NaN never leaks into a boolean.
  *
- * Identity authority order (shared with #438/#406): a NONEMPTY
+ * Identity authority order (the empty-string-as-absent convention shared
+ * with the exchange-id link and the marker-payload fields): a NONEMPTY
  * followup_exchange_id is the server's exact link and bypasses temporal
  * eligibility entirely; ""/absent is the documented legacy shape
  * (empty-string-as-absent) and falls to the temporal contract above.
- * #442: the key computation lives per-call (see the keyMemo inside
+ * Per-call key memo: the key computation lives per-call (see the keyMemo inside
  * projectFollowupTranscript) — same semantics, each distinct timestamp
  * string parses at most once per projection.
  */
