@@ -2230,17 +2230,24 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         if (heldFault) throw heldFault;
         return readSeq;
       },
-      decisionCalls: () => mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve"),
+      decisionCalls: () => {
+        if (heldFault) throw heldFault;
+        return mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+      },
       holdNextReads: () => { holdingReads = true; },
       resolveHeldRead: () => {
         if (heldFault) throw heldFault;
         if (!heldResolve) throw new Error("no held read — holdNextReads() was never armed or the read never started");
         holdingReads = false;
-        heldResolve(pendingBindingRead(readToken()));
+        const resolve = heldResolve;
+        heldResolve = undefined;
+        resolve(pendingBindingRead(readToken()));
       },
       resolveRound1: (status: string) => {
         if (!resolveRound1) throw new Error("round-1 kubernaut_approve was never dispatched — the harness flow broke before this point");
-        resolveRound1({ result: { status } });
+        const resolve = resolveRound1;
+        resolveRound1 = undefined;
+        resolve({ result: { status } });
       },
     };
   }
@@ -2292,8 +2299,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // — settle FIRST, then the decidable assertion discriminates.
     await act(async () => {
       h.resolveRound1("approved");
-      await Promise.resolve();
-      await Promise.resolve();
+      await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
@@ -2355,8 +2361,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // not show the stale decline's Failed phase.
     await act(async () => {
       h.resolveRound1("rejected");
-      await Promise.resolve();
-      await Promise.resolve();
+      await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
@@ -2439,8 +2444,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // carries the resolution.
     await act(async () => {
       h.resolveRound1("approved");
-      await Promise.resolve();
-      await Promise.resolve();
+      await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     // Pin the DIRECTION, not just the count (adversarial review finding 2):
@@ -2553,8 +2557,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // discriminates — pre-fix the surviving instance's latch stays held.
     await act(async () => {
       h.resolveRound1("approved");
-      await Promise.resolve();
-      await Promise.resolve();
+      await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());

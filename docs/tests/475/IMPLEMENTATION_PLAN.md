@@ -84,9 +84,12 @@ decidable; the defect is client-side only.
   so the existing fence does not cover it.)
 - R6: `clearConversation` resets the per-RAR round map (a new conversation
   owes no rounds), alongside the existing approval ref resets.
-- R7: `clearRecoveredApprovalNotice` keeps its current RAR+investigation
-  gating (a stale round's genuine success still clears its own recovery
-  banner; the decision did record server-side).
+- R7 (amended, ensemble round): the recovery-notice clear is round-guarded
+  — a stale round's success must not clear a notice the fresh round's
+  failed dispatch set (the notice ref is RAR-keyed, shared across
+  same-name rounds). BOTH directions: it protects the new round's notice,
+  and it sacrifices the old round's notice-clear when its own retry
+  succeeds stale (symmetric to the pre-existing drift residual).
 - R8 (fan-out, identity review): the ACCEPTANCE signal is round-guarded —
   `handleApprove`/`handleDecline` return the stamp helper's call-time
   `roundCurrent` instead of `true`, so a stale round's success returns
@@ -253,3 +256,8 @@ CONSECUTIVE rounds with findings_new == 0.
   render) so the cell is a regression probe, not the fix's correctness
   proof; the RED receipt at 30562888 pins what the cell discriminated when
   written.
+- Held-read harness fault branch (ensemble, cluster 7): when a second read
+  arrives while one is held, the mock records the fault AND still returns a
+  fabricated valid Pending read — accepted because every accessor rethrows
+  the fault, so the test fails loudly at its next harness touch before any
+  assertion can observe the corrupted flow.

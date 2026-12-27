@@ -50,6 +50,11 @@ const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
 // #475 (OCR round-8): the approval-decision dispatch's tri-state result —
 // shared verbatim by dispatchApprovalDecision and submitApprovalDecision
 // (the wrapper), so the widened shape (round + markerId) is declared once.
+// Layer split on `false`: at the DISPATCH level it means "provably did not
+// record" (binding-refresh failure, pre-execution refusal); at the HANDLER
+// level (what ApprovalCard consumes) it ALSO covers a stale-round success
+// (#475: recorded server-side, but the latch must release so the re-armed
+// round stays decidable).
 type ApprovalDecisionResult = false | {
   res: Awaited<ReturnType<typeof callMcpTool>>;
   sameInvestigation: boolean;
@@ -1790,10 +1795,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // notice ("No decision was sent/recorded…") is displayed clears its own
   // notice — the prefix-gated functional update preserves unrelated and
   // newer errors, and the sameInvestigation + RAR gates keep an older
-  // approval from clearing a newer investigation's error. Known residual
-  // (deliberate): a notice set pre-drift whose RAR succeeds post-drift is
-  // NOT cleared — that is the "older approval cannot touch the newer
-  // investigation's error" direction.
+  // approval from clearing a newer investigation's error. #475 (ensemble):
+  // the CALLERS additionally round-guard the clear (same-name rounds share
+  // the RAR-keyed notice ref — a stale round's success must not clear the
+  // fresh round's notice). Known residuals (deliberate): a notice set
+  // pre-drift whose RAR succeeds post-drift is NOT cleared ("older approval
+  // cannot touch the newer investigation's error"), and a round-N notice
+  // whose own retry succeeds STALE survives (the fresher round wins).
   const isApprovalRecoveryNotice = (message: string | null): boolean =>
     message !== null && (message.startsWith("No decision was sent") || message.startsWith("No decision was recorded"));
   const clearRecoveredApprovalNotice = useCallback((rarName: string, sameInvestigation: boolean) => {
@@ -1864,7 +1872,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // over (the map matches by the marker's ref; nothing lands on B),
       // round-guarded per #475 above.
       const roundCurrent = stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email });
-      clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
+      // #475 (ensemble, run1): the notice clear is round-guarded too — the
+      // recovery notice is RAR-keyed and shared across same-name rounds, so
+      // a stale round's success must not clear a notice the NEW round's
+      // failed dispatch set. Counter-direction (accepted, symmetric to the
+      // drift residual): a round-N notice whose own retry succeeds stale
+      // now survives — the fresher round's read state wins.
+      if (roundCurrent) clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
       // #475 (fan-out, identity review): the ACCEPTANCE signal is
       // round-guarded too — `false` releases the card's `submitted` latch,
       // and a stale round's success must release it: a same-token re-arm
@@ -1872,6 +1886,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // instance alive into round 2, where a held latch would block the
       // fresh round with no healing path. The decision DID record
       // server-side; the latch, not the record, is what false releases.
+      // Like the decline flip, this acceptance signal uses the CALL-TIME
+      // derivation while the stamp re-derives inside the deferred updater —
+      // the two can diverge in the deferred window (the DD's named
+      // residual): a same-token re-arm freezing there leaves the surviving
+      // instance's latch held until its next settle.
       return roundCurrent;
     },
     [submitApprovalDecision, stampRoundGuardedResolution, clearRecoveredApprovalNotice, user.name, user.email],
@@ -1895,7 +1914,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // read freezes inside the deferred-updater window (the DD's named
       // residual).
       if (roundCurrent && out.sameInvestigation) setCurrentPhase("failed");
-      clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
+      // Round-guarded like Approve (see its comment): a stale round's
+      // success must not clear the fresh round's recovery notice.
+      if (roundCurrent) clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
       // Acceptance is round-guarded like Approve (see its comment): a stale
       // round's decline releases the surviving card instance's latch.
       return roundCurrent;
