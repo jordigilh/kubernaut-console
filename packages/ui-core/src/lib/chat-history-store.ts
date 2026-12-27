@@ -2304,9 +2304,9 @@ export function createChatHistoryStore(options: {
       // at or under the cap the preference below keeps it intact — or, for
       // ordinary overflow, evict by replayability (oldest keyed first;
       // keyless only when no keyed message remains; the #425 floor
-       // anchor — the max-serverTime pair — is never evicted). A single remaining
-      // oversized message is text-truncated (with an explicit marker)
-      // rather than dropping persistence for the live save.
+      // anchor — the max-serverTime pair — is never evicted). A single
+      // remaining oversized message is text-truncated (with an explicit
+      // marker) rather than dropping persistence for the live save.
       const TRUNCATION_MARKER = "\n\n[message truncated to fit browser storage limits]";
       const DRAFT_MARKER = "…[draft truncated]";
       while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && draft.length > DRAFT_MARKER.length) {
