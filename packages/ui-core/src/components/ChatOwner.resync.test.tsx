@@ -713,8 +713,8 @@ it("IT-CONSOLE-402-032: sub-millisecond timestamps order by FULL precision (Code
 
 // IT-CONSOLE-402-033/034 — the EVICTION GUARD (CodeRabbit Major, #447
 // review): the resync must never evict pre-existing browser-only history.
-// The store's count cap keeps the newest CHAT_HISTORY_MAX_MESSAGES entries
-// at save; pre-fix, a full tail (or repeated unkeyed tails) displaced the
+// The store's count cap bounds the save to CHAT_HISTORY_MAX_MESSAGES
+// entries; pre-fix, a full tail (or repeated unkeyed tails) displaced the
 // restored originals — unrecoverable browser-only content — while the
 // withheld/re-readable server tail is the side the guard may drop.
 // Control objectives: AC-12 (session hygiene — restore never destroys the
