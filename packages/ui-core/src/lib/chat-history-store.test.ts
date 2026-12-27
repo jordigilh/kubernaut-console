@@ -3487,6 +3487,23 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(savedA.filter((m) => m.serverMessageId !== undefined).length).toBeLessThan(keyedA.length);
   });
 
+  it("UT-CONSOLE-425-005: an astral-character paste truncates on a code-point boundary — no lone surrogate survives the cut", () => {
+    // The cut lands on the paste's low surrogate (the fixture's parity
+    // puts it there); the helper backs off one unit so the pair stays
+    // whole. Pre-fix the slice split the pair and left a lone high
+    // surrogate ahead of the marker.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyed = Array.from({ length: 10 }, (_, i) => message({ id: `s-keyed-${i}`, text: "k".repeat(4 * 1024), timestamp: i, serverMessageId: `mid-s-${i}`, serverTime: VALID_TIME }));
+    const paste = message({ id: "s-paste", text: "😀".repeat(70000) + "x", timestamp: 100 });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyed, paste], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const savedPaste = (raw.messages ?? []).find((m) => m.id === "s-paste") as { text?: string } | undefined;
+    expect(savedPaste).toBeDefined();
+    expect(savedPaste?.text).toContain("[message truncated to fit browser storage limits]");
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(savedPaste?.text ?? "")).toBe(false);
+    expect(raw.stitchingProvenance).toBe("bridge");
+  });
+
   it("UT-CONSOLE-425-001: byte-cap eviction prefers SERVER-KEYED messages — browser-only originals survive byte pressure while any replayable pair remains (CodeRabbit Major, #467)", () => {
     // Pre-fix: the byte-trim loop dropped the OLDEST message blindly, so
     // the keyless browser-only originals (the oldest entries) were evicted

@@ -96,9 +96,9 @@ async function readPersistedSnapshot(): Promise<{ messages: Array<{ id?: string;
   return JSON.parse(raw!) as { messages: Array<{ id?: string; text?: string; serverMessageId?: string; serverTime?: string }> };
 }
 
-/** Monotonic RFC3339 timestamps: 09:00:00 + i seconds (unique across any count). */
-const monotonicTime = (i: number): string =>
-  `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`;
+/** Monotonic RFC3339 timestamps: HH:00:00 + i seconds, unique across any count. */
+const monotonicTime = (i: number, hour = 9): string =>
+  `2026-12-21T${String(hour).padStart(2, "0")}:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`;
 
 /** Seed the given count of stamped originals plus an unknown truncated tail; originals' max time is the saved floor. */
 async function seedCappedTailScenario(originalsCount: number, tailLength: number, prefix = "capped"): Promise<void> {
@@ -108,7 +108,7 @@ async function seedCappedTailScenario(originalsCount: number, tailLength: number
   }));
   await seedSnapshot({ stitchingProvenance: "bridge", messages: originals });
   const tail = Array.from({ length: tailLength }, (_, i) => apiEvent({
-    message_id: `mid-${prefix}-${i}`, time: `2026-12-21T10:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`, text: `${prefix} tail turn ${i}`,
+    message_id: `mid-${prefix}-${i}`, time: monotonicTime(i, 10), text: `${prefix} tail turn ${i}`,
   }));
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "truncated", events: tail }))));
 }

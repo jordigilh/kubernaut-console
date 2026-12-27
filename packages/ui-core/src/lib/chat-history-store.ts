@@ -437,9 +437,12 @@ function evictOneByReplayability<T extends Pick<ChatMessage, "serverMessageId" |
   return messages.toSpliced(keyedIdx === -1 ? 0 : keyedIdx, 1);
 }
 
-/** Halve a message's text with the explicit storage-limit marker (shared by the byte loop and the single-message fallback). */
+/** Halve a message's text with the explicit storage-limit marker (shared by the byte loop and the single-message fallback). The cut backs off a low surrogate so it never splits a pair. */
 function truncateMessageText<T extends { text: string }>(message: T, marker: string): T {
-  return { ...message, text: message.text.slice(0, Math.max(0, Math.floor((message.text.length - marker.length) / 2))) + marker };
+  let cut = Math.max(0, Math.floor((message.text.length - marker.length) / 2));
+  const unit = message.text.charCodeAt(cut);
+  if (unit >= 0xdc00 && unit <= 0xdfff) cut = Math.max(0, cut - 1);
+  return { ...message, text: message.text.slice(0, cut) + marker };
 }
 
 /**
