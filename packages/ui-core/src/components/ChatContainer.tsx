@@ -1819,9 +1819,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         );
       }
       // markerId is always defined here at dispatch (a dispatch requires a
-      // rendered card, and the card's read wrote the marker); an undefined
-      // id can only reach the same-turn skip below — the F3 residual
-      // direction, never a wrong-marker stamp.
+      // rendered card, and the card's read wrote the marker). If it were
+      // undefined it would match no message id below (ids are always
+      // defined), stamping nothing — the F3 residual outcome, never a
+      // wrong-marker stamp.
       const newestIdx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
       if (newestIdx === -1 || prev[newestIdx].id === markerId) return prev;
       return prev.map((msg) =>
