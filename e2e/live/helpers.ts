@@ -294,10 +294,12 @@ export async function approveIfRequested(page: Page): Promise<void> {
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
   if (!(await pollUntilPresent(page.getByTestId("approval-ref-marker"), timeout))) return false;
-  // Point-in-time PRESENCE check at marker convergence (the doc's "absent
-  // once the marker has converged"): count() observes the same DOM fact
-  // pollUntilPresent does — no visibility gate, no retry budget, no
-  // strict-mode throw (the absence half must not burn the timeout).
+  // Point-in-time check at marker convergence (the doc's "absent once the
+  // marker has converged"): count() on the SAME getByRole locator the
+  // caller's re-probe polls — role selectors exclude hidden elements on
+  // both halves, so the symptom check and the re-probe observe one DOM
+  // fact; no retry budget, no strict-mode throw (the absence half must
+  // not burn the timeout).
   return (await page.getByRole("button", { name: "Approve" }).count()) === 0;
 }
 
