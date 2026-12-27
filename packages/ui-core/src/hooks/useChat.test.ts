@@ -3796,9 +3796,12 @@ describe("useChat #402 keyed merge (D4)", () => {
       // The user bubble IS the record of a dispatched send — the question is
       // published exactly once.
       expect(result.current.messages.filter((m) => m.role === "user" && m.text === "investigate")).toHaveLength(1);
-      // The placeholder settles — never left as a stuck streaming bubble.
+      // The placeholder settles — never left as a stuck streaming bubble
+      // (OCR round-3 LOW 95416814624c242f): a contentless placeholder
+      // carries the honest not-delivered note.
       const agent = result.current.messages.find((m) => m.role === "agent");
       expect(agent?.isStreaming).toBe(false);
+      expect(agent?.text).toBe("The message was not delivered.");
     });
 
     it("UT-CONSOLE-418-005 (OCR round-1 HIGH 2f834618290448e0): a malformed-payload error followed by a stream rejection settles streaming — never a stuck streaming bubble", async () => {

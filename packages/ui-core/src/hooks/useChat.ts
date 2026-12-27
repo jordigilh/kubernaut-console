@@ -2119,67 +2119,67 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // user bubble).
     try {
       await streamA2A(request, {
-      baseUrl: configCtx?.backendUrl,
-      fetchFn: configCtx?.fetchFn,
-      token,
-      onEvent: handleEvent,
-      onAuthenticationRequired: authCtx?.lifecycle
-        ? () => {
-            if (isCurrentConversation()) authCtx.lifecycle?.invalidate("authentication-required");
-          }
-        : undefined,
-      onError: (err) => {
-        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        // #418: specific error surfaced — the catch below must not overwrite it.
-        streamErrorSurfaced = true;
-        setError(friendlyError(err.message));
-        updateAgent({ isStreaming: false });
-        setIsStreamingTracked(false);
-        setConnectionStatus("idle");
-      },
-      onComplete: () => {
-        // #418 (adversarial finding 1): the abort fence mirrors the catch —
-        // a superseded/cancelled send's late completion must not settle its
-        // successor's live streaming state.
-        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        updateAgent({ isStreaming: false });
-        setIsStreamingTracked(false);
-        setConnectionStatus("idle");
-      },
-      onConnectionLost: () => {
-        // OCR round-1 MED 6670d7ad7f64e4f1 (sibling sweep): all five stream
-        // callbacks share the abort fence — a superseded/cancelled send's
-        // late degraded indication must not clobber its successor's status.
-        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        if (terminalReceivedRef.current) return;
-        connectionDegraded = true;
-        setConnectionStatus("lost");
-      },
-      onReconnecting: () => {
-        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        if (terminalReceivedRef.current) return;
-        connectionDegraded = true;
-        setConnectionStatus("reconnecting");
-      },
-      onStreamInterrupted: () => {
-        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-        // #418: specific error surfaced — the catch below must not overwrite it.
-        streamErrorSurfaced = true;
-        // OCR round-2 LOW 4528e775052177dd: "interrupted" is a degraded
-        // indication too — if THIS callback throws, the catch's settle must
-        // preserve it like lost/reconnecting.
-        connectionDegraded = true;
-        setConnectionStatus("interrupted");
-        setError(STREAM_INTERRUPTED_MESSAGE);
-        updateAgent({ isStreaming: false });
-        setIsStreamingTracked(false);
-      },
-      isCurrent: () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation(),
-      requireBackendIncarnation: configCtx?.requireBackendIncarnation,
-      onBackendIncarnation: (incarnation) => {
-        if (isCurrentConversation()) authCtx?.lifecycle?.observeBackendIncarnation?.(incarnation);
-      },
-      signal: controller.signal,
+        baseUrl: configCtx?.backendUrl,
+        fetchFn: configCtx?.fetchFn,
+        token,
+        onEvent: handleEvent,
+        onAuthenticationRequired: authCtx?.lifecycle
+          ? () => {
+              if (isCurrentConversation()) authCtx.lifecycle?.invalidate("authentication-required");
+            }
+          : undefined,
+        onError: (err) => {
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          // #418: specific error surfaced — the catch below must not overwrite it.
+          streamErrorSurfaced = true;
+          setError(friendlyError(err.message));
+          updateAgent({ isStreaming: false });
+          setIsStreamingTracked(false);
+          setConnectionStatus("idle");
+        },
+        onComplete: () => {
+          // #418 (adversarial finding 1): the abort fence mirrors the catch —
+          // a superseded/cancelled send's late completion must not settle its
+          // successor's live streaming state.
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          updateAgent({ isStreaming: false });
+          setIsStreamingTracked(false);
+          setConnectionStatus("idle");
+        },
+        onConnectionLost: () => {
+          // OCR round-1 MED 6670d7ad7f64e4f1 (sibling sweep): all five stream
+          // callbacks share the abort fence — a superseded/cancelled send's
+          // late degraded indication must not clobber its successor's status.
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          if (terminalReceivedRef.current) return;
+          connectionDegraded = true;
+          setConnectionStatus("lost");
+        },
+        onReconnecting: () => {
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          if (terminalReceivedRef.current) return;
+          connectionDegraded = true;
+          setConnectionStatus("reconnecting");
+        },
+        onStreamInterrupted: () => {
+          if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+          // #418: specific error surfaced — the catch below must not overwrite it.
+          streamErrorSurfaced = true;
+          // OCR round-2 LOW 4528e775052177dd: "interrupted" is a degraded
+          // indication too — if THIS callback throws, the catch's settle must
+          // preserve it like lost/reconnecting.
+          connectionDegraded = true;
+          setConnectionStatus("interrupted");
+          setError(STREAM_INTERRUPTED_MESSAGE);
+          updateAgent({ isStreaming: false });
+          setIsStreamingTracked(false);
+        },
+        isCurrent: () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation(),
+        requireBackendIncarnation: configCtx?.requireBackendIncarnation,
+        onBackendIncarnation: (incarnation) => {
+          if (isCurrentConversation()) authCtx?.lifecycle?.observeBackendIncarnation?.(incarnation);
+        },
+        signal: controller.signal,
       });
     } catch (err) {
       // Fences first: an aborted (superseded/cancelled) or retired send
@@ -2193,6 +2193,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // stream already surfaced survives the settle).
       const settleStreamFailure = (): void => {
         updateAgent({ isStreaming: false });
+        // OCR round-3 LOW 95416814624c242f: a contentless placeholder renders
+        // an honest not-delivered note (mirrors the follow-up branch's
+        // finally); existing content stands.
+        setMessages((prev) => prev.map((m) =>
+          m.id === agentMsgId && !m.text
+            ? { ...m, text: "The message was not delivered." }
+            : m));
         setIsStreamingTracked(false);
         if (!connectionDegraded) setConnectionStatus("idle");
       };
