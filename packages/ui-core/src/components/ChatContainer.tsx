@@ -948,7 +948,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // Grounded round-11 (O3): the shared dispatch tail. Clears the composer,
   // anchors the scroll, restores the draft when the send did NOT dispatch
   // (pre-dispatch bail: rate limit, stale lifecycle, the SI-10 byte
-  // refusal). #418 (A1.3): a REJECTION reaching the catch is an unexpected
+  // refusal). a REJECTION reaching the catch is an unexpected
   // throw the hook did not settle itself (every wire failure settles in the
   // hook) — nothing specific was surfaced, so the generic message is the
   // first and only error, and the draft is NOT restored over the
@@ -960,8 +960,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const dispatchWithDraftRestore = (text: string, dispatch: () => Promise<boolean>, logLabel: string, userMessage: string): void => {
     setInvestigationCancelled(false);
     // An explicit send ends the restored read-only state — the live stream
-    // (not cached content) re-establishes status and actions (#167 D7 /
-    // #397 wiring finding 3: a LIVE-observed armed pane is live again; kept
+    // (not cached content) re-establishes status and actions (D7 /
+    // wiring finding 3: a LIVE-observed armed pane is live again; kept
     // in the shared tail so a future arming path cannot leave the flag
     // latched on a dispatched send — the pre-dispatch preparing bail above
     // intentionally does NOT unfence: nothing was sent).
@@ -996,7 +996,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // preparing state instead of falling through to A2A or dropping the
     // message silently.
     if (followupArmed) {
-      // #418 (R2): the blocked reason renders exactly ONCE — the
+      // the blocked reason renders exactly ONCE — the
       // composer-level alert (role=alert, rendered under the identical
       // followupArmed && followupBlocked condition, WCAG 4.1.3-bound to the
       // composer it gates). The submit attempt is a deliberate no-op: a

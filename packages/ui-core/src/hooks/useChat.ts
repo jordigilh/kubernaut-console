@@ -397,19 +397,19 @@ const STREAM_INTERRUPTED_MESSAGE =
   "Connection to the investigation was lost. It may still be running in the background -- " +
   "check its status above before resending, since resending now could start a duplicate investigation.";
 
-// #418: ONE literal for the follow-up dispatch-tail failure — shared by the
+// ONE literal for the follow-up dispatch-tail failure — shared by the
 // wire-catch, the branch's fence-first catch, and the container's dispatch
 // fallback so the sibling shapes cannot drift.
 export const FOLLOWUP_DISPATCH_FAILED_MESSAGE =
   "The follow-up query failed unexpectedly; ask again in a moment.";
-// #418 (ensemble tail): the not-delivered note for a contentless follow-up
+// the not-delivered note for a contentless follow-up
 // placeholder — shared by the finally's ownership settle and the branch
 // catch's surfaced arm.
 const FOLLOWUP_NOT_DELIVERED_MESSAGE = "The follow-up question was not delivered.";
-// #418 (ensemble 4/4): the A2A sibling's note — named so the two branch
+// the A2A sibling's note — named so the two branch
 // literals cannot drift in silence.
 const A2A_NOT_DELIVERED_MESSAGE = "The message was not delivered.";
-// #418 (ensemble 2/4): the A2A branch's generic dispatch-failure message —
+// the A2A branch's generic dispatch-failure message —
 // shared by the container's dispatch fallback parameter and the hook-level
 // negative pins so the sibling literal cannot drift.
 export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try again.";
@@ -1014,13 +1014,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     setError(null);
 
-    // #418 (single-source failure surfacing): the flag marks that THIS send
+    // the flag marks that THIS send
     // already surfaced a specific error (stream onError/onStreamInterrupted,
     // or a malformed-payload setError mid-stream). The A2A catch below must
     // never overwrite a surfaced error with a generic fallback — the
     // container's dispatch fallback stays last-resort only.
     let streamErrorSurfaced = false;
-    // #418 (A1.4): a degraded connection indication (lost/reconnecting) the
+    // a degraded connection indication (lost/reconnecting) the
     // stream already surfaced survives the unexpected-rejection settle.
     let connectionDegraded = false;
 
@@ -1206,7 +1206,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       });
     };
 
-    // #418 (ensemble 4/4): ONE contentless-placeholder settle — the follow-up
+    // ONE contentless-placeholder settle — the follow-up
     // catch and the A2A catch share it; existing content stands.
     const noteContentless = (note: string): void => {
       setMessages((prev) => prev.map((m) =>
@@ -1357,17 +1357,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         });
         return true;
       } catch (err) {
-        // #418 (A1.2, fence-first — mirrors callFollowupQuery's catch): an
+        // Fence-first, mirroring callFollowupQuery's catch: an unexpected
         // unexpected throw in the follow-up tail (a throwing outcome
         // callback, a parser/updater bug) settles HERE, never by rejecting
         // to the container's generic fallback over the published bubble.
         if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
         console.error("follow-up dispatch tail failed", err);
-        // OCR round-2 MED 40170399ea4217a4: a fully-surfaced specific error
+        // a fully-surfaced specific error
         // stands — the generic message is last-resort only (A2A parity).
         if (followupErrorSurfaced) {
           updateAgent({ isStreaming: false });
-          // Ensemble tail (run3 LOW, round-3 honesty class): a throw before
+          // a throw before
           // the wire-catch's note leaves the placeholder contentless — the
           // finally's not-delivered note is written here, existing content
           // stands.
@@ -1466,7 +1466,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const rawData = dataPart.data;
           if (!isInvestigationSummary(rawData)) {
             console.error("[a2a] investigation_summary artifact failed shape validation; discarding structured fields", rawData);
-            // #418: a specific error surfaced — the dispatch catch must not overwrite it.
+            // a specific error surfaced — the dispatch catch must not overwrite it.
             streamErrorSurfaced = true;
             setError("Received a malformed investigation summary from the server. Some details may be missing.");
             setCurrentPhase((prev) => maxChatPhase(prev, "decision") ?? "decision");
@@ -1762,7 +1762,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // wrong-shape payload must surface visibly, not silently vanish.
           if (!isApprovalRequest(parsed)) {
             console.error("[a2a] approval_request payload failed shape validation", parsed);
-            // #418: a specific error surfaced — the dispatch catch must not overwrite it.
+            // a specific error surfaced — the dispatch catch must not overwrite it.
             streamErrorSurfaced = true;
             setError("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
             return;
@@ -1808,7 +1808,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const parsed = JSON.parse(msgText);
           if (!isApprovalResolution(parsed)) {
             console.error("[a2a] approval_request_resolved payload failed shape validation", parsed);
-            // #418: a specific error surfaced — the dispatch catch must not overwrite it.
+            // a specific error surfaced — the dispatch catch must not overwrite it.
             streamErrorSurfaced = true;
             setError("Received a malformed approval resolution from the server.");
             return;
@@ -2146,13 +2146,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     } catch { /* proceed without token */ }
     if (!isCurrentConversation()) return true;
 
-    // #418 (R1): the hook owns its stream-failure surfacing — the same
+    // the hook owns its stream-failure surfacing — the same
     // fence-first contract as the follow-up branch's wire-catch. A rejection
     // can never overwrite a specific error this send already surfaced, and
     // post-publication failures never reject to the container's generic
     // dispatch fallback (which would restore the draft over the published
     // user bubble).
-    // #418 (ensemble-8 MED 2/4): ONE settle for the stream-failure paths —
+    // ONE settle for the stream-failure paths —
     // onError and both catch arms share it so they cannot drift (OCR round-1
     // HIGH 2f834618290448e0: the malformed-payload sites surface WITHOUT
     // settling — settle unconditionally; a degraded indication the stream
@@ -2160,7 +2160,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // too, closing the sibling gap).
     const settleStreamFailure = (): void => {
       updateAgent({ isStreaming: false });
-      // OCR round-3 LOW 95416814624c242f: a contentless placeholder renders
+      // a contentless placeholder renders
       // an honest not-delivered note (mirrors the follow-up branch's
       // finally); existing content stands.
       noteContentless(A2A_NOT_DELIVERED_MESSAGE);
@@ -2186,13 +2186,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           : undefined,
         onError: (err) => {
           if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-          // #418: specific error surfaced — the catch below must not overwrite it.
+          // specific error surfaced — the catch below must not overwrite it.
           streamErrorSurfaced = true;
           setError(friendlyError(err.message));
           settleStreamFailure();
         },
         onComplete: () => {
-          // #418 (adversarial finding 1): the abort fence mirrors the catch —
+          // the abort fence mirrors the catch —
           // a superseded/cancelled send's late completion must not settle its
           // successor's live streaming state.
           if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
@@ -2217,9 +2217,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         },
         onStreamInterrupted: () => {
           if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
-          // #418: specific error surfaced — the catch below must not overwrite it.
+          // specific error surfaced — the catch below must not overwrite it.
           streamErrorSurfaced = true;
-          // OCR round-2 LOW 4528e775052177dd: "interrupted" is a degraded
+          // "interrupted" is a degraded
           // indication too — if THIS callback throws, the catch's settle must
           // preserve it like lost/reconnecting.
           connectionDegraded = true;

@@ -801,7 +801,7 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
   });
 
-  // #418 (R2): followupBlocked renders exactly ONCE — the composer-level
+  // followupBlocked renders exactly ONCE — the composer-level
   // alert. The per-exchange transcript note is the failed exchange's audit
   // record (a different surface, a different lifetime); the submit-time
   // setError duplicate is gone, so Enter-while-blocked mints no second

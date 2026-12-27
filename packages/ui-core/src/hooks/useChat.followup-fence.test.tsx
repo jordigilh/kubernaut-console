@@ -182,7 +182,7 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
     expect(settled?.text).toContain("was not delivered");
   });
 
-  // #418 (A1.2): the follow-up branch's try/finally gains a fence-first
+  // the follow-up branch's try/finally gains a fence-first
   // catch — an unexpected throw in the tail (here: the outcome callback
   // throwing from inside the wire-catch) settles IN the hook with the shared
   // follow-up failure message; it never rejects to the container's generic

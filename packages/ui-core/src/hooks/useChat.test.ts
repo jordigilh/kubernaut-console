@@ -3359,7 +3359,7 @@ describe("useChat", () => {
       expect(agentMsg!.alignmentVerdict!.findings).toHaveLength(1);
     });
   });
-  // #418 (R1): single-source dispatch-failure surfacing. The hook owns its
+  // single-source dispatch-failure surfacing. The hook owns its
   // stream-failure errors; a stream rejection can never overwrite a more
   // specific error its own callbacks already surfaced (the container's
   // generic dispatch fallback stays last-resort only).
@@ -3407,7 +3407,7 @@ describe("useChat", () => {
       // published exactly once.
       expect(result.current.messages.filter((m) => m.role === "user" && m.text === "investigate")).toHaveLength(1);
       // The placeholder settles — never left as a stuck streaming bubble
-      // (OCR round-3 LOW 95416814624c242f): a contentless placeholder
+      // (round-3 settle note): a contentless placeholder
       // carries the honest not-delivered note.
       const agent = result.current.messages.find((m) => m.role === "agent");
       expect(agent?.isStreaming).toBe(false);
