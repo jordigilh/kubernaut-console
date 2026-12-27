@@ -1019,6 +1019,7 @@ it("IT-CONSOLE-466-003: mid-walk failing exits — the per-page smaller-tail ret
   sessionStorage.clear();
   localStorage.clear();
   await seedBridge(2);
+  fetchMock.mockClear();
   fetchMock.mockImplementation(walkServer([topPage, unavailable, unavailable]));
   const armB = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("walked top event")).toBeInTheDocument());
@@ -1040,6 +1041,49 @@ it("IT-CONSOLE-466-003: mid-walk failing exits — the per-page smaller-tail ret
   const cappedAppended = (cappedRaw.messages as Array<{ text?: string; serverMessageId?: string }>).filter((m) => (m.text ?? "").startsWith("wcap tail turn"));
   expect(cappedAppended.every((m) => m.serverMessageId === undefined)).toBe(true);
   armC.unmount();
+
+  // (d-bis) The FIRST read's 503 retry feeding a TRUNCATED result: the walk
+  // seeds from the POST-RETRY page (fixture-charter graduation — the
+  // composition was unpinned). Retry URL: same session, smaller tail, the
+  // stored floor, no cursor; the walk's cursor derives from the post-retry
+  // page's first wire event.
+  sessionStorage.clear();
+  localStorage.clear();
+  await seedBridge(2);
+  fetchMock.mockClear();
+  const retriedTop = () => jsonResponse(apiPage({
+    completeness: "truncated",
+    events: [apiEvent({ message_id: "mid-e-top", time: "2026-12-21T09:30:00Z", text: "retry-seeded top" })],
+  }));
+  fetchMock.mockImplementation(transcriptRouteStub((_id, url) => {
+    if (url.includes(`tail=${RESYNC_TAIL_RETRY}`)) return retriedTop();
+    if (url.includes("cursor=")) return jsonResponse(apiPage({
+      completeness: "complete",
+      events: [apiEvent({ message_id: "mid-e-walked", time: "2026-12-21T09:20:00Z", text: "retry-seeded walked" })],
+    }));
+    return jsonResponse({ state: "unavailable" }, 503);
+  }));
+  const armDBis = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("retry-seeded walked")).toBeInTheDocument());
+  await settleResync();
+  // Call order: [0] the first read (tail default, no cursor — 503),
+  // [1] the smaller-tail retry (no cursor — truncated), [2] the walk
+  // (cursor, default tail — complete).
+  const firstUrl466 = fetchMock.mock.calls[0]![0] as string;
+  expect(firstUrl466).not.toContain("cursor=");
+  expect(firstUrl466).toContain(`tail=${TAIL_DEFAULT}`);
+  const retryUrl466 = fetchMock.mock.calls[1]![0] as string;
+  expect(retryUrl466).not.toContain("cursor=");
+  expect(retryUrl466).toContain(`tail=${RESYNC_TAIL_RETRY}`);
+  const walkUrl466 = fetchMock.mock.calls[2]![0] as string;
+  expect(walkUrl466).toContain("cursor=mid-e-top");
+  expect(walkUrl466).toContain(`tail=${TAIL_DEFAULT}`);
+  expect(screen.queryByText("Recorded progress incomplete")).not.toBeInTheDocument();
+  const persisted466 = await readPersistedSnapshot();
+  expect(persisted466.messages.find((m) => m.text === "retry-seeded top")?.serverMessageId).toBe("mid-e-top");
+  expect(persisted466.messages.find((m) => m.text === "retry-seeded walked")?.serverMessageId).toBe("mid-e-walked");
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined();
+  armDBis.unmount();
 
   // (d) A zero-delta failing walk: nothing merged, nothing buried — no
   // marker; the per-mount note renders.

@@ -3606,6 +3606,41 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.messages.some((m) => m.id === "q-plain")).toBe(false);
   });
 
+  it("UT-CONSOLE-466-002c: the anchor survives as the OLDEST entry — array position never outranks the parsed maximum (#466 D8, fixture-charter arm)", () => {
+    // 201 keyed pairs with the max-serverTime pair at index 0: sweep 1 must
+    // sacrifice the OTHER keyed entries before the anchor, even though the
+    // anchor is the oldest in array order. A position-keyed (first/last
+    // without parsing) rule would evict it first.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const anchorFirst = message({ id: "d-anchor", text: "a".repeat(32), timestamp: 0, serverMessageId: "mid-d-anchor", serverTime: "2026-12-21T23:00:00Z" });
+    const rest = Array.from({ length: 200 }, (_, i) => message({ id: `d-${i}`, text: "k".repeat(32), timestamp: i + 1, serverMessageId: `mid-d-${i}`, serverTime: `2026-12-21T${String(10 + Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z` }));
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [anchorFirst, ...rest], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(raw.messages.some((m) => m.id === "d-anchor")).toBe(true);
+    expect(raw.messages.some((m) => m.id === "d-0")).toBe(false);
+  });
+
+  it("UT-CONSOLE-466-002d: the byte loop's minimal all-keyed eviction at len 2 — the non-anchor pair goes, the anchor stays (#466 D7, fixture-charter arm)", () => {
+    // Two huge COMPLETE pairs force the byte loop at its minimal multi-entry
+    // length: a non-anchor candidate must always exist (the invariant
+    // throw's proof), and the ANCHOR survives. Same-serverTime arm included:
+    // the last-wins tie rule keeps the second entry at len 2.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const huge = (id: string, mid: string, time: string, timestamp: number) =>
+      message({ id, text: "k".repeat(CHAT_HISTORY_MAX_BYTES), timestamp, serverMessageId: mid, serverTime: time });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [huge("two-first", "mid-2f", "2026-12-21T09:00:00Z", 1), huge("two-second", "mid-2s", "2026-12-21T10:00:00Z", 2)], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw.messages).toHaveLength(1);
+    expect(raw.messages[0]?.id).toBe("two-second"); // the max-serverTime anchor survives
+    // Same-instant pair: the LAST in array order anchors (the R6 tie rule).
+    const store2 = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store2.save({ conversationId: CONVERSATION_A, messages: [huge("tie-first", "mid-tf", "2026-12-21T09:00:00Z", 1), huge("tie-second", "mid-ts", "2026-12-21T09:00:00Z", 2)], draft: "", phase: undefined })).toBe(true);
+    const raw2 = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw2.messages).toHaveLength(1);
+    expect(raw2.messages[0]?.id).toBe("tie-second");
+  });
+
   it("UT-CONSOLE-466-002b: floorAnchorIndex breaks WHOLE-MILLISECOND ties by the fraction — the sub-millisecond maximum anchors in EITHER array order (#466 D8, tie-break arm)", () => {
     // The parse alone cannot order these: both fractions collapse to the
     // SAME millisecond under truncating AND rounding engines (.0004 stays
@@ -3667,6 +3702,15 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     const tampered = store.load();
     expect(tampered).not.toBeNull();
     expect(tampered!.historyIncomplete).toBeUndefined();
+    // The SAVE-side carry over the same wrong-typed value (the fixture
+    // charter's arm): an OMITTED input resolves the stored "yes" to false —
+    // the save succeeds and persists NO key (the carry neither fails the
+    // save nor persists garbage); an explicit true still persists.
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
+    const carried007 = readRawSnapshot<{ historyIncomplete?: unknown }>(storage, keys!);
+    expect(carried007.historyIncomplete).toBeUndefined();
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(readRawSnapshot<{ historyIncomplete?: true }>(storage, keys!).historyIncomplete).toBe(true);
   });
 
   it("UT-CONSOLE-425-001: byte-cap eviction prefers SERVER-KEYED messages — browser-only originals survive byte pressure while any replayable pair remains (CodeRabbit Major, #467)", () => {
