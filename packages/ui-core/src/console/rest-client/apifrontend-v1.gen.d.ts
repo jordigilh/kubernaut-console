@@ -172,6 +172,47 @@ export interface paths {
          * A2A JSON-RPC 2.0 endpoint
          * @description Accepts A2A protocol messages (JSON-RPC 2.0). Supported methods include
          *     message/send. Requires Bearer JWT authentication.
+         *
+         *     Session attachment (issue #2947, BR-SESS-020/BR-SESS-026): a send either
+         *     resumes an existing session or starts a fresh one, governed by TWO
+         *     independent windows:
+         *
+         *     - Empty contextId: the server MAY redirect to the caller's active
+         *       contextId (multi-turn continuity, BR-SESS-020). That redirect is
+         *       bounded by the ActiveContextRegistry window — a 2h max TTL and a
+         *       10m idle timeout. These bounds are contract-stable defaults, not
+         *       deploy-time configuration; clients must not hardcode assumptions
+         *       about them. On redirect the target session is itself subject to
+         *       session-store residency (below). Past the window (no entry,
+         *       idle-expired, or cleared on session completion) a NEW contextId is
+         *       minted and a fresh session starts.
+         *     - Explicit contextId: bounded by session-store residency only
+         *       (process-bound in-memory store; a restart loses every session).
+         *       The ActiveContextRegistry window does NOT apply. While the store
+         *       holds the session, a send resumes it with full history. After store
+         *       loss the send silently starts a fresh EMPTY session reusing the
+         *       SAME contextId; kubernaut_reconnect is the honest recovery path
+         *       for that state.
+         *
+         *     Fresh-start discriminator (BR-SESS-026): message/send responses carry
+         *     `result.metadata["kubernaut_context_started"] = "fresh_start"` exactly
+         *     when the send created a new session. The FINAL task event is
+         *     authoritative: its absence of the key means the session was resumed —
+         *     but ONLY for sends that resolved a session. A send that failed before
+         *     session resolution (prepareSession or session-creation failure)
+         *     carries no create-versus-resume receipt; absence there means
+         *     neither. Stream events serialized before session creation MAY lack
+         *     the key; clients must read the final event. The key is scoped to this
+         *     response only; it is not persisted into the session-transcript read
+         *     projection. The stamp is scoped to the send's own response:
+         *     `tasks/resubscribe` streams never carry it (clients must not apply
+         *     the final-event rule there), and the key may persist on the stored
+         *     task object visible to `tasks/get` — the send response is the
+         *     authoritative read.
+         *
+         *     Audit (AU-2/AU-3): every fresh start emits a `session.created` audit
+         *     event for the resulting session_id (= contextId); the transition
+         *     receipt is the request-carried contextId combined with that event.
          */
         post: operations["postA2AInvoke"];
         delete?: never;
@@ -510,14 +551,29 @@ export interface paths {
          *     Timestamp >= after) applies FIRST; `tail` then selects the most
          *     recent N floor-passing events. A floor-qualifying event is never
          *     silently dropped by the tail window: any cut of floor-passing
-         *     events is reported via `completeness: truncated`.
+         *     events is reported via `completeness: truncated`. State-only
+         *     (nil-Content) entries occupy no window slot; all-nil-parts
+         *     entries consume slots but project nothing — a cut past them
+         *     collapses to the last projectable event.
          *
-         *     No backward paging is deliberate: remediation turns are bounded by
-         *     the 60m default session timeout and RCA is bounded (5-10 minutes,
-         *     finds-it-or-doesn't, no conversation carried), so a resync delta
-         *     exceeding the tail bound is unlikely; only user-initiated
-         *     post-remediation discussion grows it. Backward paging is deferred to
-         *     a future from-scratch history view, revisited on customer feedback.
+         *     Backward paging (#2950): `cursor` walks OLDER pages below the
+         *     tail window's cut — the resync recovery walk. The cursor is the
+         *     opaque `message_id` of the oldest event of the page above
+         *     (stable across reads, per the message_id stability amendment);
+         *     the server resolves it to its stored event and serves the window
+         *     strictly below it. Composes `after` floor first, then the cursor
+         *     bound (stored append order), then `tail` (most recent N of the
+         *     bound-passing events). Each page is the exact complement of the
+         *     one above; `completeness: truncated` while older floor-passing
+         *     events remain, so the client keeps walking with the page's new
+         *     oldest `message_id` until `completeness: complete`. A
+         *     well-formed cursor resolving to no stored part is `not_found`
+         *     (honest unavailable — restart and retention loss already fail
+         *     closed `not_found`), never an empty-but-successful page; a walk
+         *     legitimately reaching the floor or the bottom of the store
+         *     serves state=empty, completeness=complete. Full history scroll
+         *     UI remains out of scope; the cursor only serves the resync
+         *     recovery walk.
          *
          *     `message_id` is a server-assigned deterministic composite of
          *     invocation_id, event timestamp and per-invocation sequence. It is
@@ -530,7 +586,14 @@ export interface paths {
          *     Honest limits (documented, never silent): the store is process-bound
          *     — a restart loses every session, and a resync of a lost session is
          *     `not_found`, never an empty page; terminal retention deletion is
-         *     likewise `not_found`. Ephemeral progress (live status metadata such
+         *     likewise `not_found`. Read/send window pairing (issue #2947) is
+         *     intended, bounded by DIFFERENT stores: the read is bounded by
+         *     read-eligibility (CRD existence), the send by session-store residency.
+         *     After a store loss a transcript read is `not_found` AND a send with
+         *     the same contextId starts a fresh session. After retention deletion
+         *     the read is `not_found` while the send may still resume the retained
+         *     in-memory session (no fresh start, no stamp) until that store itself
+         *     loses it — the two windows are independent, never contradictory. Ephemeral progress (live status metadata such
          *     as investigation or verification-step indicators) is stream-only and
          *     never reconstructable from this read. Oversized tool results are
          *     trimmed at storage before this read; model text and user messages
@@ -1200,7 +1263,7 @@ export interface components {
             /** @description The session ID this read was scoped to, echoed for verification */
             session_id: string;
             /**
-             * @description truncated when the tail window cut events that satisfy the after floor (those events are unreachable; no backward paging exists); complete otherwise. Never-emitted state subset for this read: loading (client-only), partial and stale (this read has no paging or freshness semantics).
+             * @description truncated while older floor-passing events remain below this page; continue the walk with cursor set to the page's oldest message_id until complete. complete when no older floor-passing events remain (a walk legitimately reaching the after floor or the bottom of the store serves state=empty, complete). Non-projecting stored entries never strand the walk: state-only entries occupy no window slot, and a window that would hold only non-projecting entries collapses to the last projectable one — a page never serves an empty truncated body. Never-emitted state subset for this read: loading (client-only), partial and stale.
              * @enum {string}
              */
             completeness: "complete" | "truncated";
@@ -3126,8 +3189,10 @@ export interface operations {
             query?: {
                 /** @description Inclusive RFC3339 timestamp floor (events with Timestamp >= after). Composes FIRST: the floor applies to the full store, then `tail` selects the most recent N floor-passing events. A floor-qualifying event is never silently dropped by the tail window. Omitted means no floor. */
                 after?: string;
-                /** @description Most-recent-N window applied AFTER the `after` floor; defaults to 200 and cannot exceed 500. The bound is deliberate and justified by the bounded remediation session (60m default timeout, bounded 5-10m RCA): a resync delta exceeding it is unlikely outside user-initiated post-remediation discussion. Events outside the window are unreachable (no backward paging exists); a cut of floor-passing events is reported via completeness: truncated. */
+                /** @description Most-recent-N window applied AFTER the `after` floor (and the `cursor` bound, when supplied); defaults to 200 and cannot exceed 500. The bound is deliberate and justified by the bounded remediation session (60m default timeout, bounded 5-10m RCA). Events outside the window are reachable via the `cursor` backward walk; a cut of floor-passing events is reported via completeness: truncated. */
                 tail?: number;
+                /** @description Opaque backward-paging cursor: the `message_id` of the oldest event of a previously served page for this same session. Selects events strictly below that event's stored position (after floor, then cursor bound, then tail). Malformed values are a 400; a well-formed value resolving to no stored part is a 404 — honest unavailable, never an empty-but-successful page. Omitted means no bound (the newest window). */
+                cursor?: string;
             };
             header?: never;
             path: {
@@ -3138,7 +3203,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Transcript window; state=success with events, state=empty for a resolvable session with zero events after the floor (never an empty stand-in for a missing session) */
+            /** @description Transcript window; state=success with events, state=empty for a resolvable session with zero events after the floor and below the cursor bound, when supplied (never an empty stand-in for a missing session) */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3147,7 +3212,7 @@ export interface operations {
                     "application/json": components["schemas"]["SessionTranscriptPage"];
                 };
             };
-            /** @description Invalid, duplicated or unsupported query parameter, a supplied-but-empty value, a malformed query encoding, or a malformed session reference */
+            /** @description Invalid, duplicated or unsupported query parameter, a supplied-but-empty value, a malformed query encoding, a malformed cursor, or a malformed session reference */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3174,7 +3239,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConsoleStateEnvelope"];
                 };
             };
-            /** @description Session is absent (unknown, never created, lost to a restart of the process-bound store, or deleted by terminal retention) — fail closed, never another session's events */
+            /** @description Session is absent (unknown, never created, lost to a restart of the process-bound store, or deleted by terminal retention), or a well-formed cursor resolves to no stored part — fail closed, never another session's events and never an empty-but-successful page */
             404: {
                 headers: {
                     [name: string]: unknown;
