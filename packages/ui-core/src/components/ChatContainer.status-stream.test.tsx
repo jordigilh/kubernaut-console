@@ -4296,6 +4296,82 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // The denial was for the OTHER RAR: no stale denial latch survives.
     expect(screen.queryByText(/database is temporarily unavailable/i)).not.toBeInTheDocument();
   });
+
+  it("UT-CONSOLE-406-072 [CR round 2]: a PRIOR-round card never suppresses re-arm retries", async () => {
+    // The re-arm's fresh read is the card's currency: after leaving
+    // AwaitingApproval, the rendered card is a prior round's and must not
+    // disarm the pickup watchdog — a transiently failing fresh read keeps
+    // the resync retrying until the CURRENT round's card lands.
+    const rarPayload = (reason: string, reviewToken?: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name: "kubernaut-system/rar-stale-card", namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason,
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            ...(reviewToken ? { review_token: reviewToken } : {}),
+          },
+        }) }],
+      },
+    });
+    let readSeq = 0;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        if (readSeq === 2) {
+          return Promise.resolve({ error: { code: -32000, message: "database is temporarily unavailable" } });
+        }
+        return Promise.resolve(rarPayload(readSeq === 1 ? "Round 1" : "Round 2", `v${readSeq}:${"aa".repeat(32)}`));
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-stale-card" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    await waitFor(() => expect(screen.getByText("Round 1")).toBeInTheDocument());
+
+    // The re-arm: the fresh read fails transiently — the PRIOR-round card
+    // stays rendered but is stale; the watchdog must stay armed.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-stale-card" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readSeq).toBe(2));
+    await waitFor(() => {
+      expect(screen.getByText(/database is temporarily unavailable/i)).toBeInTheDocument();
+    });
+
+    // The resync retries the fresh read; the CURRENT round's card lands.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000);
+    });
+    await waitFor(() => expect(readSeq).toBe(3));
+    await waitFor(() => {
+      expect(screen.getByText("Round 2")).toBeInTheDocument();
+      expect(screen.queryByText(/database is temporarily unavailable/i)).not.toBeInTheDocument();
+    });
+  });
 });
 
 // #254: UT logic level for the read-payload parser (Pyramid Invariant: the IT

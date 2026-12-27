@@ -389,30 +389,25 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
     // re-probe the side card with a fresh budget before declaring denial;
     // a slow (but successful) read must not read as an RBAC regression.
     if (await isApprovalRequested(page, 10_000)) return true;
-    // A RAR already decided by another approver
-    // shows the same marker/no-button shape as an RBAC denial — a decided
-    // RAR is distinguished by EITHER surface: the transcript resolution
-    // line OR the side card's resolved row (a read-sourced decision need
-    // not produce a transcript resolution). Never report a decided RAR as
-    // an RBAC regression. (Two try/catch visibility probes — the file's
-    // abstention idiom; checked separately: both surfaces can co-exist and
-    // a combined locator would strict-mode throw; .first() states the
-    // multi-marker intent.)
+    // A RAR already decided by another approver is distinguished by the
+    // side card's resolved row — the one CURRENT-RAR-scoped signal (a
+    // read-sourced decision need not produce a transcript resolution, and
+    // a TRANSCRIPT resolution line can belong to an earlier round of the
+    // same or another RAR: using it misclassified current denials as
+    // decided-elsewhere). Never report a decided RAR as an RBAC
+    // regression. (A try/catch visibility probe — the file's abstention
+    // idiom; .first() states the multi-card intent.)
     let decidedElsewhere = true;
     try {
-      await expect(page.getByTestId("approval-ref-resolution").first()).toBeVisible({ timeout: 2_000 });
+      await expect(page.getByTestId("approval-card-resolution").first()).toBeVisible({ timeout: 2_000 });
     } catch {
-      try {
-        await expect(page.getByTestId("approval-card-resolution").first()).toBeVisible({ timeout: 2_000 });
-      } catch {
-        decidedElsewhere = false;
-      }
+      decidedElsewhere = false;
     }
     if (decidedElsewhere) {
       throw new Error(
         "RemediationOrchestrator required approval, but the RAR was already decided by another approver " +
-        "(the decision is already recorded — the transcript resolution or the side card's resolved row shows it; " +
-        "no decision controls render). Re-run with a fresh RAR.",
+        "(the side card's resolved row shows the recorded decision; no decision controls render). " +
+        "Re-run with a fresh RAR.",
       );
     }
     // An EXPIRED-but-undecided RAR shows the same marker/no-enabled-button

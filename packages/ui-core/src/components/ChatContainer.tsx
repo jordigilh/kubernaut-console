@@ -489,6 +489,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   };
 
   const [approvalDenied, setApprovalDenied] = useState(false);
+  // True while the rendered side card predates the current AwaitingApproval
+  // round (the re-arm left the phase and no fresh read has landed): a
+  // prior-round card must not disarm the pickup watchdog — a transiently
+  // failing fresh read must keep the resync retrying. The fresh read
+  // clears it.
+  const [sideCardStale, setSideCardStale] = useState(false);
   // CR #9 + owner ruling: the RAR whose card a denied re-read cleared —
   // drives the neutral access-changed notice (role="status"). Null = no
   // notice; set ONLY on the transition (a card existed and its re-read was
@@ -591,8 +597,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (statusPhase !== "AwaitingApproval") {
       // A re-armed RAR: leaving AwaitingApproval ends this fetch's
       // latch ownership — a re-entered AwaitingApproval (the re-arm) must
-      // re-fetch and re-bind the card to the CURRENT review_token.
+      // re-fetch and re-bind the card to the CURRENT review_token. The
+      // rendered card is now a PRIOR round's: mark it stale so it cannot
+      // disarm the pickup watchdog until the fresh read lands.
       if (approvalFetchedRef.current !== null) approvalFetchedRef.current = null;
+      setSideCardStale(true);
       return;
     }
     // During clearHistory(), useRRStatus may still expose the previous phase
@@ -758,6 +767,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // same-RR RAR — the per-RR reset's own comment states the invariant).
       setApprovalAccessRevoked(null);
       setApprovalDenied(false);
+      // The fresh read's card is current: it may disarm the watchdog.
+      setSideCardStale(false);
       setCurrentPhase("decision");
       userScrolledUpRef.current = false;
     });
@@ -871,7 +882,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // 600s window (~20 resyncs) — noisy, not silent.
   const currentRarName = statusMetadata?.approval_request_name as string | undefined;
   const approvalSurfaceEstablished =
-    (sideCardApproval !== null && currentRarName !== undefined && matchesRarName(sideCardApproval.name, currentRarName)) ||
+    (sideCardApproval !== null && !sideCardStale && currentRarName !== undefined && matchesRarName(sideCardApproval.name, currentRarName)) ||
     approvalDenied;
   const watchdogArmed =
     Boolean(effectiveRrId)
@@ -1476,6 +1487,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       );
       // CR #9: an authorized re-bind restores access — the notice goes.
       setApprovalAccessRevoked(null);
+      // The refresh's card is current: it may disarm the watchdog.
+      setSideCardStale(false);
       return true;
     },
     [setSideCardApproval, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution, sideCardApproval, statusMetadata],

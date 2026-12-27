@@ -139,10 +139,6 @@ test("IT-CONSOLE-469-06: a RAR already decided elsewhere throws the decided-else
     marker.dataset.testid = "approval-ref-marker";
     marker.textContent = "Approval was required — This decision required human approval. Reference: rar-fixture.";
     document.body.appendChild(marker);
-    const resolution = document.createElement("p");
-    resolution.dataset.testid = "approval-ref-resolution";
-    resolution.textContent = "Approved by someone-else.";
-    document.body.appendChild(resolution);
     const card = document.createElement("aside");
     card.dataset.testid = "approval-side-card";
     for (const label of ["Approve", "Decline"]) {
@@ -218,5 +214,34 @@ test("IT-CONSOLE-469-08: an EXPIRED-but-undecided RAR reports the expiry, never 
     document.body.appendChild(card);
   });
   await expect(assertApprovalGateReachable(page, 100)).rejects.toThrow(/expired before a decision/);
+});
+
+test("IT-CONSOLE-469-09: an EARLIER round's transcript resolution never misclassifies a current denial", async ({ page }) => {
+  // The historical-resolution trap: two earlier approval rounds remain
+  // resolved in the live transcript while the current round's read is
+  // denied (no card renders). The unscoped transcript probe used to hit
+  // the old resolution and report "already decided" — hiding the very
+  // RBAC alarm this helper exists to fire (AU-2/AU-3).
+  await page.setContent("<!DOCTYPE html><html><body></body></html>");
+  await page.evaluate(() => {
+    const marker = document.createElement("div");
+    marker.className = "kn-approval-ref-marker";
+    marker.dataset.testid = "approval-ref-marker";
+    marker.textContent = "Approval requested — An approval was requested on this decision. Reference: rar-fixture.";
+    document.body.appendChild(marker);
+    // An EARLIER round's resolved marker, still in the transcript.
+    const oldMarker = document.createElement("div");
+    oldMarker.className = "kn-approval-ref-marker";
+    oldMarker.dataset.testid = "approval-ref-marker";
+    oldMarker.textContent = "Approval was required — This decision required human approval. Reference: rar-old-round.";
+    const oldResolution = document.createElement("p");
+    oldResolution.dataset.testid = "approval-ref-resolution";
+    oldResolution.textContent = "Approved by someone-else.";
+    oldMarker.appendChild(oldResolution);
+    document.body.appendChild(oldMarker);
+  });
+  await expect(assertApprovalGateReachable(page, 100)).rejects.toThrow(
+    /kubernaut_get_approval_request call was denied for the sre persona/,
+  );
 });
 
