@@ -124,11 +124,11 @@ function submit(text: string) {
 // the #402 amendment adds exactly ONE bounded resync read, never a resend,
 // RR status stream, or MCP call.
 it("UT-CONSOLE-406-064 [CR #5]: a restored decided approval renders status-NEUTRAL marker copy", async () => {
-  // CR round-1 finding 5: restore strips approvalResolution (D7
-  // RESTORE_REJECTED) while the marker survives, so pending-inferring copy
-  // ("Approval required … Review and decide") misstated DECIDED approvals
-  // after reload. The no-resolution branch is historical fact only; the
-  // action surface is the side card (ADR-014 rule 6).
+  // Restore strips approvalResolution (D7 RESTORE_REJECTED) while the
+  // marker survives, so pending-inferring copy ("Approval required …
+  // Review and decide") misstated DECIDED approvals after reload. The
+  // no-resolution branch is historical fact only; the action surface is
+  // the side card (ADR-014 rule 6).
   await seedSnapshot(SCOPE_A, {
     messages: [
       { id: "m1", role: "user", text: "Investigate the alert", timestamp: 1 },

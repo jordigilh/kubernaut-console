@@ -2564,19 +2564,19 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
-  // #295 (e2e-live run 48421450723, attempts 2 AND 3 — a real, reproducible
-  // race, not a flake): the autonomous kubernaut_remediate chat turn ends
-  // ~300ms after the RR's AwaitingApproval transition; if the /a2a/status
-  // subscription opened from the confirmation reply's rr_id misses the
-  // transition, dies, never connects, or latches a pre-connect rr_not_found,
-  // it fails SILENTLY and the RR sits at AwaitingApproval with zero
-  // kubernaut_get_approval_request calls. The rr-watchdog (APPROVAL_RESYNC_
-  // INTERVAL_MS) resyncs the subscription while the autonomous shape still
-  // has no rendered outcome; the backend replays the current phase +
-  // approval_request_name on every subscribe, so the existing AwaitingApproval
-  // fallback chain renders the card. These ITs prove the wiring (Pyramid
-  // Invariant); the business behavior is the operator-decision availability
-  // the approval gate exists for — a held RAR MUST reach an ApprovalCard.
+  // A real, reproducible race: the autonomous kubernaut_remediate chat turn
+  // ends ~300ms after the RR's AwaitingApproval transition; if the
+  // /a2a/status subscription opened from the confirmation reply's rr_id
+  // misses the transition, dies, never connects, or latches a pre-connect
+  // rr_not_found, it fails SILENTLY and the RR sits at AwaitingApproval
+  // with zero kubernaut_get_approval_request calls. The rr-watchdog
+  // (APPROVAL_RESYNC_INTERVAL_MS) resyncs the subscription while the
+  // autonomous shape still has no rendered outcome; the backend replays
+  // the current phase + approval_request_name on every subscribe, so the
+  // existing AwaitingApproval fallback chain renders the card. These ITs
+  // prove the wiring (Pyramid Invariant); the business behavior is the
+  // operator-decision availability the approval gate exists for — a held
+  // RAR MUST reach an ApprovalCard.
 
   it("IT-CONSOLE-APPROVAL-PICKUP-001 [console#295]: the rr-watchdog resyncs a silently-dead status subscription and the replayed AwaitingApproval fetches the RAR and renders the card", async () => {
     // Autonomous shape: rr_update lands the live rr_id, the reply closes the
@@ -2592,7 +2592,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       subscribeCalls += 1;
       if (subscribeCalls === 1) {
-        // The #295 incident's signature: the first (and only) subscription
+        // The incident's signature: the first (and only) subscription
         // delivers nothing at all — a phase-less, never-connected silent
         // stream (an error here is swallowed by useRRStatus's
         // never-connected guard).
@@ -2827,8 +2827,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       expect(fetchCalls).toBe(1);
     });
     expect(screen.queryByText("Approval Required")).not.toBeInTheDocument();
-    // CodeRabbit full review: the failed fetch's error is visible while
-    // unrecovered ...
+    // The failed fetch's error is visible while unrecovered ...
     await waitFor(() => {
       expect(screen.getByText(/database is temporarily unavailable/i)).toBeInTheDocument();
     });
@@ -2898,9 +2897,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // must keep retrying (latch/clear/re-latch once per tick) but the
     // pre-connect latch must NOT run the terminal-reset body — no deferred
     // "unknown"-phase context blocks, no conversation-context rotation —
-    // because a visibility race is not a genuine terminal (review round 1:
-    // the reset body used to re-fire per cycle, stacking one pending-context
-    // block per 30s and rotating the conversation id every time).
+    // because a visibility race is not a genuine terminal. (The reset body
+    // must not re-fire per cycle: that stacks one pending-context block per
+    // 30s and rotates the conversation id every time.)
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onNotFound?.();
     });
@@ -2927,8 +2926,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // And the terminal-reset body never fired through any of the latched
     // cycles: a follow-up send carries no deferred-context prefix and the
     // conversation context id was never rotated — a rotation would have
-    // replaced it with a fresh UUID (#294: the context lives on the
-    // in-memory session seam, not the retired sessionStorage keys).
+    // replaced it with a fresh UUID (the context lives on the in-memory
+    // session seam, not the retired sessionStorage keys).
     await act(async () => {
       fireEvent.change(input, { target: { value: "follow-up question" } });
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
@@ -2952,7 +2951,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (sendCount === 1) {
         // Prior turn: the chat SSE stream rendered an approval marker whose
         // merge target never received an rr_update — an rrId-less marker
-        // message. Review round 2's cross-turn false-disarm corner.
+        // message (the cross-turn false-disarm corner).
         opts.onEvent?.({
           kind: "status-update",
           taskId: "t1",
@@ -3045,11 +3044,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   });
 
   it("IT-CONSOLE-APPROVAL-PICKUP-008 [console#295]: a chat-relayed AwaitingApproval phase echo (options-less, RCA-less decision message) does not disarm the watchdog", async () => {
-    // CodeRabbit full review: a chat status-update with rr_id + phase
-    // AwaitingApproval maps the agent message to phase "decision" for the
-    // current RR (useChat's rr_update handling) — no workflow options, no
-    // RCA, no rendered card. That message must NOT count as an interactive
-    // decision: disarming on it would silence the watchdog exactly when the
+    // A chat status-update with rr_id + phase AwaitingApproval maps the
+    // agent message to phase "decision" for the current RR (useChat's
+    // rr_update handling) — no workflow options, no RCA, no rendered
+    // card. That message must NOT count as an interactive decision:
+    // disarming on it would silence the watchdog exactly when the
     // status-side pickup still needs to run.
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
@@ -3118,12 +3117,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   });
 
   it("IT-CONSOLE-APPROVAL-PICKUP-010 [#406 CodeRabbit]: an INERT approval marker rendered before a transiently-failing read does not disarm the pickup watchdog", async () => {
-    // The #406 split made the transcript marker inert history — its presence
-    // no longer implies the action surface. Pre-fix, the disarm keyed on
-    // marker presence, so a transient (non-permission) read failure with the
-    // marker rendered silently killed the #295 resync: no card, no denial,
-    // no retry — the approval was never picked up. The authoritative surface
-    // (the verified read's side card, or a definitive denial) must own the
+    // The transcript marker is inert history — its presence no longer
+    // implies the action surface. The disarm keyed on marker presence, so
+    // a transient (non-permission) read failure with the marker rendered
+    // silently killed the pickup resync: no card, no denial, no retry —
+    // the approval was never picked up. The authoritative surface (the
+    // verified read's side card, or a definitive denial) must own the
     // disarm. Control objectives: AC-12 (operator oversight — the decision
     // surface must appear when due), CC6.1.
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
@@ -3215,9 +3214,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("IT-CONSOLE-APPROVAL-PICKUP-011 [#406 CodeRabbit]: a retained prior-RAR side CARD does not disarm the current RR's pickup watchdog", async () => {
     // Regression cell for the RAR-scoped disarm key: a naive
     // `sideCardApproval !== null` key would false-disarm every RR after the
-    // first card in a conversation — the exact #295 incident class (approval
-    // A decided → new autonomous fix → RAR B never picked up). The card must
-    // match the CURRENT status metadata's RAR to count as the surface.
+    // first card in a conversation — the exact silent-miss incident class
+    // (approval A decided → new autonomous fix → RAR B never picked up).
+    // The card must match the CURRENT status metadata's RAR to count as
+    // the surface.
     let sendCount = 0;
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
@@ -3324,7 +3324,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Latest-read ownership: the re-arm's latch release permits two
     // overlapping reads for the same RAR. The LATEST-STARTED read owns the
     // card/token/marker writes; an older in-flight read landing last writes
-    // nothing (kubernaut#2760: a decision binds to the read the reviewer saw).
+    // nothing (a decision binds to the read the reviewer saw).
     const rarPayload = (reason: string, reviewToken?: string) => ({
       result: {
         content: [{ type: "text", text: JSON.stringify({
@@ -3399,10 +3399,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   });
 
   it("UT-CONSOLE-406-059 [CR #7]: a token-less replacement read deletes the cached binding — the decision takes the refresh path, never a stale token", async () => {
-    // kubernaut#2760: each decision must use the server-issued token for
-    // the DISPLAYED content. A replacement read without review_token must
-    // invalidate the prior cache entry; the dispatch then takes the
-    // missing-binding refresh path and never sends the stale token.
+    // Each decision must use the server-issued token for the DISPLAYED
+    // content. A replacement read without review_token must invalidate the
+    // prior cache entry; the dispatch then takes the missing-binding
+    // refresh path and never sends the stale token.
     const rarPayload = (reason: string, reviewToken?: string) => ({
       result: {
         content: [{ type: "text", text: JSON.stringify({
@@ -3545,8 +3545,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
       statusOpts = opts;
       if (streams.length <= 1) {
-        // kubernaut#1959: status names are BARE — matching the payload's
-        // canonical name (the area-review convention finding).
+        // Status names are BARE — matching the payload's canonical name
+        // (the single-convention wire contract).
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-a" });
       }
     });
@@ -3851,11 +3851,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   });
 
   it("UT-CONSOLE-406-065 [area reviews]: mixed name spellings still disarm the watchdog and clear the card on denial", async () => {
-    // kubernaut#1959: status names are BARE; a read payload's metadata.name
-    // may be namespace-qualified. The shared two-way matcher must treat the
-    // two spellings as ONE RAR at the watchdog disarm AND the denial clear
-    // (pre-fix: exact-only disarm → 600s resync noise; one-way suffix
-    // denial → the de-authorized card survives).
+    // Status names are BARE; a read payload's metadata.name may be
+    // namespace-qualified. The shared two-way matcher must treat the two
+    // spellings as ONE RAR at the watchdog disarm AND the denial clear
+    // (an exact-only disarm means 600s resync noise; a one-way suffix
+    // denial means the de-authorized card survives).
     const rarPayload = (name: string, reason: string, reviewToken?: string) => ({
       result: {
         content: [{ type: "text", text: JSON.stringify({
@@ -4026,10 +4026,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   });
 
   it("UT-CONSOLE-406-067 [area reviews]: an authorized recovery clears the denial latch — a later transient failure on a NEW RAR still resyncs", async () => {
-    // The stale-latch defect: approvalDenied was never cleared on a
-    // successful read, so a deny→recover cycle left the watchdog
-    // disarmed for a later same-RR RAR (a transient failure silently
-    // never retried — the #295 contract defeated). The discrimination
+    // The stale-latch defect: the denial latch was never cleared on a
+    // successful read, so a deny→recover cycle left the watchdog disarmed
+    // for a later same-RR RAR (a transient failure silently never
+    // retried — the pickup contract defeated). The discrimination
     // requires the later failure to be for a RAR whose card does NOT
     // match (the recovered card legitimately disarms for its own name).
     const rarPayload = (name: string, reason: string, reviewToken?: string) => ({
@@ -4190,12 +4190,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   });
 
   it("UT-CONSOLE-406-071 [synthesis #1]: a cross-RAR refresh denial never disarms the CURRENT RAR's pickup watchdog", async () => {
-    // The second-order regression the synthesis caught: the refresh may
-    // serve a RETAINED prior-RAR card while the current RAR's fetch is
-    // pending. Its denial clears that card (correct, name-matched) but
-    // must NOT latch the conversation-global approvalDenied — that would
-    // silently disarm the current RAR's #295 pickup (pre-fix: no resync,
-    // no card; post-fix: the resync re-fetches the current RAR).
+    // The second-order regression the synthesis pass caught: the refresh
+    // may serve a RETAINED prior-RAR card while the current RAR's fetch
+    // is pending. Its denial clears that card (correct, name-matched) but
+    // must NOT latch the conversation-global denial — that would silently
+    // disarm the current RAR's pickup (no resync, no card; with the
+    // scoping, the resync re-fetches the current RAR).
     const rarPayload = (name: string, reason: string, reviewToken?: string) => ({
       result: {
         content: [{ type: "text", text: JSON.stringify({

@@ -743,10 +743,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (approvalData.reviewToken) {
         approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
       } else {
-        // CR #7: a token-less replacement read invalidates the cached
-        // binding — a later decision must take the missing-binding refresh
-        // path, never send a stale token bound to different card content
-        // (kubernaut#2760).
+        // A token-less replacement read invalidates the cached binding — a
+        // later decision must take the missing-binding refresh path, never
+        // send a stale token bound to different card content (every
+        // decision uses the server-issued token for the displayed content).
         delete approvalReviewTokensRef.current[approvalData.name];
       }
       setSideCardApproval(approvalData);
@@ -860,11 +860,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // The authoritative approval surface for THIS RAR: the side card the
   // verified read rendered — RAR-scoped against the CURRENT status
   // metadata (name-matched across spellings by the shared matcher, so a
-  // retained prior-RAR card never disarms a new RR's watchdog — the #295
+  // retained prior-RAR card never disarms a new RR's watchdog — the
   // pickup contract) — or a definitive permission denial. Marker presence
-  // alone NEVER disarms: the transcript marker is inert history (#406
-  // split); a transient read failure must keep the resync retrying
-  // pickup. Accepted residual: an SSE marker whose status replays never
+  // alone NEVER disarms: the transcript marker is inert history; a
+  // transient read failure must keep the resync retrying pickup.
+  // Accepted residual: an SSE marker whose status replays never
   // carry approval_request_name keeps the watchdog armed for the bounded
   // 600s window (~20 resyncs) — noisy, not silent.
   const currentRarName = statusMetadata?.approval_request_name as string | undefined;
@@ -1441,8 +1441,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // status path. The DENIAL LATCH is scoped to the CURRENT status RAR:
       // the refresh may serve a RETAINED prior-RAR card while the current
       // RAR's pickup is pending — a cross-RAR denial must not disarm the
-      // current RAR's watchdog (the #295 silent-miss; synthesis finding 1).
-      // Any other error stays a generic no-binding result.
+      // current RAR's watchdog (the silent-miss class). Any other error
+      // stays a generic no-binding result.
       if (res.error) {
         if (isPermissionDeniedError(res.error)) {
           const currentName = statusMetadata?.approval_request_name as string | undefined;
