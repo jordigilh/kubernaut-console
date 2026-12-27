@@ -3622,8 +3622,6 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
       expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
       expect(raw.messages.some((m) => m.id === "f-late")).toBe(true);
       expect(raw.messages.some((m) => m.id === "f-early")).toBe(false);
-      sessionStorage.clear();
-      localStorage.clear();
     };
     const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `k-${i}`, text: "x", timestamp: i }));
     const laterFraction = message({ id: "f-late", text: "k".repeat(32), timestamp: 300, serverMessageId: "mid-f-late", serverTime: "2026-12-21T09:00:00.0004Z" });

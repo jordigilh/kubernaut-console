@@ -904,18 +904,21 @@ it("IT-CONSOLE-402-034: a restored conversation already at the cap appends NOTHI
 // ─── #466: the backward walk ────────────────────────────────────────────────
 // Control objectives: AU-2/AU-3 (audit-trail fidelity of recovered history),
 // AC-6 (exact-key stitching in either completeness), SOC2 CC6.1 (honest
-// rendering of unavailable history). Option A (owner ruling 2026-12-27): a
+// rendering of unavailable history). Option A (#466): a
 // failed walk's retained stamps bury the un-walked remainder below the next
 // mount's floor; the marker is the honest standing note.
 
-/** A per-URL transcript server: the first read answers page1, cursor reads
- * answer the successor pages in order (repeating the last when exhausted). */
+/** A transcript server sequenced by CURSOR-READ COUNT since the last
+ * mockClear: the first read answers pages[0]; the Nth cursor read answers
+ * pages[N]. An over-fetch past the provided pages FAILS LOUDLY — a walk
+ * regression that ignores the page cap must not be masked by silently
+ * repeating the last page. */
 const walkServer = (pages: Array<(url: string) => Response | Promise<Response>>) =>
-  transcriptRouteStub((id, url) => {
-    const isCursorRead = url.includes("cursor=");
-    const index = fetchMock.mock.calls.filter(([u]) => String(u).includes("cursor=")).length;
-    const page = isCursorRead ? (pages[index] ?? pages[pages.length - 1]!) : pages[0]!;
-    void id;
+  transcriptRouteStub((_id, url) => {
+    const isCursorRead = /[?&]cursor=/.test(url);
+    const index = fetchMock.mock.calls.filter(([u]) => /[?&]cursor=/.test(String(u))).length;
+    const page = isCursorRead ? pages[index] : pages[0]!;
+    if (!page) throw new Error(`walkServer over-fetch: cursor read #${index + 1} with only ${pages.length} pages stubbed`);
     return page(url);
   });
 
@@ -937,12 +940,12 @@ it("IT-CONSOLE-466-001: the walk descends by the page's FIRST WIRE EVENT (not th
     completeness: "truncated",
     events: [
       apiEvent({ message_id: "mid-9", time: "2026-12-21T10:00:00Z", text: "top turn nine" }),
-      apiEvent({ message_id: "mid-cut-1", time: "2026-12-21T09:00:00Z", text: "cut turn one" }),
+      apiEvent({ message_id: "mid-cut-1", time: "2026-12-21T09:30:00Z", text: "cut turn one" }),
     ],
   }));
   const walkedPage = () => jsonResponse(apiPage({
     completeness: "complete",
-    events: [apiEvent({ message_id: "mid-cut-2", time: "2026-12-21T08:00:00Z", text: "cut turn two" })],
+    events: [apiEvent({ message_id: "mid-cut-2", time: "2026-12-21T09:15:00Z", text: "cut turn two" })],
   }));
   fetchMock.mockImplementation(walkServer([topPage, walkedPage]));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
@@ -977,10 +980,13 @@ it("IT-CONSOLE-466-002: a mid-walk 404 not_found is the honest limit — the col
   expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
   first.unmount();
   // Remount: the advanced floor serves a complete zero-delta page; the note
-  // STILL renders from the persisted marker (M-6 carry).
+  // STILL renders from the persisted marker (M-6 carry). The count is
+  // RELATIVE (mockClear after unmount) — it pins the remount's own read,
+  // not the accumulated history.
+  fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
 });
@@ -1113,7 +1119,7 @@ it("IT-CONSOLE-466-005: pre-change mode — a COMPLETE walk keeps the recorded-a
     () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-pc-1", text: "prechange top" })] })),
     () => jsonResponse(apiPage({ completeness: "complete", events: [apiEvent({ message_id: "mid-pc-2", text: "prechange walked", time: "2026-12-21T09:00:00Z" })] })),
   ]));
-  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  const armA = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("prechange walked")).toBeInTheDocument());
   await settleResync();
   expect(screen.getByText("Recorded progress added")).toBeInTheDocument();
@@ -1121,27 +1127,30 @@ it("IT-CONSOLE-466-005: pre-change mode — a COMPLETE walk keeps the recorded-a
   const appended = persisted.messages.find((m) => m.text === "prechange walked");
   expect(appended?.serverMessageId).toBe("mid-pc-2");
   expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined();
+  armA.unmount();
 
   // (b) Failing walk: stamps retained (escalation must survive) + marker.
   sessionStorage.clear();
   localStorage.clear();
   await seedSnapshot();
+  fetchMock.mockClear();
   const unavailable = () => jsonResponse({ state: "unavailable" }, 503);
   fetchMock.mockImplementation(walkServer([
     () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-pc-3", text: "prechange fail top" })] })),
     unavailable,
     unavailable,
   ]));
-  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  const armB = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("prechange fail top")).toBeInTheDocument());
   await settleResync();
   const persistedB = await readPersistedSnapshot();
   const appendedB = persistedB.messages.find((m) => m.text === "prechange fail top");
   expect(appendedB?.serverMessageId).toBe("mid-pc-3");
   expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
+  armB.unmount();
 });
 
-it("IT-CONSOLE-466-006: unmount mid-walk aborts the fetch chain — nothing commits and the resync never settles", async () => {
+it("IT-CONSOLE-466-006: unmount mid-walk stops the fetch chain and commits nothing — the aborted run leaves no trace", async () => {
   await seedBridge(2);
   let releaseWalk: ((r: Response) => void) | undefined;
   fetchMock.mockImplementation(walkServer([
@@ -1152,11 +1161,19 @@ it("IT-CONSOLE-466-006: unmount mid-walk aborts the fetch chain — nothing comm
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   mounted.unmount();
   const callsAtUnmount = fetchMock.mock.calls.length;
+  // The drawer's raw snapshot BEFORE the delayed resolution — a commit
+  // after this point would add the walked content to it.
+  const keys006 = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys006) throw new Error("key derivation unavailable in test environment");
+  const persistedBefore = localStorage.getItem(keys006.snapshot);
   await act(async () => { releaseWalk!(jsonResponse(apiPage({ completeness: "complete", events: [apiEvent({ message_id: "mid-u2", text: "must not render" })] }))); });
   await settleResync();
   expect(fetchMock.mock.calls.length).toBe(callsAtUnmount); // no further pages
-  expect(document.body.textContent ?? "").not.toContain("must not render");
-  expect(document.body.textContent ?? "").not.toContain("unmount top");
+  // The commit-falsifying assertion: the drawer's raw snapshot is
+  // byte-identical to its pre-resolution state — the aborted run persisted
+  // NOTHING. (The raw VALUE, not JSON.stringify(localStorage) — a jsdom
+  // Storage serializes to "{}" and would pass vacuously.)
+  expect(localStorage.getItem(keys006.snapshot)).toBe(persistedBefore);
 });
 
 it("IT-CONSOLE-466-007: the unload flush's marker authority is the hook's SYNCHRONOUS ref, not the stored value (riding 1)", async () => {
@@ -1165,8 +1182,8 @@ it("IT-CONSOLE-466-007: the unload flush's marker authority is the hook's SYNCHR
   // save effect landed would persist stamped walk appends with no marker
   // (burial without a note). The stale-stored state is simulated by writing
   // the raw snapshot WITHOUT the marker after the merge: the flush must
-  // re-stamp it from the ref (pre-fix: the omit-carry preserved the stale
-  // absence; post-fix: the explicit ref pass restores it).
+  // re-stamp it from the ref (the omit-carry would preserve the stale
+  // absence).
   await seedBridge(2);
   const unavailable = () => jsonResponse({ state: "unavailable" }, 503);
   fetchMock.mockImplementation(walkServer([
