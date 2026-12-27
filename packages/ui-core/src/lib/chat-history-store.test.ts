@@ -3550,9 +3550,13 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.stitchingProvenance).toBe("bridge");
     // The HIGH-parity cut (the cut index holds a HIGH surrogate — a pair
     // starts exactly there): the slice excludes both halves, no lone
-    // surrogate results. The "x" prefix shifts the parity so the cut lands
-    // on the HIGH half (cut 69978, even); the first probe's trailing "x"
-    // lands it on the LOW half (cut 69975, odd).
+    // surrogate results. BOTH probes cut at the SAME index — 69975,
+    // ⌊(140001−51)/2⌋ with the 51-char marker (its "\n\n" included) — the
+    // x prefix shifts the SURROGATE at the cut index, not the cut: probe
+    // B's index 69975 (odd, over the x-shifted pairs) holds a HIGH
+    // surrogate, so no back-off; probe A's holds a LOW, the one-unit
+    // back-off. (The pre-#466 comment here claimed "cut 69978, even" — a
+    // fabricated parity.)
     const storeB = createChatHistoryStore({ keys, storage, now: clock });
     const pasteB = message({ id: "s-paste-b", text: "x" + "😀".repeat(70000), timestamp: 200 });
     expect(storeB.save({ conversationId: CONVERSATION_A, messages: [...keyed, pasteB], draft: "", phase: undefined })).toBe(true);
@@ -3578,6 +3582,43 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     const marker = "[message truncated to fit browser storage limits]";
     expect((savedPaste?.text ?? "").split(marker).length - 1).toBe(1);
     expect(raw.stitchingProvenance).toBe("bridge");
+  });
+
+  it("UT-CONSOLE-466-002: floorAnchorIndex orders by the NORMALIZED PARSE with the fraction tie-break — a precision-differing serverTime no longer lowers the anchor (riding 3)", () => {
+    // Named defect (riding 3): the raw string compare ordered ".500Z" BELOW
+    // "Z" ('.' < 'Z'), so the anchor landed on the no-fraction pair and the
+    // .500 pair — the TRUE maximum — was evicted. The family convention
+    // (normalizeRFC3339 + Date.parse + compareTimeFractions) keeps the true
+    // max as the anchor. Control objective: AU-2/AU-3 — the anchor is the
+    // resync floor's persistence-side twin.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 199 keyless entries + exactly TWO keyed pairs: the .500 pair is the
+    // true maximum; excess 1 means the NON-ANCHOR pair is the one evicted.
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `k-${i}`, text: "x", timestamp: i }));
+    const fractionPair = message({ id: "p-max", text: "k".repeat(32), timestamp: 300, serverMessageId: "mid-p-max", serverTime: "2026-12-21T09:00:00.500Z" });
+    const plainPair = message({ id: "q-plain", text: "k".repeat(32), timestamp: 301, serverMessageId: "mid-q-plain", serverTime: "2026-12-21T09:00:00Z" });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyless, fractionPair, plainPair], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    // The .500 pair (the true maximum) is the anchor and SURVIVES; the
+    // pre-fix string compare anchored on q-plain and evicted p-max.
+    expect(raw.messages.some((m) => m.id === "p-max")).toBe(true);
+    expect(raw.messages.some((m) => m.id === "q-plain")).toBe(false);
+  });
+
+  it("UT-CONSOLE-466-003: recordAbandonmentCancelled's amend-rewrite PRESERVES historyIncomplete (the riding-1 store-level exoneration pin)", () => {
+    // Riding 1's stated defect site does not reproduce at the store level:
+    // the amend serializes the WHOLE parsed snapshot, so the marker
+    // round-trips. The REAL riding-1 defect was the container flush's
+    // omit-carry — pinned end-to-end by IT-CONSOLE-466-007. Control
+    // objective: AU-2/AU-3 — the abandonment record must not degrade the
+    // gap marker it amends alongside.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message({})], draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(store.recordAbandonmentCancelled("rr-riding-one")).toBe(true);
+    const raw = readRawSnapshot<{ historyIncomplete?: true }>(storage, keys!);
+    expect(raw.historyIncomplete).toBe(true);
+    expect(store.load()!.historyIncomplete).toBe(true);
   });
 
   it("UT-CONSOLE-425-007: the historyIncomplete marker round-trips — never-set absent, set persists, omitted carries (the M-6 rule), explicit false clears", () => {

@@ -4,7 +4,7 @@ import type { ChatStorage } from "./session-state";
 // #402: the canonical RFC3339 timestamp shape (gate round: this was the
 // codebase's eighth verbatim copy of the pattern; the sibling-file
 // consolidation is #424-class family debt).
-import { isValidRFC3339Timestamp } from "./rfc3339";
+import { isValidRFC3339Timestamp, normalizeRFC3339, compareTimeFractions } from "./rfc3339";
 
 /**
  * Browser-owned, scope-partitioned conversation history store (issue #167).
@@ -305,11 +305,14 @@ export interface RestoredChatHistory {
    */
   stitchingProvenance?: "bridge";
   /**
-   * Set when a truncated resync left a
-   * permanent gap (window-cut events the floor can no longer reach) —
-   * the incomplete-history note renders from this across remounts,
-   * independent of the latest read's completeness, until backward paging
-   * recovers the gap.
+   * Set when a resync's backward walk failed to complete (a 404 honest
+   * limit — restart/retention — or a transient failure after the per-page
+   * retry; Option A, owner ruling 2026-12-27): the merged stamps bury the
+   * un-walked remainder below the next mount's floor, and the
+   * incomplete-history note renders from this across remounts,
+   * independent of later reads' completeness. Pre-#466 markers (buried
+   * before the walk existed) are equally permanent: the cursor cannot
+   * cross the after floor, which composes first.
    */
   historyIncomplete?: true;
   /**
@@ -430,19 +433,27 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 
 /**
  * Floor anchor: the index of the COMPLETE bridge pair carrying the
- * MAXIMUM serverTime (string compare — RFC3339 UTC from the same wire
- * family; ties resolve to the LAST in array order), or -1 when no
- * complete pair exists. Computed per trim invocation.
+ * MAXIMUM serverTime (the family floor convention — parsed on the
+ * NORMALIZED value with the fraction tie-break, exactly like useChat's
+ * resync floor; ties resolve to the LAST in array order), or -1 when no
+ * complete pair exists. Computed per trim invocation. A wrong anchor can
+ * only LOWER the floor (conservative direction — more events stay
+ * re-fetchable), never raise it past a surviving event.
  */
 function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
   let anchor = -1;
-  let anchorTime = "";
+  let anchorMs = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]!;
     if (!isCompleteBridgePair(message)) continue;
-    if (anchor === -1 || message.serverTime! >= anchorTime) {
+    // The NORMALIZED parse (the pair predicate's finite-parse half runs on
+    // the normalized value; parsing raw would reintroduce the
+    // engine-dependence the predicate disclaims).
+    const ms = Date.parse(normalizeRFC3339(message.serverTime!));
+    if (!Number.isFinite(ms)) continue;
+    if (anchor === -1 || ms > anchorMs || (ms === anchorMs && compareTimeFractions(message.serverTime!, messages[anchor]!.serverTime!) >= 0)) {
       anchor = i;
-      anchorTime = message.serverTime!;
+      anchorMs = ms;
     }
   }
   return anchor;
@@ -456,10 +467,14 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
  * keyed message remains to sacrifice. The FLOOR ANCHOR — the complete
  * pair with the MAXIMUM serverTime — is exempt from BOTH sweeps: evicting
  * it orphans keyed events older than the surviving floor (partial loss
- * the degrade ladder does not cover). Degenerate exception: when the cap
- * cannot be met without the anchor, the anchor goes — the degrade path
- * already covers total loss. Shared by the save-side count cap and both
- * restore-side trims so the retained windows cannot diverge.
+ * the degrade ladder does not cover). INVARIANT (riding 2): the excess is
+ * always satisfiable without the anchor — non-anchor droppables =
+ * len-1 ≥ excess = len-CHAT_HISTORY_MAX_MESSAGES at MAX ≥ 1, and at
+ * anchor === -1 the two sweeps cover every index — so no anchor-evicting
+ * fallback exists; a future edit that breaks the proof fails the invariant
+ * throw below rather than silently mis-trimming. Shared by the save-side
+ * count cap and both restore-side trims so the retained windows cannot
+ * diverge.
  */
 function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): T[] {
   if (messages.length <= CHAT_HISTORY_MAX_MESSAGES) return messages;
@@ -472,8 +487,7 @@ function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverT
   for (let i = 0; i < messages.length && drop.size < excess; i++) {
     if (!drop.has(i) && i !== anchor && !isCompleteBridgePair(messages[i]!)) drop.add(i);
   }
-  // Degenerate exception: the cap cannot be met without the anchor.
-  if (drop.size < excess && anchor !== -1) drop.add(anchor);
+  if (drop.size < excess) throw new Error(`trimToCountCap invariant violated: excess ${excess} unsatisfiable without the anchor at ${messages.length} entries`);
   return messages.filter((_, i) => !drop.has(i));
 }
 
@@ -482,9 +496,12 @@ function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverT
  * exit is the serialized byte length). The FLOOR ANCHOR — the complete
  * pair with the MAXIMUM serverTime — is never evicted: non-anchor keyed
  * entries go first (oldest in array order), keyless entries only when no
- * non-anchor keyed message remains. Degenerate exception: when the anchor
- * is the only eviction candidate left, it goes — the degrade path already
- * covers total loss.
+ * non-anchor keyed message remains. INVARIANT (riding 2): the byte loop
+ * calls this only while MORE THAN ONE message remains, so a non-anchor
+ * candidate always exists — the anchor-evicting fallback is gone; a
+ * future call-site edit that breaks the guard fails the invariant throw
+ * (surfacing through the store's internal catch as a visible degrade)
+ * rather than silently evicting the floor anchor.
  */
 function evictOneByReplayability<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): T[] {
   const anchor = floorAnchorIndex(messages);
@@ -495,7 +512,7 @@ function evictOneByReplayability<T extends Pick<ChatMessage, "serverMessageId" |
   for (let i = 0; i < messages.length && drop === -1; i++) {
     if (i !== anchor && !isCompleteBridgePair(messages[i]!)) drop = i;
   }
-  if (drop === -1) drop = anchor === -1 ? 0 : anchor;
+  if (drop === -1) throw new Error("evictOneByReplayability invariant violated: no non-anchor candidate — the byte loop's length guard was broken");
   return [...messages.slice(0, drop), ...messages.slice(drop + 1)];
 }
 

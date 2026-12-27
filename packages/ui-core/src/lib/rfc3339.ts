@@ -124,3 +124,26 @@ export function isValidRFC3339Timestamp(value: string): boolean {
   }
   return true;
 }
+
+/** The sub-millisecond fraction of an RFC3339 time, compared DIGIT-WISE
+ * (CodeRabbit + fresh-eyes): RFC3339 permits arbitrary fraction digits, so
+ * a fixed-width numeric conversion mis-compares beyond 9 digits
+ * (.0000000001 would equal .000000001). Padding both digit strings to the
+ * LONGER length and comparing lexically is exact for digit-only strings of
+ * equal length. Only called for times equal at whole milliseconds.
+ * #466 (riding 3): shared by useChat's resync floor and the store's
+ * floorAnchorIndex — ONE comparator, no private copies. */
+export function compareTimeFractions(a: string, b: string): number {
+  const fractionDigits = (time: string): string => {
+    const match = /\.(\d+)/.exec(time);
+    return match ? match[1]! : "0";
+  };
+  const fa = fractionDigits(a);
+  const fb = fractionDigits(b);
+  const width = Math.max(fa.length, fb.length);
+  const pa = fa.padEnd(width, "0");
+  const pb = fb.padEnd(width, "0");
+  if (pa < pb) return -1;
+  if (pa > pb) return 1;
+  return 0;
+}
