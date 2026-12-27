@@ -144,6 +144,19 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
     expect(oneWay.exchanges).toHaveLength(2);
     expect(oneWay.exchanges.find((e) => e.answer !== undefined)).toMatchObject({ answer: "scaled to 3", question: undefined });
     expect(oneWay.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "what changed?" });
+
+    // Near-miss (OCR ensemble probe, probe-verified localeCompare −1):
+    // case-variant DISTINCT malformed strings do not collate equal under
+    // the default collation — the string order stays one-way, so the
+    // answer-precedes-query case pairs and the reverse would not.
+    const caseVariant = projectFollowupTranscript([
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "NOT-A-TIMESTAMP", question: undefined, answer: "scaled to 3" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "not-a-timestamp", question: "what changed?" }),
+    ]);
+    expect(caseVariant).toEqual({
+      status: "ready",
+      exchanges: [expect.objectContaining({ question: "what changed?", answer: "scaled to 3" })],
+    });
   });
 
   it("Grounded round-11 (O5): the bare \"apifrontend.followup.\" (empty suffix) is NOT a family member — absent, never family", () => {
