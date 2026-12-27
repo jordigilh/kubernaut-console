@@ -70,3 +70,24 @@ test("IT-CONSOLE-469-03: nothing landing within the combined window abstains fal
   await page.setContent("<!DOCTYPE html><html><body></body></html>");
   await expect(await assertApprovalGateReachable(page, 2_000)).toBe(false);
 });
+
+test("IT-CONSOLE-469-04: an Approve card landing 0.5s before the budget is caught — the probe's final check runs at its deadline", async ({ page }) => {
+  // Boundary probe demanded by the review finding: with 1s poll spacing, a
+  // poll-only wait stops one interval before its deadline and misses a card
+  // landing in that final interval — the helper would return `false` before
+  // the caller's requested timeout elapsed (a requested gate misread as
+  // auto-approve). The poll loop must perform a final check at the deadline.
+  await page.setContent("<!DOCTYPE html><html><body></body></html>");
+  await page.evaluate(
+    ({ ms, text }) => {
+      setTimeout(() => {
+        const button = document.createElement("button");
+        button.textContent = text;
+        document.body.appendChild(button);
+      }, ms);
+    },
+    { ms: 1_500, text: "Approve" },
+  );
+  await expect(await assertApprovalGateReachable(page, 2_000)).toBe(true);
+});
+
