@@ -408,6 +408,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // explicit array sets/clears (clearConversation resets to []), and
       // null (no restore, no abandonment yet) means undefined: preserve
       // whatever the same conversation stored.
+      // #425: the gap marker rides the same M-6 carry rule — this flush
+      // omits historyIncomplete and the store preserves the stored value.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
     });
   }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);

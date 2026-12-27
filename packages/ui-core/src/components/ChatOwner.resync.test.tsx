@@ -101,7 +101,7 @@ async function readPersistedSnapshot(): Promise<{ messages: Array<{ id?: string;
   return (await readRawPersistedSnapshot()) as { messages: Array<{ id?: string; text?: string; serverMessageId?: string; serverTime?: string }> };
 }
 
-/** Monotonic RFC3339 timestamps: HH:00:00 + i seconds, unique across any count. */
+/** Monotonic RFC3339 timestamps: HH:MM:SS advancing i seconds from the hour, unique across any count. */
 const monotonicTime = (i: number, hour = 9): string =>
   `2026-12-21T${String(hour).padStart(2, "0")}:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`;
 

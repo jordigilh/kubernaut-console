@@ -2435,9 +2435,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // across reads with different tail sizes — kubernaut#2908
           // amendment 3aeb1a76b): truncated pages stitch by exact key
           // exactly like complete pages. The cut events are the incomplete
-          // note's own — retained stamps advance the next mount's floor
-          // past them until backward paging exists (owner-dispositioned:
-          // kubernaut#2950 → #466).
+          // note's own — when the budget admits the whole tail, retained
+          // stamps advance the next mount's floor past them until backward
+          // paging exists (owner-dispositioned: kubernaut#2950 → #466);
+          // when the guard ALSO caps the tail, the strip below keeps the
+          // floor at the restored max and even the cut events stay
+          // re-fetchable.
           // Exact mode: skip events whose key the snapshot already holds
           // (stream > snapshot > tail — the snapshot's copy was
           // stream-received and wins). Pre-change mode holds NO keys (the
