@@ -3359,6 +3359,113 @@ describe("useChat", () => {
       expect(agentMsg!.alignmentVerdict!.findings).toHaveLength(1);
     });
   });
+  // #418 (R1): single-source dispatch-failure surfacing. The hook owns its
+  // stream-failure errors; a stream rejection can never overwrite a more
+  // specific error its own callbacks already surfaced (the container's
+  // generic dispatch fallback stays last-resort only).
+  // Control objective: SOC2 CC6.1 — the failure path logs before surfacing
+  // (diagnosability), and the surfaced message is the specific one.
+  describe("#418: single-source dispatch-failure surfacing", () => {
+    it("UT-CONSOLE-418-001: a stream rejection AFTER onError keeps the specific error — never the generic overwrite — and settles streaming", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onError?: (err: Error) => void;
+      }) => {
+        // The stream surfaces its own specific transport error (an
+        // un-mapped message friendlyError passes through VERBATIM, so the
+        // pin is the specific text, not a shared 5xx mapping), then the
+        // call rejects anyway (the onError-then-throw class).
+        options.onError?.(new Error("kubernaut backend exploded mid-stream"));
+        throw new Error("boom after onError");
+      });
+      const { result } = renderHook(() => useTestChat());
+      // Pre-fix (RED): the rejection escapes sendMessage; the container's
+      // catch would overwrite the honest message with the generic one.
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The SPECIFIC error stands verbatim (ensemble run1 assertion-strength:
+      // an un-mapped message, never friendlyError's generic 5xx text), and
+      // the generic fallback never appears.
+      expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
+      expect(result.current.error).not.toBe(A2A_DISPATCH_FAILED_MESSAGE);
+      expect(result.current.isStreaming).toBe(false);
+    });
+
+    it("UT-CONSOLE-418-002: a stream rejection with NOTHING surfaced surfaces the friendly error in the hook — and never restores a draft over the published bubble", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async () => {
+        throw new Error("HTTP 500: kaboom");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      expect(result.current.error).toBe("The server encountered an error. Please try again in a moment.");
+      expect(result.current.isStreaming).toBe(false);
+      // The user bubble IS the record of a dispatched send — the question is
+      // published exactly once.
+      expect(result.current.messages.filter((m) => m.role === "user" && m.text === "investigate")).toHaveLength(1);
+      // The placeholder settles — never left as a stuck streaming bubble
+      // (OCR round-3 LOW 95416814624c242f): a contentless placeholder
+      // carries the honest not-delivered note.
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+      expect(agent?.text).toBe("The message was not delivered.");
+    });
+
+    it("UT-CONSOLE-418-006: a degraded connection indication survives the unexpected-rejection settle (A1.4)", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onConnectionLost?: () => void;
+      }) => {
+        // The stream reports a degraded status, then rejects with nothing
+        // else surfaced.
+        options.onConnectionLost?.();
+        throw new Error("boom after lost");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      expect(result.current.error).toBe("boom after lost");
+      expect(result.current.isStreaming).toBe(false);
+      // The "lost" indication the stream surfaced SURVIVES the settle — the
+      // catch must not reset it to "idle" (the degraded flag guards it).
+      expect(result.current.connectionStatus).toBe("lost");
+    });
+
+    it("UT-CONSOLE-418-005 (OCR round-1 HIGH 2f834618290448e0): a malformed-payload error followed by a stream rejection settles streaming — never a stuck streaming bubble", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onEvent?: (event: unknown) => void;
+      }) => {
+        // A malformed approval_request surfaces its specific error mid-stream
+        // (sets the surfaced flag WITHOUT settling streaming)...
+        options.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx",
+          status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "{\"bogus\":1}" }] } },
+          metadata: { type: "approval_request", rr_id: "rr-test-001" },
+        });
+        // ...then the stream rejects.
+        throw new Error("boom after malformed");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The SPECIFIC malformed-approval error stands — no generic overwrite.
+      expect(result.current.error).toBe("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
+      // The settle: streaming state can never be left latched by the
+      // surfaced-flag early return.
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+    });
+  });
+
 });
 
 describe("useChat #402 keyed merge (D4)", () => {
@@ -3754,89 +3861,5 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(entryB!.verificationSteps).toBeUndefined();
   });
 
-});
-// #418 (R1): single-source dispatch-failure surfacing. The hook owns its
-// stream-failure errors; a stream rejection can never overwrite a more
-// specific error its own callbacks already surfaced (the container's
-// generic dispatch fallback stays last-resort only).
-// Control objective: SOC2 CC6.1 — the failure path logs before surfacing
-// (diagnosability), and the surfaced message is the specific one.
-describe("#418: single-source dispatch-failure surfacing", () => {
-  it("UT-CONSOLE-418-001: a stream rejection AFTER onError keeps the specific error — never the generic overwrite — and settles streaming", async () => {
-    vi.useRealTimers();
-    vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
-      onError?: (err: Error) => void;
-    }) => {
-      // The stream surfaces its own specific transport error (an
-      // un-mapped message friendlyError passes through VERBATIM, so the
-      // pin is the specific text, not a shared 5xx mapping), then the
-      // call rejects anyway (the onError-then-throw class).
-      options.onError?.(new Error("kubernaut backend exploded mid-stream"));
-      throw new Error("boom after onError");
-    });
-    const { result } = renderHook(() => useTestChat());
-    // Pre-fix (RED): the rejection escapes sendMessage; the container's
-    // catch would overwrite the honest message with the generic one.
-    let dispatched: boolean | undefined;
-    await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
-    expect(dispatched).toBe(true);
-    // The SPECIFIC error stands verbatim (ensemble run1 assertion-strength:
-    // an un-mapped message, never friendlyError's generic 5xx text), and
-    // the generic fallback never appears.
-    expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
-    expect(result.current.error).not.toBe(A2A_DISPATCH_FAILED_MESSAGE);
-    expect(result.current.isStreaming).toBe(false);
-  });
 
-  it("UT-CONSOLE-418-002: a stream rejection with NOTHING surfaced surfaces the friendly error in the hook — and never restores a draft over the published bubble", async () => {
-    vi.useRealTimers();
-    vi.mocked(streamA2A).mockImplementationOnce(async () => {
-      throw new Error("HTTP 500: kaboom");
-    });
-    const { result } = renderHook(() => useTestChat());
-    let dispatched: boolean | undefined;
-    await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
-    expect(dispatched).toBe(true);
-    expect(result.current.error).toBe("The server encountered an error. Please try again in a moment.");
-    expect(result.current.isStreaming).toBe(false);
-    // The user bubble IS the record of a dispatched send — the question is
-    // published exactly once.
-    expect(result.current.messages.filter((m) => m.role === "user" && m.text === "investigate")).toHaveLength(1);
-    // The placeholder settles — never left as a stuck streaming bubble
-    // (OCR round-3 LOW 95416814624c242f): a contentless placeholder
-    // carries the honest not-delivered note.
-    const agent = result.current.messages.find((m) => m.role === "agent");
-    expect(agent?.isStreaming).toBe(false);
-    expect(agent?.text).toBe("The message was not delivered.");
-  });
-
-  it("UT-CONSOLE-418-005 (OCR round-1 HIGH 2f834618290448e0): a malformed-payload error followed by a stream rejection settles streaming — never a stuck streaming bubble", async () => {
-    vi.useRealTimers();
-    vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
-      onEvent?: (event: unknown) => void;
-    }) => {
-      // A malformed approval_request surfaces its specific error mid-stream
-      // (sets the surfaced flag WITHOUT settling streaming)...
-      options.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "{\"bogus\":1}" }] } },
-        metadata: { type: "approval_request", rr_id: "rr-test-001" },
-      });
-      // ...then the stream rejects.
-      throw new Error("boom after malformed");
-    });
-    const { result } = renderHook(() => useTestChat());
-    let dispatched: boolean | undefined;
-    await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
-    expect(dispatched).toBe(true);
-    // The SPECIFIC malformed-approval error stands — no generic overwrite.
-    expect(result.current.error).toBe("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
-    // The settle: streaming state can never be left latched by the
-    // surfaced-flag early return.
-    expect(result.current.isStreaming).toBe(false);
-    const agent = result.current.messages.find((m) => m.role === "agent");
-    expect(agent?.isStreaming).toBe(false);
-  });
 });
