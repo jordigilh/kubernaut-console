@@ -597,10 +597,11 @@ it("IT-CONSOLE-425-001: a truncated page whose keys are ALL known is zero-delta 
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   const persisted001 = await readRawPersistedSnapshot();
   expect((persisted001.messages as Array<{ resyncMarker?: boolean }>).some((m) => m.resyncMarker === true)).toBe(false);
-  // The zero-delta marker persistence (the persist effect's flag dep): no
-  // message changed in this merge, so WITHOUT historyIncomplete in the
-  // deps the save would never fire and the marker would be lost.
-  expect(persisted001.historyIncomplete).toBe(true);
+  // #466: the zero-delta walk-failure sets NO sticky marker — nothing
+  // merged, nothing was buried, so there is no permanent gap to note; the
+  // per-mount truncated outcome renders instead (IT-CONSOLE-466-003d's
+  // companion arm: the appended condition of the marker gate).
+  expect(persisted001.historyIncomplete).toBeUndefined();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
 });
 

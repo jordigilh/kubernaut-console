@@ -118,7 +118,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
     [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete, historyIncompleteRef } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -408,9 +408,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // explicit array sets/clears (clearConversation resets to []), and
       // null (no restore, no abandonment yet) means undefined: preserve
       // whatever the same conversation stored.
-      // The gap marker rides the same M-6 carry rule — this flush
-      // omits historyIncomplete and the store preserves the stored value.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
+      // #466 (riding 1): the gap marker rides its SYNCHRONOUS ref — an
+      // explicit pass, never the omit-carry. The useChat save effect
+      // skips while a stream is live, so this flush can be the last write
+      // before a tab close; omitting here would persist the stale stored
+      // value while the stamped walk appends advance the next floor —
+      // burial without a note. The ref seeds from the restore, so a
+      // stored marker is never wrongly cleared.
+      historyIncomplete: historyIncompleteRef.current,
     });
   }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one

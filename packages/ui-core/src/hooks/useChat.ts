@@ -644,6 +644,12 @@ const RESYNC_TAIL_RETRY = Math.max(TAIL_MIN, Math.trunc(RESYNC_TAIL_DEFAULT / 2)
 /** Exported for the IT cells that pin the retry read's tail (gate round:
  * the tests' hardcoded literals duplicated the pinned value). */
 export { RESYNC_TAIL_RETRY };
+/** #466: the walk's page bound — total pages per resync (first read + walked
+ * pages). A non-progressing or pathological server cannot loop the resync;
+ * a walk that legitimately needs more exits as a failure (Option A: the
+ * un-walked remainder is buried and the marker notes it). Exported for the
+ * IT cell that pins the bounded fetch count. */
+export const RESYNC_WALK_MAX_PAGES = 25;
 const RESYNC_OVERLAP_TEXT = "Recorded progress could not be merged while a message was being sent. Reload to resync.";
 const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last viewed (resynced from the server; not a live replay).";
 const RESYNC_UNAVAILABLE_TEXT = "The recorded progress for this conversation could not be loaded.";
@@ -2296,6 +2302,93 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
           if (controller.signal.aborted) return;
         }
+        // EVICTION GUARD budget (#447 review; hoisted pre-walk — the walk's
+        // budget shortcut needs it): the append is bounded to the cap budget
+        // the pre-existing entries leave, so one restore can never evict
+        // every original entry and the seam marker. Server content is
+        // RE-READABLE; evicted browser-only content is not — the asymmetry
+        // the guard enforces. The fences guarantee the projection at merge
+        // equals `restored.messages`, so the budget derives from the
+        // restored snapshot. Overflow drops the OLDEST appended events (the
+        // newest content renders) and forces the truncated outcome; the
+        // strip in the updater keeps the dropped part re-fetchable.
+        // Pre-change descent is bounded by the walk's budget shortcut
+        // (below) — retained stamps arm mode escalation after the first
+        // save.
+        const evictionGuardBudget = Math.max(0, CHAT_HISTORY_MAX_MESSAGES - restored.messages.length);
+        const appendBudget = Math.max(0, evictionGuardBudget - 1); // the seam marker's slot
+        const seenOutside = exact
+          ? new Set(restored.messages.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
+          : undefined;
+        // #466: THE BACKWARD WALK (kubernaut#2952). A truncated page's
+        // window-cut events sit strictly below its oldest stored position,
+        // reachable only through the cursor. The walk collects pages
+        // (cursor = each page's FIRST wire event — the spec's bound is
+        // positional and pages are contiguous stored windows, so any
+        // in-page pick loses nothing) until complete/empty, then merges
+        // ONCE below. Walk pages have their OWN exits: every non-complete
+        // exit (404 not_found — restart/retention, the honest limit;
+        // unavailable after the per-page one-shot smaller-tail retry;
+        // forbidden; partial; stale; the page cap; the no-progress guard)
+        // is a WALK FAILURE (Option A, owner ruling 2026-12-27): the merged
+        // stamps bury the un-walked remainder below the next mount's floor
+        // and the marker notes it. The abort check PRECEDES the unavailable
+        // classification (an unmount/rotation abort is a cancellation,
+        // never a note).
+        let finalResult = result;
+        let walkFailed = false;
+        // Cross-page dedupe: a re-serving page (skewed cursor, no-progress
+        // server) can repeat an already-collected event — the adapter only
+        // dedupes WITHIN one page. The set is keyed by messageId; identical
+        // ids name the identical event, so the first copy wins.
+        const collectedIds = new Set<string>((result.events ?? []).map((ev) => ev.messageId));
+        const collected: SessionTranscriptEvent[] = [...(result.events ?? [])];
+        if (result.status === "ready" && result.completeness === "truncated") {
+          let pages = 1;
+          let previousCursor: string | undefined;
+          while (finalResult.completeness === "truncated" && pages < RESYNC_WALK_MAX_PAGES) {
+            // Budget shortcut (checked BEFORE fetching): nothing beyond the
+            // budget can merge; the capped arm (strip, no marker) owns this
+            // exit, and a pointless fetch wastes the walk.
+            const unknownSoFar = seenOutside ? collected.filter((ev) => !seenOutside.has(ev.messageId)).length : collected.length;
+            if (unknownSoFar > appendBudget) { walkFailed = true; break; }
+            const cursor = (finalResult.events ?? [])[0]?.messageId;
+            if (cursor === undefined || cursor === previousCursor) { walkFailed = true; break; }
+            previousCursor = cursor;
+            if (controller.signal.aborted) return;
+            if (!commitFenceHolds()) return;
+            let page = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_DEFAULT, cursor, signal: controller.signal });
+            if (controller.signal.aborted) return;
+            if (page.status === "unavailable" && page.mayRetryWithSmallerTail === true) {
+              if (!commitFenceHolds()) return;
+              page = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, cursor, signal: controller.signal });
+              if (controller.signal.aborted) return;
+            }
+            pages += 1; // a retried page counts ONCE against the cap
+            if ((page.status === "ready" || page.status === "empty") && page.sessionId !== sessionId) {
+              // The echo fence fails the WHOLE read closed (gate round):
+              // nothing merges off a page that names another session.
+              settled = true;
+              resyncSettledRef.current = restored;
+              setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
+              return;
+            }
+            if (page.status === "ready") {
+              for (const ev of page.events ?? []) {
+                if (collectedIds.has(ev.messageId)) continue;
+                collectedIds.add(ev.messageId);
+                collected.push(ev);
+              }
+              finalResult = page;
+              if (page.completeness !== "truncated") break; // walk complete
+              continue;
+            }
+            if (page.status === "empty") { finalResult = page; break; } // empty = complete per the adapter
+            walkFailed = true;
+            break;
+          }
+          if (finalResult.completeness === "truncated" && pages >= RESYNC_WALK_MAX_PAGES) walkFailed = true;
+        }
         settled = true;
         resyncSettledRef.current = restored;
         // The session-id fence closes the automatic-rotation gap (resetContext
@@ -2389,34 +2482,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         }
         // D5 ordering: parsed time ascending, messageId tie-break (the spec
         // does not guarantee in-page ordering; the seam marker needs a
-        // well-defined boundary).
-        const ordered = [...(result.events ?? [])].sort(compareTranscriptEvents);
-        // EVICTION GUARD (CodeRabbit Major, #447 review): the resync must
-        // never EVICT pre-existing browser-only history. The store's count
-        // cap bounds the save to CHAT_HISTORY_MAX_MESSAGES entries, so an
-        // unbounded tail append (a full tail is the cap itself) would
-        // let one ordinary restore evict every original entry and the seam
-        // marker — including the last bridge pair — and repeated pre-change
-        // tails (a pre-change snapshot carries no read floor, so its
-        // appends displace originals every mount — retained stamps arm
-        // mode escalation only after the first save) would
-        // displace originals without advancing the saved read
-        // floor. Server content is RE-READABLE; evicted browser-only
-        // content is not — the asymmetry the guard enforces. The append is
-        // bounded to the cap budget the pre-existing entries leave: the
-        // fences above guarantee the projection at commit equals
-        // `restored.messages` (no send — the epoch fence; no rotation —
-        // the session-id fence; no clear — the generation fence;
-        // StrictMode aborts the first run), so the budget derives from the
-        // restored snapshot. Overflow drops the OLDEST appended events (the
-        // newest tail content renders) and forces the truncated outcome —
-        // the honest "some earlier progress isn't shown" note; a later
-        // read reaches the dropped part again.
-        const evictionGuardBudget = Math.max(0, CHAT_HISTORY_MAX_MESSAGES - restored.messages.length);
-        const appendBudget = Math.max(0, evictionGuardBudget - 1); // the seam marker's slot
-        const seenOutside = exact
-          ? new Set(restored.messages.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
-          : undefined;
+        // well-defined boundary). The walk's collected pages sort GLOBALLY —
+        // the merge is one atomic window, not per-page appends.
+        const ordered = [...collected].sort(compareTranscriptEvents);
+        // #466: tailCapped is recomputed over the COLLECTED walk set (never
+        // a stale per-page count); this outside proxy drives the outcome and
+        // the marker gate below — the in-updater unknown never crosses the
+        // PURE-updater boundary.
         const unknownOutside = seenOutside ? ordered.filter((ev) => !seenOutside.has(ev.messageId)) : ordered;
         const tailCapped = unknownOutside.length > appendBudget;
         // PURE-updater discipline (gate finding: nextId() mutates a ref —
@@ -2439,13 +2511,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // A truncated page's message_ids are genuine identities (stable
           // across reads with different tail sizes per the upstream spec
           // amendment): truncated pages stitch by exact key
-          // exactly like complete pages. The cut events are the incomplete
-          // note's own — when the budget admits the whole tail, retained
-          // stamps advance the next mount's floor past them until backward
-          // paging exists (owner-dispositioned, ticketed upstream);
-          // when the guard ALSO caps the tail, the strip below keeps the
-          // floor at the restored max and even the cut events stay
-          // re-fetchable.
+          // exactly like complete pages. The walk recovers the cut events
+          // in-mount; only a FAILED walk leaves them buried (the marker's
+          // own, set at the outcome site below). When the guard caps the
+          // tail, the strip below keeps the floor at the restored max and
+          // even the withheld events stay re-fetchable.
           // Exact mode: skip events whose key the snapshot already holds
           // (stream > snapshot > tail — the snapshot's copy was
           // stream-received and wins). Pre-change mode holds NO keys (the
@@ -2505,13 +2575,18 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // truncated rendering — some recorded progress isn't shown (the
         // OLDEST tail part was withheld to protect browser-only history),
         // and a later read reaches the dropped part again.
-        setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(result, exact));
-        // Only a SERVER-CUT page leaves a permanent gap. Local
-        // withholding alone never sets the sticky marker (the strip keeps
-        // the floor, the events stay re-fetchable) — but a server-cut page
-        // sets it even when the tail is ALSO capped (the cut is permanent
-        // regardless of the cap).
-        if (result.completeness === "truncated") setHistoryIncomplete(true);
+        setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(finalResult, exact));
+        // #466 (Option A, owner ruling 2026-12-27): only a FAILED walk
+        // leaves a permanent gap — its retained stamps bury the un-walked
+        // remainder below the next mount's floor (the after floor composes
+        // before the cursor, so no later read can reach it), and the marker
+        // is the honest standing note. Gated: the merge appended (the
+        // outside proxy — nothing merged buries nothing) and the tail was
+        // not capped (the strip kept the floor, so the withheld events stay
+        // re-fetchable; the per-mount note renders instead). The R5
+        // send-interleave window can diverge this gate in both directions;
+        // bounded, carried as an extension of the standing R5 residual.
+        if (walkFailed && !tailCapped && unknownOutside.length > 0) setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
         // surface as the honest unavailable note, never an unhandled
@@ -2576,5 +2651,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     resyncOutcome,
     /** The sticky unresolved-gap marker — the incomplete note renders from it across remounts. */
     historyIncomplete,
+    /** #466 (riding 1): the marker's SYNCHRONOUS authority (updated in-setter,
+     * seeded from the restore, the automatic save's existing input) — read by
+     * the container's unload flush so a tab closed mid-stream never persists
+     * the stale stored value. */
+    historyIncompleteRef,
   };
 }
