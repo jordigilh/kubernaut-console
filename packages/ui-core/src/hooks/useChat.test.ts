@@ -3800,5 +3800,35 @@ describe("useChat #402 keyed merge (D4)", () => {
       const agent = result.current.messages.find((m) => m.role === "agent");
       expect(agent?.isStreaming).toBe(false);
     });
+
+    it("UT-CONSOLE-418-005 (OCR round-1 HIGH 2f834618290448e0): a malformed-payload error followed by a stream rejection settles streaming — never a stuck streaming bubble", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onEvent?: (event: unknown) => void;
+      }) => {
+        // A malformed approval_request surfaces its specific error mid-stream
+        // (sets the surfaced flag WITHOUT settling streaming)...
+        options.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx",
+          status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "{\"bogus\":1}" }] } },
+          metadata: { type: "approval_request", rr_id: "rr-test-001" },
+        });
+        // ...then the stream rejects.
+        throw new Error("boom after malformed");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The SPECIFIC malformed-approval error stands — no generic overwrite.
+      expect(result.current.error).toBe("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
+      // The settle: streaming state can never be left latched by the
+      // surfaced-flag early return.
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+    });
   });
 });

@@ -2132,13 +2132,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         setConnectionStatus("idle");
       },
       onConnectionLost: () => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+        // OCR round-1 MED 6670d7ad7f64e4f1 (sibling sweep): all five stream
+        // callbacks share the abort fence — a superseded/cancelled send's
+        // late degraded indication must not clobber its successor's status.
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
         if (terminalReceivedRef.current) return;
         connectionDegraded = true;
         setConnectionStatus("lost");
       },
       onReconnecting: () => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
         if (terminalReceivedRef.current) return;
         connectionDegraded = true;
         setConnectionStatus("reconnecting");
@@ -2164,13 +2167,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // settles via its own ownership logic, never here.
       if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
       console.error("a2a stream dispatch failed", err);
-      // A specific error already surfaced (and settled streaming): it stands.
+      // A specific error already surfaced: it stands, and the settle below
+      // guarantees the streaming state cannot be left latched.
       if (streamErrorSurfaced) {
+        // OCR round-1 HIGH 2f834618290448e0: the malformed-payload sites
+        // surface WITHOUT settling — settle here unconditionally so the
+        // streaming state can never be left latched regardless of which
+        // site set the flag (idempotent for onError, which already settled).
+        updateAgent({ isStreaming: false });
+        setIsStreamingTracked(false);
         // #418 (adversarial finding 2): a mid-stream surfaced error (the
         // malformed-payload sites) can die with the in-flight status still
-        // "connected" — settle it; onError already set idle (no-op), and
-        // onStreamInterrupted's "interrupted" cannot reach here (the stream
-        // returns normally after it).
+        // "connected" — settle it; onStreamInterrupted's "interrupted"
+        // cannot reach here (the stream returns normally after it).
         if (!connectionDegraded) setConnectionStatus("idle");
         return true;
       }
