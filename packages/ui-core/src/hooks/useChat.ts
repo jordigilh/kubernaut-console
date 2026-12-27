@@ -2152,6 +2152,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // post-publication failures never reject to the container's generic
     // dispatch fallback (which would restore the draft over the published
     // user bubble).
+    // #418 (ensemble-8 MED 2/4): ONE settle for the stream-failure paths —
+    // onError and both catch arms share it so they cannot drift (OCR round-1
+    // HIGH 2f834618290448e0: the malformed-payload sites surface WITHOUT
+    // settling — settle unconditionally; a degraded indication the stream
+    // already surfaced survives the settle, A1.4 — now guarded in onError
+    // too, closing the sibling gap).
+    const settleStreamFailure = (): void => {
+      updateAgent({ isStreaming: false });
+      // OCR round-3 LOW 95416814624c242f: a contentless placeholder renders
+      // an honest not-delivered note (mirrors the follow-up branch's
+      // finally); existing content stands.
+      noteContentless(A2A_NOT_DELIVERED_MESSAGE);
+      setIsStreamingTracked(false);
+      if (!connectionDegraded) setConnectionStatus("idle");
+    };
+
     try {
       await streamA2A(request, {
         baseUrl: configCtx?.backendUrl,
@@ -2173,12 +2189,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // #418: specific error surfaced — the catch below must not overwrite it.
           streamErrorSurfaced = true;
           setError(friendlyError(err.message));
-          updateAgent({ isStreaming: false });
-          // Ensemble 3 run3 (honesty symmetry): a contentless placeholder
-          // carries the not-delivered note; existing content stands.
-          noteContentless(A2A_NOT_DELIVERED_MESSAGE);
-          setIsStreamingTracked(false);
-          setConnectionStatus("idle");
+          settleStreamFailure();
         },
         onComplete: () => {
           // #418 (adversarial finding 1): the abort fence mirrors the catch —
@@ -2213,9 +2224,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // preserve it like lost/reconnecting.
           connectionDegraded = true;
           setConnectionStatus("interrupted");
+          // Ensemble-8 MED 2/4: the interrupted banner is the single surface
+          // for this ambiguous state (the investigation may still be running
+          // server-side) — NO not-delivered note on the placeholder, which
+          // would contradict it; the settle below marks delivery only.
           setError(STREAM_INTERRUPTED_MESSAGE);
           updateAgent({ isStreaming: false });
-          noteContentless(A2A_NOT_DELIVERED_MESSAGE);
           setIsStreamingTracked(false);
         },
         isCurrent: () => (authCtx?.lifecycle?.isCurrent() ?? true) && isCurrentConversation(),
@@ -2234,20 +2248,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // settles via its own ownership logic, never here.
       if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
       console.error("a2a stream dispatch failed", err);
-      // OCR round-2 LOW 642f0a5127e66d60: ONE settle for both catch arms so
-      // they cannot drift (OCR round-1 HIGH 2f834618290448e0: the
-      // malformed-payload sites surface WITHOUT settling — settle
-      // unconditionally, idempotent for onError; a degraded indication the
-      // stream already surfaced survives the settle).
-      const settleStreamFailure = (): void => {
-        updateAgent({ isStreaming: false });
-        // OCR round-3 LOW 95416814624c242f: a contentless placeholder renders
-        // an honest not-delivered note (mirrors the follow-up branch's
-        // finally); existing content stands.
-        noteContentless(A2A_NOT_DELIVERED_MESSAGE);
-        setIsStreamingTracked(false);
-        if (!connectionDegraded) setConnectionStatus("idle");
-      };
       // A specific error already surfaced: it stands, and the settle
       // guarantees the streaming state cannot be left latched.
       if (streamErrorSurfaced) {

@@ -3418,20 +3418,24 @@ describe("useChat", () => {
       vi.useRealTimers();
       vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
         onConnectionLost?: () => void;
+        onError?: (err: Error) => void;
       }) => {
-        // The stream reports a degraded status, then rejects with nothing
-        // else surfaced.
+        // The stream reports a degraded status, then surfaces its own
+        // specific error (onError's settle must respect the degraded flag —
+        // ensemble-8 MED 2/4), then rejects with the flag set.
         options.onConnectionLost?.();
+        options.onError?.(new Error("kubernaut backend exploded mid-stream"));
         throw new Error("boom after lost");
       });
       const { result } = renderHook(() => useTestChat());
       let dispatched: boolean | undefined;
       await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
       expect(dispatched).toBe(true);
-      expect(result.current.error).toBe("boom after lost");
+      // The SPECIFIC error stands.
+      expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
       expect(result.current.isStreaming).toBe(false);
-      // The "lost" indication the stream surfaced SURVIVES the settle — the
-      // catch must not reset it to "idle" (the degraded flag guards it).
+      // The "lost" indication the stream surfaced SURVIVES both the onError
+      // settle and the catch's settle — never reset to "idle" (A1.4).
       expect(result.current.connectionStatus).toBe("lost");
     });
 
