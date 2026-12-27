@@ -47,13 +47,13 @@ const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Blocked: "failed", Completed: "complete", Failed: "failed", TimedOut: "timed_out", Skipped: "complete", Cancelled: "complete",
 };
 
-// #475 (OCR round-8): the approval-decision dispatch's tri-state result —
+//  the approval-decision dispatch's tri-state result —
 // shared verbatim by dispatchApprovalDecision and submitApprovalDecision
 // (the wrapper), so the widened shape (round + markerId) is declared once.
 // Layer split on `false`: at the DISPATCH level it means "provably did not
 // record" (binding-refresh failure, pre-execution refusal); at the HANDLER
 // level (what ApprovalCard consumes) it ALSO covers a stale-round success
-// (#475: recorded server-side, but the latch must release so the re-armed
+// ( recorded server-side, but the latch must release so the re-armed
 // round stays decidable).
 type ApprovalDecisionResult = false | {
   res: Awaited<ReturnType<typeof callMcpTool>>;
@@ -570,7 +570,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // or a live approval_request_resolved event) is newer and still decides
   // the card.
   const [sideCardReadObservedResolution, setSideCardReadObservedResolution] = useState<{ name: string; resolution: ApprovalResolution | undefined } | null>(null);
-  // #475: per-RAR approval-round sequence — EXACT-STRING keyed by the
+  //  per-RAR approval-round sequence — EXACT-STRING keyed by the
   // read's canonical name (never matchesRarName: a bare/qualified spelling
   // pair would fork one RAR into two round sequences). Incremented at
   // every fresh read landing that freezes read-observed resolution; the
@@ -599,7 +599,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // conversation-generation fence in dispatchApprovalDecision is
       // LOAD-BEARING for the round numbers this map reuses after the
       // reset: a stale cross-conversation response is discarded there
-      // before any handler can stamp (adversarial review #475 finding 3).
+      // before any handler can stamp.
       approvalRoundByRarRef.current = {};
       // The new conversation owes no side card.
       setSideCardApproval(null);
@@ -1580,12 +1580,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // `submitted` latch.
   const dispatchApprovalDecision = useCallback(
     async (rarName: string, decision: "Approved" | "Rejected", reason: string): Promise<ApprovalDecisionResult> => {
-      // Approval refusal-latch follow-up to CodeRabbit 4973276697: at THIS
+      // at THIS
       // dispatch level `false` comes only from paths that provably did NOT
       // record a decision (read-only restore, missing/stale
       // reviewed-content binding, a DEFINITIVE server-side rejection), so
       // the caller may release the card's `submitted` latch. The card's
-      // ACCEPTANCE signal is the HANDLERS' return (round-guarded per #475 —
+      // ACCEPTANCE signal is the HANDLERS' return (round-guarded per the approval-round guard —
       // see the ApprovalDecisionResult layer-split note); this dispatch
       // `false` is one of its two sources. Transport/parse failures with an
       // unknown outcome (the
@@ -1635,7 +1635,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // Nothing was sent — the card must stay decidable.
         return false;
       }
-      // #475: capture the dispatch round and the NEWEST marker for this
+      //  capture the dispatch round and the NEWEST marker for this
       // RAR at dispatch time. The success handlers guard their stamping on
       // this round: a fresh same-RAR read landing inside the response's
       // latency window starts a NEW round, and an older round's response
@@ -1753,7 +1753,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
       // Confirmed success: the RAR-scoped result survives investigation
       // drift; sameInvestigation tells the callers whether the LOCAL phase
-      // flip may still apply. #475: round + dispatched-marker id ride along
+      // flip may still apply.  round + dispatched-marker id ride along
       // so the handlers can guard the stamp on the dispatch round.
       return { res, sameInvestigation, round: dispatchedRound, markerId: dispatchedMarkerId };
     },
@@ -1797,7 +1797,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // notice ("No decision was sent/recorded…") is displayed clears its own
   // notice — the prefix-gated functional update preserves unrelated and
   // newer errors, and the sameInvestigation + RAR gates keep an older
-  // approval from clearing a newer investigation's error. #475 (ensemble):
+  // approval from clearing a newer investigation's error. 
   // the CALLERS additionally round-guard the clear (same-name rounds share
   // the RAR-keyed notice ref — a stale round's success must not clear the
   // fresh round's notice). Known residuals (deliberate): a notice set
@@ -1812,22 +1812,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     setError((prev) => (isApprovalRecoveryNotice(prev) ? null : prev));
   }, [setError]);
 
-  // #475: round-guarded resolution stamping, shared by both success
+  //  round-guarded resolution stamping, shared by both success
   // handlers. Round UNCHANGED since dispatch: stamp every matching marker
   // (the 4962342051 RAR-scoped retained-marker contract). Round CHANGED (a
   // fresh same-RAR read landed inside the response's latency window):
   // stamp ONLY the dispatch-time marker, and only when it is no longer the
-  // newest matching marker (a later-turn re-arm minted a round-2 marker —
-  // round 1's marker keeps its own resolution). When the captured marker
+  // newest matching marker (a later-turn re-arm minted a re-armed-round marker —
+  // the prior round's marker keeps its own resolution). When the captured marker
   // IS still the newest (same-turn re-arm converged onto the shared
   // marker), skip entirely — a fresh READ defines a new round, so an older
   // round's response never resolves the newer round's marker. Residual: a
-  // round-2 marker minted by the SERVER-PUSH path (useChat's
-  // approval_request artifact) before any round-2 read lands is still
+  // re-armed-round marker minted by the SERVER-PUSH path (useChat's
+  // approval_request artifact) before any re-armed-round read lands is still
   // stamped by an unchanged-round response; the card self-heals via
   // fresh-read precedence when the read freezes the stamped resolution.
   const stampRoundGuardedResolution = useCallback((rarName: string, round: number, markerId: string | undefined, resolution: ApprovalResolution): boolean => {
-    // Two derivations BY DESIGN (OCR round-5 HIGH): setMessages is a plain
+    // Two derivations BY DESIGN: setMessages is a plain
     // useState setter — the updater is DEFERRED to render, and a fresh
     // same-RAR read freezing inside that window (ref increment) must still
     // govern the STAMP, so the updater re-derives from the ref (read-only:
@@ -1863,7 +1863,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     async (rarName: string, reason: string): Promise<boolean | undefined> => {
       const out = await submitApprovalDecision(rarName, "Approved", reason);
       // Tri-state mapping: `false` = refusal OR a stale-round success
-      // (#475 — either way the card's latch must release so the fresh
+      // ( either way the card's latch must release so the fresh
       // round stays decidable); `undefined` = in-flight guard /
       // stale-fence discard where the approve may have recorded
       // server-side (KEEP the latch).
@@ -1872,20 +1872,20 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // CodeRabbit 4962342051: RAR-scoped — a confirmed success records on
       // the matching RETAINED marker even after a newer investigation took
       // over (the map matches by the marker's ref; nothing lands on B),
-      // round-guarded per #475 above.
+      // round-guarded as above.
       const roundCurrent = stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Approved" as const, decidedBy: user.name || user.email });
-      // #475 (ensemble, run1): the notice clear is round-guarded too — the
+      //  the notice clear is round-guarded too — the
       // recovery notice is RAR-keyed and shared across same-name rounds, so
       // a stale round's success must not clear a notice the NEW round's
       // failed dispatch set. Counter-direction (accepted, symmetric to the
       // drift residual): a round-N notice whose own retry succeeds stale
       // now survives — the fresher round's read state wins.
       if (roundCurrent) clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
-      // #475 (fan-out, identity review): the ACCEPTANCE signal is
+      //  the ACCEPTANCE signal is
       // round-guarded too — `false` releases the card's `submitted` latch,
       // and a stale round's success must release it: a same-token re-arm
-      // (ApprovalCard's key name:reviewToken unchanged) keeps the round-1
-      // instance alive into round 2, where a held latch would block the
+      // (ApprovalCard's key name:reviewToken unchanged) keeps the prior-round
+      // instance alive into the re-armed round, where a held latch would block the
       // fresh round with no healing path. The decision DID record
       // server-side; the latch, not the record, is what false releases.
       // Like the decline flip, this acceptance signal uses the CALL-TIME
@@ -1908,9 +1908,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // CodeRabbit 4962342051: the resolution is RAR-scoped like Approve…
       const roundCurrent = stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Rejected" as const, decidedBy: user.name || user.email });
       // …but the LOCAL phase flip stays investigation-fenced AND
-      // round-guarded (#475): A's decline must not fail B's live
+      // round-guarded : A's decline must not fail B's live
       // conversation, and a stale round's decline must not fail a same-name
-      // re-arm's round-2 conversation (the same investigation). The flip
+      // re-arm's re-armed-round conversation (the same investigation). The flip
       // keys on the CALL-TIME derivation returned above — the freshest
       // value available to it; the stamp may take the other branch when a
       // read freezes inside the deferred-updater window (the DD's named
