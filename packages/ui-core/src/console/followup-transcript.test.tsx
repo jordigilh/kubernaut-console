@@ -86,9 +86,10 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
   });
 
   it("Grounded round-11 (O7): an UNPARSEABLE OUTCOME time fails to pair — the full two-sided degradation, never a fabricated order", () => {
-    // The malformed answer row is not provably after its query (the
-    // timeKey asymmetry note): the answer renders as an orphan exchange
-    // and the query degrades to answerNotRecorded.
+    // Grounded round-11 (O7): the answer renders as an orphan exchange
+    // and the query degrades to answerNotRecorded (the contract's
+    // single-unparseable asymmetry, followup-transcript.ts top-of-file
+    // #417 block).
     const read = projectFollowupTranscript([
       followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?" }),
       followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "not-a-timestamp", question: undefined, answer: "scaled to 3" }),
@@ -369,6 +370,22 @@ describe("UT-CONSOLE-397-020c: carried-question outcomes never consume an unrela
         expect.objectContaining({ question: "question A", answerNotRecorded: true }),
         expect.objectContaining({ question: "question B", answer: "B's answer", anchorEventId: "evt-ab" }),
       ],
+    });
+  });
+
+  it("equal-precision identical timestamps are mutually pairing-eligible (#417 contract)", () => {
+    // Identical timestamp strings: byTime returns 0 both ways, so the pair
+    // is mutually eligible — the equal-precision arm of the contract. The
+    // outcome is TEXTLESS (question: undefined) so the pairing resolves
+    // through notAfter alone, and it is listed FIRST so any predicate that
+    // leans on input or sort order (rather than the comparator) fails.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, mcpSessionId: undefined, answer: "scaled to 3", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z" }),
+    ]);
+    expect(read).toEqual({
+      status: "ready",
+      exchanges: [expect.objectContaining({ question: "what changed?", answer: "scaled to 3" })],
     });
   });
 
