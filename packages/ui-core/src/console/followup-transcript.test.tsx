@@ -86,9 +86,9 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
   });
 
   it("Grounded round-11 (O7): an UNPARSEABLE OUTCOME time fails to pair — the full two-sided degradation, never a fabricated order", () => {
-    // The malformed answer row is not provably after its query (the
-    // timeKey asymmetry note): the answer renders as an orphan exchange
-    // and the query degrades to answerNotRecorded.
+    // The answer renders as an orphan exchange and the query degrades to
+    // answerNotRecorded (the contract's single-unparseable asymmetry,
+    // followup-transcript.ts top-of-file contract block).
     const read = projectFollowupTranscript([
       followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "2026-02-01T10:00:00Z", question: "what changed?" }),
       followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "not-a-timestamp", question: undefined, answer: "scaled to 3" }),
@@ -114,6 +114,36 @@ describe("UT-CONSOLE-397-020: pairs query/answer by session binding, oldest-firs
     // drop or mis-order the exchange.
     expect(read.exchanges).toHaveLength(1);
     expect(read.exchanges[0]).toMatchObject({ question: "what changed?", answer: "scaled to 3" });
+  });
+
+  it("#417 contract: IDENTICAL unparseable strings compare equal and pair; distinct ones stay one-way (the string order is the only both-unparseable bridge)", () => {
+    // The both-unparseable arm's identical-strings boundary: byTime
+    // returns 0 both ways for the SAME malformed string, so the pair is
+    // mutually eligible WITHOUT sameInstant (which requires both
+    // parseable) — the string order itself is the bridge. The near-miss
+    // below keeps distinct unparseable strings one-way-ineligible when
+    // the string order puts the query after the outcome.
+    const paired = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "not-a-timestamp", question: "what changed?" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "not-a-timestamp", question: undefined, answer: "scaled to 3" }),
+    ]);
+    expect(paired).toEqual({
+      status: "ready",
+      exchanges: [expect.objectContaining({ question: "what changed?", answer: "scaled to 3" })],
+    });
+
+    const oneWay = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { time: "zzz-query", question: "what changed?" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { time: "aaa-answer", question: undefined, answer: "scaled to 3" }),
+    ]);
+    // String order puts the query AFTER the answer: notAfter is false
+    // (one-way), no mutual-eligibility fallback exists — the outcome
+    // renders as an orphan and the query degrades to answerNotRecorded.
+    expect(oneWay.status).toBe("ready");
+    if (oneWay.status !== "ready") return;
+    expect(oneWay.exchanges).toHaveLength(2);
+    expect(oneWay.exchanges.find((e) => e.answer !== undefined)).toMatchObject({ answer: "scaled to 3", question: undefined });
+    expect(oneWay.exchanges.find((e) => e.answerNotRecorded === true)).toMatchObject({ question: "what changed?" });
   });
 
   it("Grounded round-11 (O5): the bare \"apifrontend.followup.\" (empty suffix) is NOT a family member — absent, never family", () => {
@@ -369,6 +399,21 @@ describe("UT-CONSOLE-397-020c: carried-question outcomes never consume an unrela
         expect.objectContaining({ question: "question A", answerNotRecorded: true }),
         expect.objectContaining({ question: "question B", answer: "B's answer", anchorEventId: "evt-ab" }),
       ],
+    });
+  });
+
+  it("equal-precision identical timestamps are mutually pairing-eligible (#417 contract)", () => {
+    // Identical timestamp strings: byTime returns 0 both ways, so the pair
+    // is mutually eligible — the equal-precision arm of the contract. The
+    // outcome is TEXTLESS (question: undefined) so the pairing resolves
+    // through notAfter alone.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: undefined, mcpSessionId: undefined, answer: "scaled to 3", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z" }),
+    ]);
+    expect(read).toEqual({
+      status: "ready",
+      exchanges: [expect.objectContaining({ question: "what changed?", answer: "scaled to 3" })],
     });
   });
 

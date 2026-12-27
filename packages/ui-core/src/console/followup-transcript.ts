@@ -136,28 +136,56 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
 };
 
 /**
- * Chronological ordering key (post-implementation review, store finding 5):
- * Date.parse handles timezone offsets that lexicographic localeCompare
- * mis-orders (".500Z" sorts before "Z"). An UNPARSEABLE (NaN) time maps to
- * -Infinity: it sorts before every parseable event (key order). Grounded
- * round-11 (O7): this is ASYMMETRIC in pairing eligibility — an
- * unparseable QUERY is pairing-eligible (it precedes every outcome), but
- * an unparseable OUTCOME is not provably after its query and FAILS TO
- * PAIR (fail-closed, mirroring the fabricated-pairing guard): the answer
- * renders as an orphan exchange and the query degrades to
- * answerNotRecorded. Never fabricate a temporal order on a malformed row.
- * #442: the key computation lives per-call (see the keyMemo inside
+ * PAIRING-COMPARATOR CONTRACT (authoritative statement: docs/tests/417/IMPLEMENTATION_PLAN.md §1).
+ * Two distinct orders govern the projection; conflating them is the defect
+ * class this contract closes.
+ *
+ * byTime — the TOTAL ORDER for SORTING (display stability only): (1) numeric
+ * instant key (Date.parse; unparseable → -Infinity, sorts first — it
+ * resolves whole-millisecond ordering that lexicographic comparison
+ * mis-orders, ".500Z" before "Z"); (2) sub-millisecond fraction compared as
+ * length-padded STRINGS ("" ≡ "0" ≡ "000…", never numeric conversion —
+ * precision loss beyond ~16 significant digits made .12345678901234567Z
+ * compare EQUAL to .123456789012345670001Z); (3) localeCompare on the raw
+ * string as the final tiebreak. Rung (3) exists ONLY to make the order
+ * total: it is a string hint about display order, never a claim about
+ * temporal sequence, and must never leak into pairing eligibility — the
+ * same hazard class as the transcript read's model-supplied approval_ref
+ * hint (never authoritative identity until bound to verified decision
+ * state; tracked upstream as kubernaut issue 2908).
+ *
+ * notAfter — MUTUAL ELIGIBILITY for pairing: a query is eligible for an
+ * outcome iff the query is not chronologically after it. It derives from
+ * the byTime ladder (one comparison path, no re-implementation to drift)
+ * with ONE explicit bridge on top:
+ * - Both times parseable: eligible iff byTime(query, outcome) <= 0, PLUS
+ *   the sameInstant bridge — equal key AND equal fraction (the same
+ *   instant in any precision or lexical form, "10:00:00Z" ≡
+ *   "10:00:00.000Z") are MUTUALLY eligible regardless of rung (3), which
+ *   can order a same-instant query after its own outcome.
+ * - Exactly one time unparseable: the -Infinity key sorts first — the
+ *   unparseable side is eligible ONLY as the query. An unparseable
+ *   OUTCOME is not provably after its query and fails to pair
+ *   (fail-closed: the answer renders as an orphan exchange, the query
+ *   degrades to answerNotRecorded). Never fabricate a temporal order on a
+ *   malformed row.
+ * - Both times unparseable: ONE-WAY string order (padded fraction, then
+ *   localeCompare) — no BRIDGE-based mutual eligibility (sameInstant
+ *   requires both parseable, so two -Infinity keys must not masquerade as
+ *   the same instant), beyond what the string order itself yields for
+ *   strings it compares equal (identical strings, and any distinct
+ *   strings the localeCompare collation compares equal — collation
+ *   equality is environment-dependent and never assumed by a cell);
+ *   the -Infinity subtraction NaN never leaks into a boolean.
+ *
+ * Identity authority order (the empty-string-as-absent convention shared
+ * with the exchange-id link and the marker-payload fields): a NONEMPTY
+ * followup_exchange_id is the server's exact link and bypasses temporal
+ * eligibility entirely; ""/absent is the documented legacy shape
+ * (empty-string-as-absent) and falls to the temporal contract above.
+ * Per-call key memo: the key computation lives per-call (see the keyMemo inside
  * projectFollowupTranscript) — same semantics, each distinct timestamp
  * string parses at most once per projection.
- */
-/**
- * CodeRabbit PR #407 (r5005195362/r5008585701): sub-millisecond precision.
- * Date.parse collapses fractional seconds to whole milliseconds, and a
- * NUMERIC conversion of the digits loses precision beyond ~16 significant
- * digits — .12345678901234567Z and .123456789012345670001Z compared EQUAL
- * numerically, falling through to the lexical order which placed the LATER
- * first. The fractional digits are therefore compared as STRINGS, padded
- * to equal length ("" ≡ "0" ≡ "000…"), never converted to a number.
  */
 const fractionDigits = (time: string): string => {
   const match = /\.(\d+)/.exec(time);
@@ -252,16 +280,11 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     return key;
   };
   const isUnparseable = (time: string): boolean => !Number.isFinite(timeKey(time));
-  /**
-   * Total chronological order: numeric key, then the string-padded
-   * fraction, then the localeCompare only as the final stable tie-break
-   * (equal key AND equal fraction — semantically the same instant, so this
-   * is display stability only, never an ordering claim).
-   */
+  /** Sorting ladder per the pairing-comparator contract (top of file): key → padded-string fraction → localeCompare tie-break (totality device, no eligibility authority). */
   const byTime = (a: { time: string }, b: { time: string }): number => {
-    // OCR round-2 8f405b9: with BOTH times unparseable the -Infinity keys
-    // subtract to NaN — never let it leak into the comparator; go straight
-    // to the fraction/string order. (A single unparseable side keeps the
+    // Contract arm "both unparseable": the -Infinity keys would subtract to
+    // NaN — never let it leak into the comparator; go straight to the
+    // fraction/string order. (A single unparseable side keeps the
     // -Infinity key semantics: sorts first.)
     if (isUnparseable(a.time) && isUnparseable(b.time)) {
       return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
@@ -271,31 +294,15 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     return compareFraction(fractionDigits(a.time), fractionDigits(b.time)) || a.time.localeCompare(b.time);
   };
   /**
-   * Pairing ELIGIBILITY (CodeRabbit PR #407 round 2, r5008427466/r5008588095):
-   * a query is eligible for an outcome only when it is NOT chronologically
-   * after it. Semantically equal timestamps (equal key and fraction —
-   * "10:00:00Z" vs "10:00:00.000Z") are eligible; BOTH-unparseable times
-   * fall to the string order (the -Infinity keys would subtract to NaN,
-   * which must never leak into a boolean); a single unparseable side keeps
-   * the -Infinity key semantics above (sorts first; eligible only as the
-   * QUERY side — see the asymmetry note at timeKey, grounded round-11 O7).
-   */
-  /**
-   * OCR round-4 (medium): notAfter DERIVES from byTime — one comparison
-   * ladder, no re-implementation to drift. byTime's STRING tiebreak is a
-   * total-order device (sort stability) that must NOT leak into pairing
-   * eligibility: semantically equal instants of different precision
-   * ("...10:00:00Z" vs "...10:00:00.000Z") are MUTUALLY eligible, so
-   * notAfter adds the explicit sameInstant rule on top of the ladder.
+   * The contract's sameInstant bridge: mutual eligibility for semantically
+   * equal instants of any precision/lexical form. Requires BOTH times
+   * parseable — two unparseable strings both key -Infinity and must not
+   * masquerade as the same instant (contract arm "both unparseable").
    */
   const sameInstant = (x: string, y: string): boolean =>
-    // Grounded round-8: mutual eligibility requires BOTH times parseable —
-    // two UNPARSEABLE strings both key -Infinity and would otherwise be
-    // treated as the same instant, making them mutually eligible regardless
-    // of string order; they fall to byTime's string order instead (one-way),
-    // exactly as the adjacent ladder documents.
     Number.isFinite(timeKey(x)) && Number.isFinite(timeKey(y))
     && timeKey(x) === timeKey(y) && compareFraction(fractionDigits(x), fractionDigits(y)) === 0;
+  /** Pairing eligibility per the contract: one derivation of byTime plus the sameInstant bridge — the tiebreak never leaks. */
   const notAfter = (a: { time: string }, b: { time: string }): boolean =>
     byTime(a, b) <= 0 || sameInstant(a.time, b.time);
 
