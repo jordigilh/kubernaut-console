@@ -16,7 +16,7 @@ import { assertApprovalGateReachable } from "../live/helpers";
 // no per-test timeout, so Playwright's 30s default bounds each test and the
 // probes poll to their own deadlines — a default-budget (30s) cell would run
 // the full discrimination chain (timeout + 10s tail + 10s side-card re-probe
-// + up to three 2s disambiguation probes ≈ timeout + 26s) past the test envelope (plan §3).
+// + two 2s decided-elsewhere probes + the instant expiry check ≈ timeout + 24s) past the test envelope (plan §3).
 // Approximates the real marker's visible shape (AgentBubble.tsx renders
 // data-testid="approval-ref-marker"); only that testid is load-bearing for
 // the probes. The denial-family cells (469-01/02/03) inject no Approve

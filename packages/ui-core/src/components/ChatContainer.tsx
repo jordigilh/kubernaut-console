@@ -1412,9 +1412,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // never just the token. Used when a decision cannot be bound (no token in
   // hand) or was definitively denied for a stale binding: in both cases
   // nothing was recorded and the only way forward is a fresh read.
-  // Returns true only when the re-read succeeded and supplied a binding.
+  // Returns true only when the re-read succeeded and supplied a binding;
+  // "denied" when the re-read was permission-denied (the matching card is
+  // cleared and the access-changed notice set); false when no binding was
+  // obtained.
   const refreshApprovalBinding = useCallback(
-    async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<boolean> => {
+    async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<"denied" | boolean> => {
       // CR #8: this refresh joins the shared latest-read sequence.
       const myReadSeq = ++approvalReadSeqRef.current;
       let res: Awaited<ReturnType<typeof callMcpTool>>;
@@ -1434,18 +1437,24 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // writes nothing.
       if (myReadSeq !== approvalReadSeqRef.current) return false;
       // CR #9 parity: the refresh is a READ — a permission-denied result
-      // latches and clears the matching card exactly like the status path
-      // (a de-authorized user keeps no decision controls; the neutral
-      // notice reports the change). Any other error stays a generic
-      // no-binding result (nothing was recorded; the caller reports it).
+      // clears the matching card and reports the change exactly like the
+      // status path. The DENIAL LATCH is scoped to the CURRENT status RAR:
+      // the refresh may serve a RETAINED prior-RAR card while the current
+      // RAR's pickup is pending — a cross-RAR denial must not disarm the
+      // current RAR's watchdog (the #295 silent-miss; synthesis finding 1).
+      // Any other error stays a generic no-binding result.
       if (res.error) {
         if (isPermissionDeniedError(res.error)) {
-          setApprovalDenied(true);
+          const currentName = statusMetadata?.approval_request_name as string | undefined;
+          if (currentName !== undefined && matchesRarName(rarName, currentName)) {
+            setApprovalDenied(true);
+          }
           if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
             delete approvalReviewTokensRef.current[sideCardApproval.name];
             setSideCardApproval(null);
             setApprovalAccessRevoked(sideCardApproval.name);
           }
+          return "denied" as const;
         }
         return false;
       }
@@ -1467,7 +1476,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setApprovalAccessRevoked(null);
       return true;
     },
-    [setSideCardApproval, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution, sideCardApproval],
+    [setSideCardApproval, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution, sideCardApproval, statusMetadata],
   );
 
   // CodeRabbit 4981715923 (PR #385): a stale reviewed-content binding must
@@ -1569,9 +1578,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // was sent, so the card stays decidable (return false).
         if (!stillSameInvestigation()) return false;
         approvalNoticeRarRef.current = rarName;
-        setError(refreshed
-          ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
-          : "No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
+        if (refreshed === "denied") {
+          // Synthesis finding 2: the access-changed notice + cleared card
+          // already state the cause — the banner must not instruct the
+          // operator to re-read a request the server just refused.
+          setError("No decision was sent: your access to this approval request was denied. The decision controls have been removed.");
+        } else {
+          setError(refreshed
+            ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
+            : "No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
+        }
         // Nothing was sent — the card must stay decidable.
         return false;
       }
@@ -1630,7 +1646,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // re-read leaves the card holding the rejected token; the strip
           // is RAR-scoped so it is safe under drift. (On a successful
           // re-read the card content was already replaced.)
-          if (!refreshed) stripCardBindingToken(rarName);
+          if (refreshed !== true) stripCardBindingToken(rarName);
           // Round 15 M1 (review 6374708954): the post-refresh fence — a
           // newer investigation that started during the re-read must not
           // receive A's "No decision was recorded" banner. 4981715911: the
@@ -1640,9 +1656,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // its stale token).
           if (!stillSameInvestigation()) return false;
           approvalNoticeRarRef.current = rarName;
-          setError(refreshed
-            ? "No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again."
-            : "No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
+          if (refreshed === "denied") {
+            // Synthesis finding 2 parity: the access-changed notice + the
+            // strip state the cause; the banner must not instruct a re-read
+            // the server just refused.
+            setError("No decision was recorded: your access to this approval request was denied. The decision controls have been removed.");
+          } else {
+            setError(refreshed
+              ? "No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again."
+              : "No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
+          }
           // Definitive denial: nothing was recorded — stay decidable.
           return false;
         }

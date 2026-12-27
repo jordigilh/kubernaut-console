@@ -361,9 +361,8 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * first poll. Each probe polls on a ~1s cadence and performs a final check
  * at its deadline. A `false` return lands at ≈`timeout` + 10s (the two
  * probes' combined window); a TRUE-symptom verdict runs the full
- * discrimination chain — denied tail + 10s side-card re-probe + up to
- * three 2s disambiguation probes (transcript resolution, card resolution,
- * expiry) — ≈`timeout` + 26s. `false` therefore ABSTAINS: "no approval
+ * discrimination chain — denied tail + 10s side-card re-probe + two 2s
+ * decided-elsewhere probes + the instant expiry check — ≈`timeout` + 24s. `false` therefore ABSTAINS: "no approval
  * surface was confirmed by the probes' ordered discrimination" —
  * a conflation of genuine auto-approve with a slower-than-window delivery
  * that callers must not read as a confirmed auto-approve. Named blind
@@ -409,22 +408,26 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
         decidedElsewhere = false;
       }
     }
-    // An EXPIRED-but-undecided RAR shows the same marker/no-enabled-button
-    // shape as a denial — disambiguated by the countdown badge (the
-    // operator gets the true cause, never a false RBAC alarm; AU-2/AU-3
-    // honesty: the alarm fires when due and abstains honestly when not).
-    const countdown = page.getByTestId("approval-countdown");
-    if ((await countdown.count()) > 0 && /expired/i.test((await countdown.first().textContent()) ?? "")) {
-      throw new Error(
-        "RemediationOrchestrator required approval, but the RAR expired before a decision was recorded. " +
-        "The decision controls are disabled; re-run with a fresh RAR.",
-      );
-    }
     if (decidedElsewhere) {
       throw new Error(
         "RemediationOrchestrator required approval, but the RAR was already decided by another approver " +
         "(the decision is already recorded — the transcript resolution or the side card's resolved row shows it; " +
         "no decision controls render). Re-run with a fresh RAR.",
+      );
+    }
+    // An EXPIRED-but-undecided RAR shows the same marker/no-enabled-button
+    // shape as a denial — disambiguated by the countdown badge (the
+    // operator gets the true cause, never a false RBAC alarm; AU-2/AU-3
+    // honesty: the alarm fires when due and abstains honestly when not).
+    // Checked AFTER decided-elsewhere: a decided RAR with a crossed-over
+    // badge reports the decision, not the expiry. Named blind spot: the
+    // badge is card-scope-agnostic — a retained prior-RAR expired card
+    // can mask a current-RAR alarm (today's flows render one card).
+    const countdown = page.getByTestId("approval-countdown");
+    if ((await countdown.count()) > 0 && /expired/i.test((await countdown.first().textContent()) ?? "")) {
+      throw new Error(
+        "RemediationOrchestrator required approval, but the RAR expired before a decision was recorded. " +
+        "The decision controls are disabled; re-run with a fresh RAR.",
       );
     }
     throw new Error(

@@ -4188,6 +4188,114 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
     expect(approveCalls).toHaveLength(0);
   });
+
+  it("UT-CONSOLE-406-071 [synthesis #1]: a cross-RAR refresh denial never disarms the CURRENT RAR's pickup watchdog", async () => {
+    // The second-order regression the synthesis caught: the refresh may
+    // serve a RETAINED prior-RAR card while the current RAR's fetch is
+    // pending. Its denial clears that card (correct, name-matched) but
+    // must NOT latch the conversation-global approvalDenied — that would
+    // silently disarm the current RAR's #295 pickup (pre-fix: no resync,
+    // no card; post-fix: the resync re-fetches the current RAR).
+    const rarPayload = (name: string, reason: string, reviewToken?: string) => ({
+      result: {
+        content: [{ type: "text", text: JSON.stringify({
+          metadata: { name, namespace: "kubernaut-system" },
+          spec: {
+            confidence: 0.95,
+            confidenceLevel: "High",
+            reason,
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+            ...(reviewToken ? { review_token: reviewToken } : {}),
+          },
+        }) }],
+      },
+    });
+    const resolvers: Array<(v: ReturnType<typeof rarPayload> | { error: { code: number; message: string } }) => void> = [];
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let subscribeCalls = 0;
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return new Promise((resolve) => { resolvers.push(resolve); });
+      }
+      if (toolName === "kubernaut_approve") return Promise.resolve({ result: { status: "approved" } });
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      subscribeCalls += 1;
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: subscribeCalls === 1 ? "rar-latch-a" : "rar-latch-b" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // Read 1: card A renders TOKEN-LESS (a click takes the refresh path).
+    await act(async () => {
+      resolvers[0](rarPayload("rar-latch-a", "Tokenless A"));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText("Tokenless A")).toBeInTheDocument());
+
+    // The RR re-arms to RAR B — its status read hangs.
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-latch-b" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+
+    // A decision on card A starts the refresh — which the server DENIES
+    // (a DIFFERENT RAR than the current status RAR B).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolvers).toHaveLength(3));
+    await act(async () => {
+      resolvers[2]({ error: { code: -32000, message: "permission denied: role lacks access to kubernaut_get_approval_request" } });
+      await Promise.resolve();
+    });
+    // The denied card cleared; the notice reports the access change.
+    await waitFor(() => {
+      expect(screen.getByTestId("approval-access-note")).toBeInTheDocument();
+      expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+    });
+
+    // Read 2 (B) lands superseded — its latch releases.
+    await act(async () => {
+      resolvers[1](rarPayload("rar-latch-b", "Superseded B"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // The CURRENT RAR's watchdog must stay armed: the resync re-fetches B.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000);
+    });
+    const bFetches = mockCallMcpTool.mock.calls.filter(
+      (c) => c[0] === "kubernaut_get_approval_request" && (c[1] as { rar_id: string }).rar_id === "rar-latch-b",
+    );
+    await waitFor(() => expect(bFetches.length).toBeGreaterThanOrEqual(2));
+    await act(async () => {
+      resolvers[3](rarPayload("rar-latch-b", "Recovered B", `v4:${"bb".repeat(32)}`));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText("Recovered B")).toBeInTheDocument());
+    // The denial was for the OTHER RAR: no stale denial latch survives.
+    expect(screen.queryByText(/database is temporarily unavailable/i)).not.toBeInTheDocument();
+  });
 });
 
 // #254: UT logic level for the read-payload parser (Pyramid Invariant: the IT
