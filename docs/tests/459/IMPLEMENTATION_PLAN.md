@@ -152,8 +152,9 @@ merging cannot manufacture a false-qualification.
 
 - The demo-lane hub cannot authenticate Keycloak-issued tokens until
   the upstream kubernaut demo-lane apiserver OIDC + audience wiring
-  lands (owner-filed; link placeholder: `<owner to post the upstream
-  issue link>`). Until then this preflight fails closed on the can-i
+  lands: [kubernaut#2951](https://github.com/jordigilh/kubernaut/issues/2951)
+  (owner-filed 2026-12-26, in plan phase). Until then this preflight
+  fails closed on the can-i
   step with the option-B upstream-gap message — no skip-with-receipt
   (owner ruling 2026-12-26, issuecomment-8097327767). The #448
   evidence-run re-dispatch stays HELD until that work lands.
