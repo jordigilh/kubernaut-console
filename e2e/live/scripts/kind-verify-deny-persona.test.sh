@@ -402,7 +402,7 @@ run_case() {
   local out code
   # -u keeps the parent shell from leaking LIVE_E2E_DENY_* and the per-case
   # stub modes into cases that pin the unset/empty-env failure or rely on a
-  # stub default; each case supplies its own via envs. KCTL_EXPECT_HUB_KUBECONFIG
+  # stub default; each case supplies its own via envs. KCTL_EXPECT_KUBECONFIG
   # is deliberately NOT scrubbed — it is the harness-level wiring pin.
   out="$(env -u LIVE_E2E_DENY_USERNAME -u LIVE_E2E_DENY_PASSWORD -u LIVE_E2E_DENY_CLIENT_SECRET -u KCTL_CANI -u KCTL_WHOAMI -u KCTL_WHOAMI_OVERRIDE -u KCTL_CFGVIEW -u KCTL_EXPECT_TOKEN "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
   code=$?
