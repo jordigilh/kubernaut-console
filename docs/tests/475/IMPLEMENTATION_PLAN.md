@@ -188,3 +188,18 @@ CONSECUTIVE rounds with findings_new == 0.
   distinct-marker variant of the same window reuses cell 003's
   later-turn harness shape and is covered by the same updater re-derivation
   (one code path).
+- Cell 004's microtask drain count (OCR round-8, owner-approved 2026-12-27
+  — "approve the residual in a document so that it's part of the corpus of
+  data"): the count stays hard-coded with the hop-map comment. Basis: the
+  finding's count-independence arm is unimplementable inside a single act
+  block (React does not render mid-act — no DOM observable of the stamp;
+  DOM-probe receipt), and the fail-fast arm's debug probe would mint
+  production surface for a test concern; the sentinel variant relocates the
+  same count while adding a registration-order fragility and a silent
+  chain-deepening degradation. ACCEPTED RESIDUAL: a future handler-chain
+  change (adding an await) can silently hollow cell 004's premise while
+  the cell stays green. Mitigations: the hop-map comment names the exact
+  chain; the production fix is order-robust (updater re-derivation at
+  render) so the cell is a regression probe, not the fix's correctness
+  proof; the RED receipt at 30562888 pins what the cell discriminated when
+  written.
