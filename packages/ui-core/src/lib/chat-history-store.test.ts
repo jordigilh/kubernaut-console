@@ -3427,7 +3427,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(store.save({ conversationId: CONVERSATION_A, messages: [...originals, ...keyed], draft: "", phase: undefined })).toBe(true);
     const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
     const saved = raw.messages ?? [];
-    expect(saved.length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_MESSAGES);
+    expect(saved.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     for (const original of originals) {
       expect(saved.some((m) => m.id === original.id)).toBe(true);
     }
@@ -3448,7 +3448,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     }
     expect(restoredIds.has("r-keyed-0")).toBe(false);
     expect(restoredIds.has(`r-keyed-${keyed.length - 1}`)).toBe(true);
-    expect(restored!.messages.length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     expect(restored!.stitchingProvenance).toBe("bridge");
   });
 
