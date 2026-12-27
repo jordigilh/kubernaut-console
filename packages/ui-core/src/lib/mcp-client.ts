@@ -28,6 +28,21 @@ export function isStaleMcpResult(result: McpResult): boolean {
   return result.stale === true;
 }
 
+/**
+ * #416 c5a561 sweep: the -1 messages that QUOTE untrusted wire body text
+ * (malformed-envelope and 2xx parse-failure shapes, both authored here).
+ * Substring-marker classifiers downstream must not match markers found in
+ * these messages' embedded text — a poisoned body must not convert an
+ * unknown outcome into a definitive classification (mirrors
+ * ChatContainer.tsx's bindingDenial -1 discipline). Fixed-string -1s
+ * (client-internal fences, size limits) are authored, not quoted, and stay
+ * matchable.
+ */
+export function isBodyQuotingMcpError(error: { code: number; message: string }): boolean {
+  return error.code === -1
+    && (error.message.startsWith("Malformed MCP response (") || error.message.startsWith("MCP response: "));
+}
+
 function isMcpAuthenticationRejection(error: { code: number; message: string }): boolean {
   return error.code === MCP_AUTHENTICATION_REJECTION_CODE;
 }
@@ -274,7 +289,12 @@ export function normalizeNonOkMcpResult(
     const gateError = parsed.error ?? { code: response.status, message: `HTTP ${response.status}: ${response.statusText}` };
     return fences.authenticationRequired(gateError);
   }
-  if (response.status === 404 && parsed.error?.code !== 404) {
+  // #416 c5a561 (owner ruling 2026-12-25): the -1 unknown outcome survives
+  // the 404 rewrite — a 4xx code is what the approval path treats as
+  // pre-execution (4981715904), so a malformed/unclassifiable body must
+  // never masquerade as the expiry signal. The carve-out is value-keyed:
+  // a typed wire-body -1 also keeps -1 (plan §3).
+  if (response.status === 404 && parsed.error?.code !== 404 && parsed.error?.code !== -1) {
     return { error: { code: 404, message: parsed.error?.message ?? `HTTP 404: ${response.statusText}` } };
   }
   return parsed;
@@ -786,7 +806,12 @@ export class McpClient {
     const result = await this.sendMcpRequest("tools/call", { name: toolName, arguments: args }, options?.signal);
     // An expired/invalid session is observable to the caller. Clear only this
     // lifecycle's local session; never reinitialize and replay the tool call.
-    if (result.error?.message?.includes("invalid during session initialization") || result.error?.code === 404) {
+    // #416 c5a561 sweep: the MESSAGE arm never fires on a body-quoting -1 —
+    // the malformed-envelope message embeds untrusted body text, and a
+    // poisoned marker must not convert an unknown outcome into a session
+    // reset (see isBodyQuotingMcpError).
+    if ((result.error !== undefined && !isBodyQuotingMcpError(result.error) && result.error.message.includes("invalid during session initialization"))
+      || result.error?.code === 404) {
       this.sessionInitialized = false;
       this.initializingPromise = null;
       this.mcpSessionId = null;

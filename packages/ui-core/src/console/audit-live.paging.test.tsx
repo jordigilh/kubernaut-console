@@ -10,7 +10,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AuditTrailLiveScreen } from "./audit-live";
+import { AuditTrailLiveScreen, AUDIT_PAGE_SIZE, AUDIT_PAGING_BOUND } from "./audit-live";
 import type { AuditLifecycleAdapter, AuditLifecyclePageRead } from "./audit-adapter";
 import type { AuditEventRecord } from "./audit-screen";
 import { parseConsoleRoute } from "./routes";
@@ -45,7 +45,7 @@ const event = (id: string): AuditEventRecord => ({
 const fullPage = (n: number): AuditLifecyclePageRead => ({
   status: "ready",
   correlationId: "corr-1",
-  lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: 200 }, (_, i) => event(`evt-${n}-${i}`)) },
+  lifecycle: { correlationId: "corr-1", caseId: "case-1", events: Array.from({ length: AUDIT_PAGE_SIZE }, (_, i) => event(`evt-${n}-${i}`)) },
   completeness: "partial",
   retention: "Minimum 90 days",
   paging: "20,000 events on record",
@@ -73,7 +73,7 @@ describe("UT-CONSOLE-397-033: trail paging bound — loop-appropriate honesty", 
     fireEvent.click(screen.getByRole("button", { name: "Read lifecycle" }));
     await waitFor(() => expect(screen.getByText(/without a usable continuation cursor/)).toBeVisible());
     expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", String(AUDIT_PAGE_SIZE));
     // The incompleteness signal reaches the screen (hasMore is the
     // server's own claim; the cursor is unusable).
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
@@ -126,7 +126,7 @@ describe("UT-CONSOLE-397-033: trail paging bound — loop-appropriate honesty", 
     // Bound-specific copy — NOT the retry-continuation text (round-4 finding 1c).
     expect(screen.queryByText(/retry the continuation/)).not.toBeInTheDocument();
     // Loaded events are KEPT: the stub sees the full 20,000 accumulated events.
-    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "20000");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", String(AUDIT_PAGING_BOUND * AUDIT_PAGE_SIZE));
     // Grounded round-5: the incompleteness signal reaches the screen — at
     // the bound the trail IS incomplete (hasMore true on the last page).
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
@@ -165,7 +165,7 @@ describe("UT-CONSOLE-419-001: drift continuation failure retires the dead afford
     // The dead affordance is retired and the tail with it (AU-2 honest paging).
     expect(screen.getByRole("alert")).not.toHaveTextContent(/retry the continuation/);
     expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", String(AUDIT_PAGE_SIZE));
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-status", "ready");
   });
@@ -194,7 +194,8 @@ describe("UT-CONSOLE-419-002: resubmitting the query after a drift stop restarts
     const freshPage3 = [
       // Fresh identities lead the resubmit page — a stale-kept trail would
       // still lead with page-1 ids (CodeRabbit 5058970019).
-      ...Array.from({ length: 199 }, (_, i) => event(`evt-p3-${i}`)),
+      // #420: (AUDIT_PAGE_SIZE - 1) + the re-served id = exactly one full page.
+      ...Array.from({ length: AUDIT_PAGE_SIZE - 1 }, (_, i) => event(`evt-p3-${i}`)),
       // The re-served page-1 id exercises the dedup reset: retained once.
       event("evt-1-0"),
     ];
@@ -218,7 +219,7 @@ describe("UT-CONSOLE-419-002: resubmitting the query after a drift stop restarts
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument(), { timeout: 10_000 });
     // Fresh trail REPLACES the kept page-1 events (identity, not count —
     // CodeRabbit 5058970019) and the dedup reset retains the re-served id.
-    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", String(AUDIT_PAGE_SIZE));
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-first-id", "evt-p3-0");
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-last-id", "evt-1-0");
     // The disciplines reset: the fresh page's continuation is LIVE again —
@@ -244,7 +245,7 @@ describe("UT-CONSOLE-419-003: transient continuation failure KEEPS the affordanc
     await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
     expect(screen.getByRole("alert")).toHaveTextContent(/retry the continuation/);
     expect(screen.getByRole("button", { name: "Load more events" })).toBeVisible();
-    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "200");
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", String(AUDIT_PAGE_SIZE));
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
   });
 });
@@ -295,8 +296,8 @@ describe("UT-CONSOLE-419-007: bound × short 100th page — the short-page note 
     expect(screen.queryByText(/Paging bound reached/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Load more events" })).not.toBeInTheDocument();
     expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-incomplete", "true");
-    // 99 full pages (19,800) + the short 100th (50) — kept, not discarded.
-    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", "19850");
+    // 99 full pages (99 × AUDIT_PAGE_SIZE) + the short 100th (50) — kept, not discarded.
+    expect(screen.getByTestId("trail-stub")).toHaveAttribute("data-events", String(99 * AUDIT_PAGE_SIZE + 50));
     expect(adapter.read).toHaveBeenCalledTimes(100);
     // The file's walk convention: 100 pages under parallel-worker load exceed
     // the 5s default (same rationale as UT-033 above).
