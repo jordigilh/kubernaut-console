@@ -96,6 +96,15 @@ async function readPersistedSnapshot(): Promise<{ messages: Array<{ id?: string;
   return JSON.parse(raw!) as { messages: Array<{ id?: string; text?: string; serverMessageId?: string; serverTime?: string }> };
 }
 
+/** The raw stored object (top-level field assertions the projected view does not carry). */
+async function readRawPersistedSnapshot(): Promise<Record<string, unknown>> {
+  const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys) throw new Error("key derivation unavailable in test environment");
+  const raw = localStorage.getItem(keys.snapshot);
+  expect(raw).not.toBeNull();
+  return JSON.parse(raw!) as Record<string, unknown>;
+}
+
 /** Monotonic RFC3339 timestamps: HH:00:00 + i seconds, unique across any count. */
 const monotonicTime = (i: number, hour = 9): string =>
   `2026-12-21T${String(hour).padStart(2, "0")}:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`;
@@ -663,9 +672,7 @@ it("IT-CONSOLE-425-007: the incomplete note survives remounts — a truncated me
   await waitFor(() => expect(screen.getByText("genuinely new turn")).toBeInTheDocument());
   await settleResync();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
-  const raw = localStorage.getItem((await deriveChatHistoryKeys(SCOPE, CONVERSATION))!.snapshot);
-  expect(raw).not.toBeNull();
-  expect((JSON.parse(raw!) as { historyIncomplete?: boolean }).historyIncomplete).toBe(true);
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
   first.unmount();
   // Mount 2: the floor advanced past the cut; the read returns ONLY the
   // already-known event as COMPLETE — the honest zero-delta "applied"
@@ -732,9 +739,7 @@ it("IT-CONSOLE-425-010: the marker's defining distinction — a COMPLETE page wi
   await waitFor(() => expect(screen.getByText("recover tail turn 29")).toBeInTheDocument());
   await settleResync();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
-  const raw = localStorage.getItem((await deriveChatHistoryKeys(SCOPE, CONVERSATION))!.snapshot);
-  expect(raw).not.toBeNull();
-  expect((JSON.parse(raw!) as { historyIncomplete?: boolean }).historyIncomplete).toBeUndefined();
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined();
   first.unmount();
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
