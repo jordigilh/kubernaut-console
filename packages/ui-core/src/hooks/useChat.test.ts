@@ -3753,4 +3753,52 @@ describe("useChat #402 keyed merge (D4)", () => {
     expect(entryA!.verificationSteps![0]!.step).toBe("checks");
     expect(entryB!.verificationSteps).toBeUndefined();
   });
+
+  // #418 (R1): single-source dispatch-failure surfacing. The hook owns its
+  // stream-failure errors; a stream rejection can never overwrite a more
+  // specific error its own callbacks already surfaced (the container's
+  // generic dispatch fallback stays last-resort only).
+  // Control objective: SOC2 CC6.1 — the failure path logs before surfacing
+  // (diagnosability), and the surfaced message is the specific one.
+  describe("#418: single-source dispatch-failure surfacing", () => {
+    it("UT-CONSOLE-418-001: a stream rejection AFTER onError keeps the specific error — never the generic overwrite — and settles streaming", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onError?: (err: Error) => void;
+      }) => {
+        // The stream surfaces its own specific transport error, then the
+        // call rejects anyway (the onError-then-throw class).
+        options.onError?.(new Error("HTTP 503: overloaded"));
+        throw new Error("boom after onError");
+      });
+      const { result } = renderHook(() => useTestChat());
+      // Pre-fix (RED): the rejection escapes sendMessage; the container's
+      // catch would overwrite the honest message with the generic one.
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The SPECIFIC error stands (friendlyError of the 503), streaming settles.
+      expect(result.current.error).toBe("The server encountered an error. Please try again in a moment.");
+      expect(result.current.isStreaming).toBe(false);
+    });
+
+    it("UT-CONSOLE-418-002: a stream rejection with NOTHING surfaced surfaces the friendly error in the hook — and never restores a draft over the published bubble", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async () => {
+        throw new Error("HTTP 500: kaboom");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      expect(result.current.error).toBe("The server encountered an error. Please try again in a moment.");
+      expect(result.current.isStreaming).toBe(false);
+      // The user bubble IS the record of a dispatched send — the question is
+      // published exactly once.
+      expect(result.current.messages.filter((m) => m.role === "user" && m.text === "investigate")).toHaveLength(1);
+      // The placeholder settles — never left as a stuck streaming bubble.
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+    });
+  });
 });

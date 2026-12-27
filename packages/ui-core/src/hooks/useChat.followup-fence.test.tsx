@@ -181,4 +181,35 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
     expect(settled?.isStreaming).toBe(false);
     expect(settled?.text).toContain("was not delivered");
   });
+
+  // #418 (A1.2): the follow-up branch's try/finally gains a fence-first
+  // catch — an unexpected throw in the tail (here: the outcome callback
+  // throwing from inside the wire-catch) settles IN the hook with the shared
+  // follow-up failure message; it never rejects to the container's generic
+  // dispatch fallback, which would also restore the draft over the
+  // published user bubble.
+  it("UT-CONSOLE-418-003: an unexpected follow-up tail throw settles in the hook — never rejects to the generic container fallback", async () => {
+    const client = {
+      callTool: vi.fn(async () => { throw new Error("wired callback threw"); }),
+    } as unknown as McpClient;
+    const followup = {
+      client,
+      rrId: "rr-42",
+      // The wire-catch reports the outcome; the callback itself throws —
+      // the throw escapes callFollowupQuery's catch and hits the branch
+      // catch (pre-fix: rejects sendMessage).
+      onOutcome: (_o: FollowupSendOutcome) => { throw new Error("outcome callback exploded"); },
+    };
+
+    const { result } = renderHook(() => useTestChat());
+    let dispatched: boolean | undefined;
+    await act(async () => { dispatched = await result.current.sendMessage("only question", { followup }); });
+
+    expect(dispatched).toBe(true);
+    expect(result.current.error).toBe("The follow-up query failed unexpectedly; ask again in a moment.");
+    const settled = result.current.messages.filter((m) => m.role === "agent").at(-1);
+    expect(settled?.isStreaming).toBe(false);
+    expect(settled?.text).toBe("The follow-up query failed unexpectedly; ask again in a moment.");
+    expect(result.current.isStreaming).toBe(false);
+  });
 });

@@ -397,6 +397,12 @@ const STREAM_INTERRUPTED_MESSAGE =
   "Connection to the investigation was lost. It may still be running in the background -- " +
   "check its status above before resending, since resending now could start a duplicate investigation.";
 
+// #418: ONE literal for the follow-up dispatch-tail failure — shared by the
+// wire-catch, the branch's fence-first catch, and the container's dispatch
+// fallback so the sibling shapes cannot drift.
+export const FOLLOWUP_DISPATCH_FAILED_MESSAGE =
+  "The follow-up query failed unexpectedly; ask again in a moment.";
+
 function parseDuration(value: string | number): number {
   if (typeof value === "number") return value;
   const match = value.match(/^(\d+)(s|m|h)?$/);
@@ -997,6 +1003,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     setError(null);
 
+    // #418 (single-source failure surfacing): the flag marks that THIS send
+    // already surfaced a specific error (stream onError/onStreamInterrupted,
+    // or a malformed-payload setError mid-stream). The A2A catch below must
+    // never overwrite a surfaced error with a generic fallback — the
+    // container's dispatch fallback stays last-resort only.
+    let streamErrorSurfaced = false;
+    // #418 (A1.4): a degraded connection indication (lost/reconnecting) the
+    // stream already surfaced survives the unexpected-rejection settle.
+    let connectionDegraded = false;
+
     if (!options?.silent) {
       const userMsg: ChatMessage = {
         id: nextId(),
@@ -1222,7 +1238,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // normalize so the outcome contract always carries a string.
               const message = err instanceof Error ? err.message : String(err);
               onOutcome?.({ kind: "error", message });
-              updateAgent({ isStreaming: false, text: "The follow-up query failed unexpectedly; ask again in a moment." });
+              updateAgent({ isStreaming: false, text: FOLLOWUP_DISPATCH_FAILED_MESSAGE });
               return "settled";
             });
         let result: McpResult;
@@ -1303,6 +1319,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           isStreaming: false,
           text: parsed.asOfTerminal ? `${parsed.answer ?? ""}\n\nAs of terminal: ${parsed.asOfTerminal}` : (parsed.answer ?? ""),
         });
+        return true;
+      } catch (err) {
+        // #418 (A1.2, fence-first — mirrors callFollowupQuery's catch): an
+        // unexpected throw in the follow-up tail (a throwing outcome
+        // callback, a parser/updater bug) settles HERE, never by rejecting
+        // to the container's generic fallback over the published bubble.
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
+        console.error("follow-up dispatch tail failed", err);
+        setError(FOLLOWUP_DISPATCH_FAILED_MESSAGE);
+        updateAgent({ isStreaming: false, text: FOLLOWUP_DISPATCH_FAILED_MESSAGE });
         return true;
       } finally {
         // Ownership check (post-implementation review, async-lifecycle
@@ -1390,6 +1416,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const rawData = dataPart.data;
           if (!isInvestigationSummary(rawData)) {
             console.error("[a2a] investigation_summary artifact failed shape validation; discarding structured fields", rawData);
+            // #418: a specific error surfaced — the dispatch catch must not overwrite it.
+            streamErrorSurfaced = true;
             setError("Received a malformed investigation summary from the server. Some details may be missing.");
             setCurrentPhase((prev) => maxChatPhase(prev, "decision") ?? "decision");
             updateAgent({
@@ -1684,6 +1712,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // wrong-shape payload must surface visibly, not silently vanish.
           if (!isApprovalRequest(parsed)) {
             console.error("[a2a] approval_request payload failed shape validation", parsed);
+            // #418: a specific error surfaced — the dispatch catch must not overwrite it.
+            streamErrorSurfaced = true;
             setError("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
             return;
           }
@@ -1728,6 +1758,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const parsed = JSON.parse(msgText);
           if (!isApprovalResolution(parsed)) {
             console.error("[a2a] approval_request_resolved payload failed shape validation", parsed);
+            // #418: a specific error surfaced — the dispatch catch must not overwrite it.
+            streamErrorSurfaced = true;
             setError("Received a malformed approval resolution from the server.");
             return;
           }
@@ -2064,7 +2096,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     } catch { /* proceed without token */ }
     if (!isCurrentConversation()) return true;
 
-    await streamA2A(request, {
+    // #418 (R1): the hook owns its stream-failure surfacing — the same
+    // fence-first contract as the follow-up branch's wire-catch. A rejection
+    // can never overwrite a specific error this send already surfaced, and
+    // post-publication failures never reject to the container's generic
+    // dispatch fallback (which would restore the draft over the published
+    // user bubble).
+    try {
+      await streamA2A(request, {
       baseUrl: configCtx?.backendUrl,
       fetchFn: configCtx?.fetchFn,
       token,
@@ -2075,14 +2114,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           }
         : undefined,
       onError: (err) => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+        // #418: specific error surfaced — the catch below must not overwrite it.
+        streamErrorSurfaced = true;
         setError(friendlyError(err.message));
         updateAgent({ isStreaming: false });
         setIsStreamingTracked(false);
         setConnectionStatus("idle");
       },
       onComplete: () => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+        // #418 (adversarial finding 1): the abort fence mirrors the catch —
+        // a superseded/cancelled send's late completion must not settle its
+        // successor's live streaming state.
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
         updateAgent({ isStreaming: false });
         setIsStreamingTracked(false);
         setConnectionStatus("idle");
@@ -2090,15 +2134,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       onConnectionLost: () => {
         if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
         if (terminalReceivedRef.current) return;
+        connectionDegraded = true;
         setConnectionStatus("lost");
       },
       onReconnecting: () => {
         if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
         if (terminalReceivedRef.current) return;
+        connectionDegraded = true;
         setConnectionStatus("reconnecting");
       },
       onStreamInterrupted: () => {
-        if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return;
+        // #418: specific error surfaced — the catch below must not overwrite it.
+        streamErrorSurfaced = true;
         setConnectionStatus("interrupted");
         setError(STREAM_INTERRUPTED_MESSAGE);
         updateAgent({ isStreaming: false });
@@ -2110,7 +2158,30 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         if (isCurrentConversation()) authCtx?.lifecycle?.observeBackendIncarnation?.(incarnation);
       },
       signal: controller.signal,
-    });
+      });
+    } catch (err) {
+      // Fences first: an aborted (superseded/cancelled) or retired send
+      // settles via its own ownership logic, never here.
+      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
+      console.error("a2a stream dispatch failed", err);
+      // A specific error already surfaced (and settled streaming): it stands.
+      if (streamErrorSurfaced) {
+        // #418 (adversarial finding 2): a mid-stream surfaced error (the
+        // malformed-payload sites) can die with the in-flight status still
+        // "connected" — settle it; onError already set idle (no-op), and
+        // onStreamInterrupted's "interrupted" cannot reach here (the stream
+        // returns normally after it).
+        if (!connectionDegraded) setConnectionStatus("idle");
+        return true;
+      }
+      setError(friendlyError(err instanceof Error ? err.message : String(err)));
+      updateAgent({ isStreaming: false });
+      setIsStreamingTracked(false);
+      // #418 (A1.4): a lost/reconnecting indication the stream already
+      // surfaced survives the settle.
+      if (!connectionDegraded) setConnectionStatus("idle");
+      return true;
+    }
     // The A2A stream was dispatched: report dispatched=true (#397 draft-
     // restore contract; the stream callbacks own the streaming settle).
     return true;
