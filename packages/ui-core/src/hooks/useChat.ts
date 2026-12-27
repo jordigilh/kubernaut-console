@@ -2153,8 +2153,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // dispatch fallback (which would restore the draft over the published
     // user bubble).
     // ONE settle for the stream-failure paths —
-    // onError and both catch arms share it so they cannot drift (OCR round-1
-    // HIGH 2f834618290448e0: the malformed-payload sites surface WITHOUT
+    // onError and both catch arms share it so they cannot drift (the
+    // malformed-payload sites surface WITHOUT
     // settling — settle unconditionally; a degraded indication the stream
     // already surfaced survives the settle, A1.4 — now guarded in onError
     // too, closing the sibling gap).
