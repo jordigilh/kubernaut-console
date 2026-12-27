@@ -948,7 +948,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // Grounded round-11 (O3): the shared dispatch tail. Clears the composer,
   // anchors the scroll, restores the draft when the send did NOT dispatch
   // (pre-dispatch bail: rate limit, stale lifecycle, the SI-10 byte
-  // refusal). a REJECTION reaching the catch is an unexpected
+  // refusal). A REJECTION reaching the catch is an unexpected
   // throw the hook did not settle itself (every wire failure settles in the
   // hook) — nothing specific was surfaced, so the generic message is the
   // first and only error, and the draft is NOT restored over the
