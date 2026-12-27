@@ -95,3 +95,40 @@ test("IT-CONSOLE-469-04: an Approve card landing 0.5s before the budget is caugh
   await expect(await assertApprovalGateReachable(page, 2_000)).toBe(true);
 });
 
+test("IT-CONSOLE-469-05: a slow authorized read is never misread as denial — the side-card re-probe flips the verdict true", async ({ page }) => {
+  // Discriminates the #406 re-probe branch: the marker converges (denied
+  // SYMPTOM at probe time) while the authorized read is still resolving;
+  // the side card's Approve button lands inside the re-probe budget and
+  // the helper must return TRUE (AU-2/AU-3: the alarm fires when due —
+  // an authorized gate is not a denial), never throw the RBAC alarm.
+  await page.setContent("<!DOCTYPE html><html><body></body></html>");
+  await scheduleDeniedSymptom(page, 0);
+  await page.evaluate(
+    ({ ms }) => {
+      setTimeout(() => {
+        const button = document.createElement("button");
+        button.textContent = "Approve";
+        document.body.appendChild(button);
+      }, ms);
+    },
+    { ms: 1_500 },
+  );
+  await expect(await assertApprovalGateReachable(page, 100)).toBe(true);
+});
+
+test("IT-CONSOLE-469-06: a RAR already decided elsewhere throws the decided-elsewhere error, never the RBAC alarm", async ({ page }) => {
+  // Discriminates the decided-elsewhere branch: a resolved marker
+  // (marker + resolution line, no controls) is a DECIDED RAR, not an RBAC
+  // denial (AU-2/AU-3: the alarm must never fire for a legitimate
+  // decision). Pre-branch the flow falls through to the RBAC error.
+  await page.setContent("<!DOCTYPE html><html><body></body></html>");
+  await scheduleDeniedSymptom(page, 0);
+  await page.evaluate(() => {
+    const resolution = document.createElement("p");
+    resolution.dataset.testid = "approval-ref-resolution";
+    resolution.textContent = "Approved by someone-else.";
+    document.body.appendChild(resolution);
+  });
+  await expect(assertApprovalGateReachable(page, 100)).rejects.toThrow(/already decided by another approver/);
+});
+

@@ -284,6 +284,13 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * `pollUntilPresent` on the transcript marker (test-id locator — a
  * hidden-but-present marker counts), then the side card's Approve button
  * must be absent once the marker has converged.
+ *
+ * `true` is the SYMPTOM at probe time (marker converged, no controls
+ * yet) — an authorized slow read traverses exactly that window between
+ * the live artifact and the read resolving. The CALLER disambiguates:
+ * assertApprovalGateReachable re-probes the side card with a fresh
+ * budget, then checks the decided-elsewhere resolution line. `true`
+ * alone never confirms denial.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
   if (!(await pollUntilPresent(page.getByTestId("approval-ref-marker"), timeout))) return false;
