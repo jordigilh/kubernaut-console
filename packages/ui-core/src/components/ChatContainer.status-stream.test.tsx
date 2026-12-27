@@ -2188,13 +2188,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     },
   });
 
-  // #475: approval-round discriminator. The re-arm's fresh Pending read
-  // lands INSIDE the round-1 decision's latency window; the late round-1
-  // response must never resolve the re-armed round-2 card (the stamping is
-  // guarded on the round the decision was dispatched for).
-  it("UT-CONSOLE-475-001: a late round-1 Approve response never resolves the re-armed round-2 card", async () => {
-    // Control objectives: AC-12 (the approval journey stays completable),
-    // SOC2 CC6.1.
+  // #475: shared harness for the discriminator cells (OCR round-2 finding:
+  // triplicated scaffolding): wires the approval read/decision mocks, the
+  // chat stream, and the status subscription. Round 1's kubernaut_approve
+  // response is HELD so the re-arm's fresh read lands inside its latency
+  // window (the defect's reachability); resolveRound1 releases it.
+  function wireRoundDiscriminatorHarness() {
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let readSeq = 0;
     let approveSeq = 0;
@@ -2206,8 +2205,6 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       }
       if (toolName === "kubernaut_approve") {
         approveSeq += 1;
-        // Round 1's response is HELD in flight so the re-arm's fresh read
-        // lands inside its latency window (the defect's reachability).
         if (approveSeq === 1) return new Promise((resolve) => { resolveRound1 = resolve; });
         return Promise.resolve({ result: { status: "approved" } });
       }
@@ -2223,16 +2220,36 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       statusOpts = opts;
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
     });
+    return {
+      statusOpts: () => statusOpts!,
+      readSeq: () => readSeq,
+      approveCalls: () => mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve"),
+      resolveRound1: (status: string) => resolveRound1!({ result: { status } }),
+    };
+  }
 
-    renderChat();
+  // #475: shared send driver — types the text and submits it.
+  async function sendFromComposer(text: string) {
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate" } });
+      fireEvent.change(input, { target: { value: text } });
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       vi.advanceTimersByTime(100);
     });
+  }
+
+  // #475: approval-round discriminator. The re-arm's fresh Pending read
+  // lands INSIDE the round-1 decision's latency window; the late round-1
+  // response must never resolve the re-armed round-2 card (the stamping is
+  // guarded on the round the decision was dispatched for).
+  it("UT-CONSOLE-475-001: a late round-1 Approve response never resolves the re-armed round-2 card", async () => {
+    // Control objectives: AC-12 (the approval journey stays completable),
+    // SOC2 CC6.1.
+    const h = wireRoundDiscriminatorHarness();
+    renderChat();
+    await sendFromComposer("investigate");
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
-    expect(readSeq).toBe(1);
+    expect(h.readSeq()).toBe(1);
 
     // Round 1: the operator approves — the response is in flight.
     await act(async () => {
@@ -2244,20 +2261,20 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // re-enters AwaitingApproval with the SAME name; the fresh read lands
     // (Pending, v2) and freezes the marker resolution it observed.
     await act(async () => {
-      statusOpts!.onPhaseChange("Executing", {});
+      h.statusOpts().onPhaseChange("Executing", {});
       await Promise.resolve();
     });
     await act(async () => {
-      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
       await Promise.resolve();
     });
-    await waitFor(() => expect(readSeq).toBe(2));
+    await waitFor(() => expect(h.readSeq()).toBe(2));
 
     // Round 1's response resolves AFTER the fresh read. Sequencing (F2):
     // the in-flight guard disables both buttons while the dispatch is held
     // — settle FIRST, then the decidable assertion discriminates.
     await act(async () => {
-      resolveRound1!({ result: { status: "approved" } });
+      h.resolveRound1("approved");
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -2273,7 +2290,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+    const approveCalls = h.approveCalls();
     await waitFor(() => expect(approveCalls).toHaveLength(2));
     expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
@@ -2286,42 +2303,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-475-002: a late round-1 Decline response keeps the round-2 card decidable and never fails round 2", async () => {
     // Control objectives: AC-12 (the decline journey stays completable —
     // the stale decline's local phase flip is an AC-12 concern).
-    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
-    let readSeq = 0;
-    let decisionSeq = 0;
-    let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
-    mockCallMcpTool.mockImplementation((toolName: string) => {
-      if (toolName === "kubernaut_get_approval_request") {
-        readSeq += 1;
-        return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
-      }
-      if (toolName === "kubernaut_approve") {
-        decisionSeq += 1;
-        if (decisionSeq === 1) return new Promise((resolve) => { resolveRound1 = resolve; });
-        return Promise.resolve({ result: { status: "approved" } });
-      }
-      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
-    });
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      emitRRFromChatStream(opts);
-    });
-    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      statusOpts = opts;
-      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
-    });
-
+    const h = wireRoundDiscriminatorHarness();
     renderChat();
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+    await sendFromComposer("investigate");
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
-    expect(readSeq).toBe(1);
+    expect(h.readSeq()).toBe(1);
 
     // Round 1: the operator declines — the response is held in flight.
     await act(async () => {
@@ -2331,26 +2317,29 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     // The re-arm lands inside the latency window.
     await act(async () => {
-      statusOpts!.onPhaseChange("Executing", {});
+      h.statusOpts().onPhaseChange("Executing", {});
       await Promise.resolve();
     });
     await act(async () => {
-      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
       await Promise.resolve();
     });
-    await waitFor(() => expect(readSeq).toBe(2));
+    await waitFor(() => expect(h.readSeq()).toBe(2));
 
     // Round 1's decline response resolves AFTER the fresh read: settle,
     // then the card must stay decidable and round 2's conversation must
     // not show the stale decline's Failed phase.
     await act(async () => {
-      resolveRound1!({ result: { status: "rejected" } });
+      h.resolveRound1("rejected");
       await Promise.resolve();
       await Promise.resolve();
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
     expect(screen.queryByText("Failed")).not.toBeInTheDocument();
+    // The decline stamping carries the same round guard as Approve: round
+    // 1's resolution never reached the shared marker.
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
     // Round 2 decides on the fresh binding (AC-12 completable).
     await act(async () => {
@@ -2358,7 +2347,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+    const approveCalls = h.approveCalls();
     await waitFor(() => expect(approveCalls).toHaveLength(2));
     expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
@@ -2371,42 +2360,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // marker and stays decidable.
   it("UT-CONSOLE-475-003: a late round-1 response stamps only its own marker when the re-arm minted a round-2 marker", async () => {
     // Control objectives: AC-12.
-    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
-    let readSeq = 0;
-    let approveSeq = 0;
-    let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
-    mockCallMcpTool.mockImplementation((toolName: string) => {
-      if (toolName === "kubernaut_get_approval_request") {
-        readSeq += 1;
-        return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
-      }
-      if (toolName === "kubernaut_approve") {
-        approveSeq += 1;
-        if (approveSeq === 1) return new Promise((resolve) => { resolveRound1 = resolve; });
-        return Promise.resolve({ result: { status: "approved" } });
-      }
-      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
-    });
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      emitRRFromChatStream(opts);
-    });
-    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      statusOpts = opts;
-      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
-    });
-
+    const h = wireRoundDiscriminatorHarness();
     renderChat();
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+    await sendFromComposer("investigate");
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
-    expect(readSeq).toBe(1);
+    expect(h.readSeq()).toBe(1);
 
     // Round 1: the operator approves — the response is held in flight.
     await act(async () => {
@@ -2421,27 +2379,23 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(600);
     });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "continue investigating" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+    await sendFromComposer("continue investigating");
     await waitFor(() => expect(mockStreamA2A.mock.calls).toHaveLength(2));
     await act(async () => {
-      statusOpts!.onPhaseChange("Executing", {});
+      h.statusOpts().onPhaseChange("Executing", {});
       await Promise.resolve();
     });
     await act(async () => {
-      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
       await Promise.resolve();
     });
-    await waitFor(() => expect(readSeq).toBe(2));
+    await waitFor(() => expect(h.readSeq()).toBe(2));
 
     // Round 1's response resolves AFTER the fresh read: settle, then the
     // card must stay decidable and exactly ONE marker (round 1's own)
     // carries the resolution.
     await act(async () => {
-      resolveRound1!({ result: { status: "approved" } });
+      h.resolveRound1("approved");
       await Promise.resolve();
       await Promise.resolve();
     });

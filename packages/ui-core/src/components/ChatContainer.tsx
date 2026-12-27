@@ -1807,14 +1807,21 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // stamped by an unchanged-round response; the card self-heals via
   // fresh-read precedence when the read freezes the stamped resolution.
   const stampRoundGuardedResolution = useCallback((rarName: string, round: number, markerId: string | undefined, resolution: ApprovalResolution) => {
+    // Ref reads hoisted OUT of the updater (updater purity): the reads and
+    // the setMessages call are synchronous, so the values cannot drift.
+    const roundChanged = (approvalRoundByRarRef.current[rarName] ?? 0) !== round;
     setMessages((prev) => {
-      if ((approvalRoundByRarRef.current[rarName] ?? 0) === round) {
+      if (!roundChanged) {
         return prev.map((msg) =>
           msg.approvalRef?.ref === rarName
             ? { ...msg, approvalResolution: resolution }
             : msg,
         );
       }
+      // markerId is always defined here at dispatch (a dispatch requires a
+      // rendered card, and the card's read wrote the marker); an undefined
+      // id can only reach the same-turn skip below — the F3 residual
+      // direction, never a wrong-marker stamp.
       const newestIdx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
       if (newestIdx === -1 || prev[newestIdx].id === markerId) return prev;
       return prev.map((msg) =>
