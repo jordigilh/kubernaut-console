@@ -865,6 +865,9 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     // dead-logic claims are refuted by that observed failure), and the wire
     // saw exactly one tools/call (the file's wire-fact pin style).
     expect(screen.queryAllByText("try again anyway").filter((el) => el.tagName !== "TEXTAREA")).toHaveLength(0);
+    // The blocked no-op preserves the draft — the composer still holds the
+    // un-sent text (the other half of the deliberate no-op contract).
+    expect(input).toHaveValue("try again anyway");
     expect(toolCalls).toBe(1);
   });
 });
