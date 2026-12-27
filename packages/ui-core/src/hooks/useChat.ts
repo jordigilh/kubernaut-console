@@ -458,7 +458,7 @@ function rekeyStoreAfterRotation(
   /** Latest transcript/phase read at the ASYNC retarget completion — the
    * re-save must persist the state the hook holds when the successor keys
    * arrive, never a stale closure from the rotation call site. */
-  persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined }; historyIncompleteRef: { current: boolean } },
+  persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined } },
   /** Round 9: automatic (terminal-status rotation) preserves the last
    * transcript; explicit (New conversation) discards it. */
   mode: "explicit" | "automatic",
@@ -523,9 +523,6 @@ function rekeyStoreAfterRotation(
               messages,
               draft,
               phase: persistState.phaseRef.current,
-              // #425: the gap marker carries across the rotation with the
-              // retained transcript.
-              ...(persistState.historyIncompleteRef.current ? { historyIncomplete: true } : {}),
               // Round 18: carry the M-6 markers across the rotation.
               ...(carriedMarkers.length > 0 ? { abandonmentCancelledRrIds: carriedMarkers } : {}),
             });
@@ -893,7 +890,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // only stale rekey completions are rejected.
     rekeyEpochRef.current += 1;
     if (history?.scope && history.store && contextIdRef.current) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef }, "automatic");
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "automatic");
     }
   }, [session, history]);
 
@@ -2141,7 +2138,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // the predecessor drawer stays — the rekey must not evaluate its
       // lease again (no retarget removal, no failure-path clear retry).
       const predecessorKept = discard === "skipped-peer" || discard === "skipped-unreadable";
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef }, "explicit", { predecessorKept });
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef }, "explicit", { predecessorKept });
     }
     return true;
   }, [session, history, storage]);
