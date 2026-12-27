@@ -1253,6 +1253,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         onOutcome?.(outcome);
         if (outcome.kind === "error") followupErrorSurfaced = true;
       };
+      // ONE live-failure settle — the wire catch and the tail catch's
+      // generic arm share it: the banner carries the failure (the caller's
+      // specific message for wire failures, the generic for unknown tail
+      // throws), the bubble carries the neutral not-delivered note via
+      // noteContentless (content-preserving; the identical text never hits
+      // both surfaces).
+      const settleFollowupLiveFailure = (banner: string): void => {
+        setError(banner);
+        updateAgent({ isStreaming: false });
+        noteContentless(FOLLOWUP_NOT_DELIVERED_MESSAGE);
+      };
       try {
         // Grounded round-8 (connectionStatus parity): the follow-up wire
         // exchange manages connectionStatus like every sibling send path —
@@ -1276,14 +1287,21 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // Fences first (round-7 F11): an aborted (superseded/
               // cancelled) or retired send settles via the finally's
               // ownership logic — its placeholder gets the "not delivered"
-              // note, never the failure text.
+              // note, never the failure text. The log fires for retired/
+              // rotated failures (never aborted teardowns) — log-then-
+              // surface parity with the three catches.
+              if (!controller.signal.aborted) console.error("follow-up query wire failed", err);
               if (controller.signal.aborted) return "settled";
               if (!(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return "settled";
               // Grounded round-8: a wired callback can throw a non-Error —
               // normalize so the outcome contract always carries a string.
               const message = err instanceof Error ? err.message : String(err);
               reportOutcome({ kind: "error", message });
-              updateAgent({ isStreaming: false, text: FOLLOWUP_DISPATCH_FAILED_MESSAGE });
+              // One message, two roles — the banner carries the SPECIFIC
+              // failure (A2A onError parity: friendlyError of the message),
+              // the bubble the neutral note. Never the identical text on
+              // both surfaces.
+              settleFollowupLiveFailure(friendlyError(message));
               return "settled";
             });
         let result: McpResult;
@@ -1366,12 +1384,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         });
         return true;
       } catch (err) {
-        // Fence-first, mirroring callFollowupQuery's catch: an unexpected
-        // throw in the follow-up tail (a throwing outcome
-        // callback, a parser/updater bug) settles HERE, never by rejecting
-        // to the container's generic fallback over the published bubble.
+        // Diagnosability for real failures, matching the A2A catches: the
+        // log fires for retired/rotated sends and live ones — NEVER for
+        // aborted teardowns (a cancel or supersede is an expected exit).
+        if (!controller.signal.aborted) console.error("follow-up dispatch tail failed", err);
         if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
-        console.error("follow-up dispatch tail failed", err);
         // a fully-surfaced specific error
         // stands — the generic message is last-resort only (A2A parity).
         if (followupErrorSurfaced) {
@@ -1383,8 +1400,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           noteContentless(FOLLOWUP_NOT_DELIVERED_MESSAGE);
           return true;
         }
-        setError(FOLLOWUP_DISPATCH_FAILED_MESSAGE);
-        updateAgent({ isStreaming: false, text: FOLLOWUP_DISPATCH_FAILED_MESSAGE });
+        settleFollowupLiveFailure(FOLLOWUP_DISPATCH_FAILED_MESSAGE);
         return true;
       } finally {
         // Ownership check (post-implementation review, async-lifecycle
@@ -2142,11 +2158,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
     setConnectionStatus("connected");
 
-    // ONE settle for the stream-failure paths —
-    // onError, both catch arms, and the USE_MOCK path share it so they
-    // cannot drift (the malformed-payload sites surface WITHOUT
+    // ONE settle for the live-send stream-failure paths —
+    // onError, the real catch's arms, and the mock catch's live arm share it
+    // so they cannot drift (the malformed-payload sites surface WITHOUT
     // settling — settle unconditionally; a degraded indication the stream
     // already surfaced survives the settle — guarded in onError too).
+    // Fenced (retired/rotated) sends settle via settleRetiredSend instead.
+    // The live-stream flag settle tail — shared by settleStreamFailure and
+    // settleRetiredSend so the pair cannot drift.
+    const settleStreamFlags = (): void => {
+      setIsStreamingTracked(false);
+      if (!connectionDegraded) setConnectionStatus("idle");
+    };
+
     const settleStreamFailure = (): void => {
       updateAgent({ isStreaming: false });
       // a contentless placeholder renders
@@ -2154,8 +2178,44 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // finally); existing content stands. NEVER for the interrupted state —
       // STREAM_INTERRUPTED_MESSAGE is that ambiguous state's single surface.
       if (!streamInterrupted && !streamDelivered) noteContentless(A2A_NOT_DELIVERED_MESSAGE);
-      setIsStreamingTracked(false);
-      if (!connectionDegraded) setConnectionStatus("idle");
+      settleStreamFlags();
+    };
+
+    // The retired-send settle: a send whose lifecycle retired (or whose
+    // conversation rotated — parity defense; rotation aborts first in
+    // practice) strands the streaming state when it still owns the
+    // controller — nothing else will reset it. Runs on BOTH exit paths of
+    // the real stream (the client RESOLVES retired sends without throwing —
+    // the resolve path is the production-reachable one) and in both mock
+    // exits. The placeholder settles via direct setMessages
+    // (updateAgent's own fences would no-op this exact settle); the idle
+    // reset is degraded-guarded; no banner, ever — the failure exit logs
+    // (its caller's console.error carries diagnosability), and the resolve
+    // path is silent BY DESIGN (a normally-resolved stream failed at
+    // nothing; the retirement itself is the observable event). The NOTE is
+    // written only on the failure exit (withNote): a stream that resolved
+    // normally after retirement failed at nothing — a not-delivered claim
+    // there would be false and violate the session fence
+    // (UT-CONSOLE-199-017's untouched-placeholder contract).
+    // Aborted sends stay OUT: cancelStream owns their settle (it aborts
+    // without nulling abortRef and settles the placeholder itself). A
+    // superseded send strands — the A2A branch has no finally.
+    const settleRetiredSend = (withNote: boolean): void => {
+      // Named legs — each is load-bearing and individually reviewable:
+      const abortedTeardown = controller.signal.aborted;
+      const stillOwnsController = abortRef.current === controller;
+      const retiredOrRotated = !isCurrentConversation() || !(authCtx?.lifecycle?.isCurrent() ?? true);
+      if (!abortedTeardown && stillOwnsController && retiredOrRotated) {
+        // The note is failure-exit only, never for interrupted or delivered
+        // sends; the noteContentless helper owns the contentless predicate
+        // (writes only on a textless placeholder — ONE implementation).
+        if (withNote && !streamInterrupted && !streamDelivered) noteContentless(A2A_NOT_DELIVERED_MESSAGE);
+        setMessages((prev) => prev.map((m) =>
+          m.id === agentMsgId && m.isStreaming
+            ? { ...m, isStreaming: false }
+            : m));
+        settleStreamFlags();
+      }
     };
 
     if (USE_MOCK) {
@@ -2164,8 +2224,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       try {
         await mockStreamA2A(text, handleEvent, controller.signal);
       } catch (err) {
-        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
-        console.error("mock stream dispatch failed", err);
+        // Diagnosability for real failures: the log fires for retired/
+        // rotated sends and live ones — NEVER for aborted teardowns (a
+        // user cancel or supersede is an expected exit, not a failure).
+        if (!controller.signal.aborted) console.error("mock stream dispatch failed", err);
+        if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) {
+          settleRetiredSend(true);
+          return true;
+        }
         if (!streamErrorSurfaced) setError(friendlyError(err instanceof Error ? err.message : String(err)));
         settleStreamFailure();
         return true;
@@ -2173,7 +2239,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // The success settle carries the same fence as the catch arm and the
       // real onComplete (all three legs) — a superseded or retired send's
       // late mock return must not clear its successor's streaming state.
-      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
+      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) {
+        settleRetiredSend(false);
+        return true;
+      }
       updateAgent({ isStreaming: false });
       setIsStreamingTracked(false);
       setConnectionStatus("idle");
@@ -2273,10 +2342,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         signal: controller.signal,
       });
     } catch (err) {
-      // Fences first: an aborted (superseded/cancelled) or retired send
-      // settles via its own ownership logic, never here.
-      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) return true;
-      console.error("a2a stream dispatch failed", err);
+      // Diagnosability for real failures: the log fires for retired/
+      // rotated sends and live ones — NEVER for aborted teardowns (a
+      // user cancel or supersede is an expected exit, not a failure).
+      if (!controller.signal.aborted) console.error("a2a stream dispatch failed", err);
+      if (controller.signal.aborted || !(authCtx?.lifecycle?.isCurrent() ?? true) || !isCurrentConversation()) {
+        settleRetiredSend(true);
+        return true;
+      }
       // A specific error already surfaced: it stands, and the settle
       // guarantees the streaming state cannot be left latched.
       if (streamErrorSurfaced) {
@@ -2287,6 +2360,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       settleStreamFailure();
       return true;
     }
+    // The retired-send settle on the RESOLVE path — the production-reachable
+    // exit (the client resolves retired sends without throwing; the current
+    // send's callbacks already settled, so the ownership predicate no-ops).
+    // Flags only, NEVER the note: a normally-resolved stream failed at
+    // nothing — the session fence's untouched-placeholder contract holds
+    // (UT-CONSOLE-199-017).
+    settleRetiredSend(false);
     // The A2A stream was dispatched: report dispatched=true (#397 draft-
     // restore contract; the stream callbacks and the catch's settle own the
     // streaming settle).
