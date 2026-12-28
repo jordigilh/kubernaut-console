@@ -14,8 +14,7 @@ import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { parseApprovalToolResult } from "../lib/approval-request-dto";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus, type StatusSubscribeOptions } from "../lib/a2a-status-client";
-import { callMcpTool, type McpResult } from "../lib/mcp-client";
-import { _resetSession } from "../lib/mcp-client";
+import { callMcpTool, type McpResult, _resetSession } from "../lib/mcp-client";
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn((_text: string) => ({
@@ -2972,7 +2971,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         if (!produce) return Promise.reject(new Error(`unexpected approve #${approveSeq} — the harness flow broke before this point`));
         return produce();
       }
-      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+      // Any other tool on this path is equally a harness-flow fault — a
+      // silent error result would accommodate a flow change the plan never
+      // anticipated.
+      return Promise.reject(new Error(`unexpected tool ${toolName} — the harness flow broke before this point`));
     });
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
