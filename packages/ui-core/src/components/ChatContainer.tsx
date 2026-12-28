@@ -570,6 +570,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // or a live approval_request_resolved event) is newer and still decides
   // the card.
   const [sideCardReadObservedResolution, setSideCardReadObservedResolution] = useState<{ name: string; resolution: ApprovalResolution | undefined } | null>(null);
+  // The rendered card's approval ROUND (reactive mirror of the map entry,
+  // set in LOCKSTEP with setSideCardApproval at every read landing). The
+  // presenter keys the card on it: a fresh round REMOUNTS the card, so the
+  // latch, the reason, and the countdown reset by construction — no
+  // prop-driven reset effects, no gate races. Cross-RAR safe by lockstep:
+  // it only ever changes together with the card itself.
+  const [sideCardApprovalRound, setSideCardApprovalRound] = useState(0);
   // Per-RAR approval-round sequence — EXACT-STRING keyed by the
   // read's canonical name (never matchesRarName: a bare/qualified spelling
   // pair would fork one RAR into two round sequences). Incremented at
@@ -603,6 +610,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalRoundByRarRef.current = {};
       // The new conversation owes no side card.
       setSideCardApproval(null);
+      setSideCardApprovalRound(0);
       // R18-4: the new conversation owes no in-flight decision.
       pendingApprovalDecisionRef.current = new Map();
       setPendingApprovalDecisionRars(new Set());
@@ -790,6 +798,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         delete approvalReviewTokensRef.current[approvalData.name];
       }
       setSideCardApproval(approvalData);
+      setSideCardApprovalRound(approvalRoundByRarRef.current[approvalData.name] ?? 0);
       // CR #9: an authorized read restores access — the notice goes, and
       // the denial latch must not outlive the recovery (a stale
       // approvalDenied would keep the watchdog disarmed for a later
@@ -1512,6 +1521,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setSideCardApproval((prev) =>
         prev === null || matchesRarName(prev.name, approvalData.name) || matchesRarName(prev.name, rarName) ? approvalData : prev,
       );
+      // Lockstep round mirror: only when the refresh actually replaced the
+      // card (the retained-card mismatch case keeps the current round).
+      setSideCardApprovalRound((prevRound) =>
+        sideCardApproval !== null && !matchesRarName(sideCardApproval.name, approvalData.name) && !matchesRarName(sideCardApproval.name, rarName)
+          ? prevRound
+          : (approvalRoundByRarRef.current[approvalData.name] ?? 0),
+      );
       // CR #9: an authorized re-bind restores access — the notice goes.
       setApprovalAccessRevoked(null);
       // The refresh's card is current: it may disarm the watchdog.
@@ -2178,6 +2194,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // The permission-gated approval side card (action surface) + the
     // resolution derived from the transcript's marker (single source).
     sideCardApproval, sideCardResolution,
+    // The card's approval round (the remount key segment).
+    sideCardApprovalRound,
     // CR #9: the neutral access-changed notice state (owner ruling).
     approvalAccessRevoked,
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
@@ -2607,6 +2625,8 @@ export function ChatPresenter() {
     // The permission-gated approval side card (action surface) + the
     // resolution derived from the transcript's marker (single source).
     sideCardApproval, sideCardResolution,
+    // The card's approval round (the remount key segment).
+    sideCardApprovalRound,
     // CR #9: the neutral access-changed notice state (owner ruling).
     approvalAccessRevoked,
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
@@ -2812,11 +2832,12 @@ export function ChatPresenter() {
       {sideCardApproval !== null && surfaceMode !== "popover" && (
         <aside className="kn-approval-side-card" aria-label="Pending approval request" data-testid="approval-side-card">
           <ApprovalCard
-            // Fresh-read precedence: keyed by RAR AND the read's
-            // review_token — a fresh read is a fresh decision round, so the
-            // card re-instantiates and the prior round's local submitted
-            // latch/reason never block the re-armed round.
-            key={`${sideCardApproval.name}:${sideCardApproval.reviewToken ?? ""}`}
+            // Fresh-read precedence: keyed by RAR, the read's review_token,
+            // AND the approval round — a fresh round REMOUNTS the card even
+            // when a same-token re-arm keeps name and token identical, so
+            // the prior round's local submitted latch, reason, and countdown
+            // never block or leak into the re-armed round.
+            key={`${sideCardApproval.name}:${sideCardApproval.reviewToken ?? ""}:${sideCardApprovalRound}`}
             request={sideCardApproval}
             resolution={sideCardResolution}
             onApprove={(reason) => handleApprove(sideCardApproval.name, reason)}

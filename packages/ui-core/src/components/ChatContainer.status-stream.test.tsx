@@ -2608,6 +2608,62 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
+  // A same-token re-arm after the prior round's SUCCESS settle: name and
+  // token are identical, but the round advanced — the key includes the
+  // round, so the card REMOUNTS and the successor round starts with a
+  // fresh latch, a fresh reason, and a fresh countdown.
+  it("UT-CONSOLE-475-006: a same-token re-arm's fresh round remounts the card — the successor stays decidable", async () => {
+    // Control objectives: AC-12 (the re-armed journey stays completable).
+    const h = wireRoundDiscriminatorHarness({ sameToken: true });
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The prior round's success settles IMMEDIATELY (round current at
+    // settle): the card renders resolved and its latch is moot.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      h.resolveRound1("approved");
+      await drainMicrotasks(3);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+
+    // The same-token re-arm: the fresh read lands AFTER the settle — the
+    // identical name:token key would have kept the old instance; the round
+    // in the key remounts it.
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // Fresh-read precedence reopens the card; the REMOUNT guarantees the
+    // controls are offered (pre-fix: the surviving instance's submitted
+    // latch kept both buttons disabled with no healing path).
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+
+    // The successor round DECIDES via Decline on the identical token — the
+    // decision value discriminates (the prior round stamped Approved on the
+    // shared marker; Rejected proves the successor's own stamp landed).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v1:${"aa".repeat(32)}` });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled());
+  });
+
   // Distinct markers across turns: the CURRENT round's decision must not
   // rewrite PRIOR-round history. An approve on turn one followed by a
   // decline on turn two must display Approved then Rejected — never two
