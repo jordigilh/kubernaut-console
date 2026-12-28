@@ -736,6 +736,24 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         push(consumersByKey, groupKey(query), outcome);
       }
     }
+    // Unmatched text-bearing outcomes are still DEMAND for their own text
+    // group: when blank-question outcomes consumed every attempt, the
+    // surviving text evidence must not silently drop from the ambiguity
+    // decision — the disclosure keys on it. Exclusions mirror the consumed
+    // loop above and the pairing contract: exchange-id-linked rows are
+    // determinate; the blank/textless arms are the never-demand residual
+    // classes; an unparseable-time outcome never inflates demand (its
+    // temporal attribution is undecidable — the same rule that keeps it
+    // from consuming).
+    const consumingOutcomeIds = new Set<string>();
+    for (const { outcome } of consumedBy.values()) consumingOutcomeIds.add(outcome.id);
+    for (const event of ordered) {
+      if (event.type !== FOLLOWUP_EVENT_TYPES.answerDelivered && event.type !== FOLLOWUP_EVENT_TYPES.outOfScopeRefused) continue;
+      if (exchangeIdOf(event) !== undefined || consumingOutcomeIds.has(event.id)) continue;
+      if (event.question === undefined || event.question === "") continue;
+      if (isUnparseable(event.time)) continue;
+      push(consumersByKey, groupKey(event), event);
+    }
     for (const [key, attempts] of attemptsByKey) {
       const consumers = consumersByKey.get(key) ?? [];
       if (consumers.length < 1) continue;

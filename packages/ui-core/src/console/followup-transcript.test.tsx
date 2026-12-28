@@ -1434,4 +1434,31 @@ describe("UT-CONSOLE-415-010: the exchange-id arm's \"\"-question outcome — th
   });
 });
 
+describe("UT-CONSOLE-415-011: unmatched text-bearing outcomes keep their text evidence in the ambiguity decision (AU-2/AU-3)", () => {
+  it("two blank-question outcomes consume both attempts; the later text-bearing outcome's evidence still flags the guesses", () => {
+    // The bot-review trace: the merge base left the blank outcomes
+    // unmatched, matched the text-bearing outcome, and warned; the
+    // chronological pairing must not silently drop that warning — the
+    // blanks' exchanges disclose their guesses via the group the
+    // unmatched outcome's text evidence keeps ambiguous.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-blank-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "first blank's answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-blank-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "second blank's answer", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "text-bearing answer", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+    const blank1 = read.exchanges.find((e) => e.anchorEventId === "evt-blank-1");
+    const blank2 = read.exchanges.find((e) => e.anchorEventId === "evt-blank-2");
+    expect(blank1?.attributionAmbiguous).toBe(true);
+    expect(blank2?.attributionAmbiguous).toBe(true);
+    const real = read.exchanges.find((e) => e.anchorEventId === "evt-real");
+    expect(real?.question).toBe("what changed?");
+  });
+});
+
 afterEach(() => cleanup());
