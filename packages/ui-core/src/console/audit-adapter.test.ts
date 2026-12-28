@@ -788,7 +788,7 @@ describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser 
 // PLAN.md §1), pinned together — "" is a preserved record anomaly;
 // null/undefined stay honestly absent.
 // Control objectives: FedRAMP AU-2/AU-3, SI-10; OWASP ASVS V5.1.
-describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved, null/undefined absent", () => {
+describe("UT-CONSOLE-415-001: followupString's empty-string boundary — \"\" preserved, null/undefined absent (the shared mapping arm; per-column arms ride one call site)", () => {
   it("maps a followup row with question \"\", answer null, context_as_of \"\" onto preserved-\"\"/absent-null fields", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
       events: [
