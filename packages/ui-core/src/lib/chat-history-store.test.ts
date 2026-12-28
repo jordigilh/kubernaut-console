@@ -3617,6 +3617,68 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(rRestored!.messages.some((m) => m.serverMessageId === "mid-ra-old")).toBe(false);
   });
 
+  it("UT-CONSOLE-488-001: the floor anchor is chronological — a fractional-seconds max survives the count-cap trim that raw string order evicts", () => {
+    // Control objectives: FedRAMP AU-2/AU-3 (record reconstructability —
+    // evicting the true max keyed pair orphans keyed events above the
+    // surviving floor, a partial loss the degrade ladder does not cover).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = bulkMessages("anchor-frac", CHAT_HISTORY_MAX_MESSAGES);
+    // Raw string order puts the PLAIN timestamp after the fraction
+    // ('.' < 'Z'), so the pre-fix anchor is the plain pair and the
+    // fraction pair — chronologically LATER — loses its exemption.
+    const olderKeyed = message({ id: "frac-old-keyed", text: "older keyed", timestamp: 200, serverMessageId: "mid-frac-old", serverTime: "2026-12-21T09:00:00Z" });
+    const anchor = message({ id: "frac-new-keyed", text: "anchor keyed", timestamp: 201, serverMessageId: "mid-frac-new", serverTime: "2026-12-21T09:00:00.5Z" });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyless, olderKeyed, anchor], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys);
+    const saved = raw.messages ?? [];
+    expect(saved).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(raw.stitchingProvenance).toBe("bridge");
+    expect(saved.some((m) => m.id === "frac-new-keyed" && m.serverTime === "2026-12-21T09:00:00.5Z")).toBe(true);
+    expect(saved.some((m) => m.id === "frac-old-keyed")).toBe(false);
+    expect(saved.some((m) => m.id === "anchor-frac-0")).toBe(false);
+  });
+
+  it("UT-CONSOLE-488-002: the load-side shared trim agrees — a numeric-offset entry's raw-string advantage no longer decides the anchor", () => {
+    // Control objectives: FedRAMP AU-2/AU-3 (the restore trim and the
+    // save trim share the anchor rule, so the retained windows cannot
+    // diverge).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const rKeyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => msg007({ id: `off-ra-${i}`, text: `ra ${i}`, timestamp: i }));
+    write007(base007([
+      ...rKeyless,
+      // 10:00+01:00 == 09:00Z: chronologically EARLIER than 09:30Z but
+      // raw-string GREATER ('1' > '0' at the hour digit).
+      msg007({ id: "off-decoy", serverMessageId: "mid-off-decoy", serverTime: "2026-12-21T10:00:00+01:00", timestamp: 200 }),
+      msg007({ id: "off-anchor", serverMessageId: "mid-off-anchor", serverTime: "2026-12-21T09:30:00Z", timestamp: 201 }),
+    ], { stitchingProvenance: "bridge" }));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.stitchingProvenance).toBe("bridge");
+    expect(restored!.messages.some((m) => m.serverMessageId === "mid-off-anchor")).toBe(true);
+    expect(restored!.messages.some((m) => m.serverMessageId === "mid-off-decoy")).toBe(false);
+  });
+
+  it("UT-CONSOLE-488-003: sub-millisecond fractions order the anchor — a collapsed-millisecond tie cannot evict the later pair", () => {
+    // Date.parse truncates fractions to whole milliseconds, so .0009 and
+    // .0001 tie at ms; the digit-wise fraction compare retains the .0009
+    // pair as the anchor. The .0009 pair PRECEDES its rival in array
+    // order deliberately: a collapsed-ms compare resolves ties to the
+    // array-LAST entry, so only this ordering makes that counterfactual
+    // genuinely evict the .0009 pair (the reverse ordering would pass
+    // under both implementations and prove nothing).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = bulkMessages("anchor-subms", CHAT_HISTORY_MAX_MESSAGES);
+    const anchor = message({ id: "subms-anchor", text: "anchor keyed", timestamp: 201, serverMessageId: "mid-subms-anchor", serverTime: "2026-12-21T09:00:00.0009Z" });
+    const rival = message({ id: "subms-rival", text: "rival keyed", timestamp: 200, serverMessageId: "mid-subms-rival", serverTime: "2026-12-21T09:00:00.0001Z" });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyless, anchor, rival], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys);
+    const saved = raw.messages ?? [];
+    expect(saved).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(saved.some((m) => m.id === "subms-anchor")).toBe(true);
+    expect(saved.some((m) => m.id === "subms-rival")).toBe(false);
+  });
+
   it("UT-CONSOLE-425-005: an astral-character paste truncates on a code-point boundary — no lone surrogate survives the cut", () => {
     // The cut lands on the paste's LOW surrogate (the trailing "x" makes
     // the length odd, cut 69975 — a LOW index); the helper backs off one
