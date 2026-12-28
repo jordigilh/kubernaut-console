@@ -598,18 +598,23 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // Grounded round-11 (O1): the same one-home hoist as the answer
       // branch — no triple re-evaluation, no non-null assertions.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
+      // #415 (delta review, finding 1): hoisted ONCE — the field and the
+      // flag below read the same resolved expression, so the flag ⟺
+      // refusalReason === "" invariant cannot drift apart by a future
+      // single-operand edit (the round-11 O1 discipline).
+      const resolvedReason = event.refusalReason ?? event.reason;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
       exchanges.push({
         question: exchangeQuestionOf(event.question, query?.question),
         refused: true,
-        refusalReason: event.refusalReason ?? event.reason,
+        refusalReason: resolvedReason,
         // #415 (round-4 low, sig 16fe66d5): the answer arm's
         // empty-flagging, mirrored — a resolved-empty refusal reason is a
         // named record anomaly, never silently degraded to the
         // outside-context prose. The flag keys on the RESOLVED value so
         // the reason-"" fallback shape cannot split flag from prose
         // (adversarial round 0, finding 2).
-        ...((event.refusalReason ?? event.reason) === "" ? { refusalReasonEmptyOnRecord: true as const } : {}),
+        ...(resolvedReason === "" ? { refusalReasonEmptyOnRecord: true as const } : {}),
         contextAsOf: event.contextAsOf,
         mcpSessionId: session,
         anchorEventId: event.id,
