@@ -3059,6 +3059,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(6);
     });
     await act(async () => { await drainMicrotasks(4); });
+    // The settlement chain's refresh ran (read three, the rejecting one) —
+    // pins the premise the absence check rides on: the suppression is the
+    // guard's, not a flow that never reached the refresh.
+    await waitFor(() => expect(h.readSeq()).toBe(3));
     expect(screen.queryByText(/No decision was recorded/i)).not.toBeInTheDocument();
     // The fresh round's card is the surface and stays decidable.
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
@@ -3080,7 +3084,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     // The third decision dispatches with the re-read token and closes the
     // card — the journey completes, and the re-read banner it set clears
-    // on that success.
+    // on that success. Gate the click on the enabled button first: the
+    // missing-binding settlement's latch release settles a render after
+    // its banner, and a click on a still-latched button is a silent no-op.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
