@@ -2147,9 +2147,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
   });
 
-  // Shared read payload for the approval-round cells — every round
-  // reports Pending with its OWN token (v<readSeq>), so a decision must
-  // bind to the CURRENT round's read. Flat wire shape (the pinned
+  // Shared read payload for the approval-round cells — every round reports
+  // Pending with its OWN token (v<readSeq>), so a decision must bind to the
+  // CURRENT round's read; the sameToken option deliberately repeats the
+  // prior round's token (the surviving-card-instance window). Flat wire
+  // shape (the pinned
   // kubernaut_get_approval_request DTO): the request's decision state
   // travels in the top-level `decision` field.
   const pendingBindingRead = (token: string) => ({
@@ -2406,7 +2408,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // resolution); the fresh-round marker stays unstamped so the card pairs
   // with a Pending marker and stays decidable.
   it("UT-CONSOLE-475-003: a late round-1 response stamps only its own marker when the re-arm minted a round-2 marker", async () => {
-    // Control objectives: AC-12.
+    // Discriminating scope: the marker SPLIT (which marker receives the
+    // resolution). Journey completion is pinned by cells 001/002/005.
     const h = wireRoundDiscriminatorHarness();
     renderChat();
     await sendFromComposer("investigate");
