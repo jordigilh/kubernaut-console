@@ -3165,11 +3165,18 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // inert, under-draining is the vacuous-pass hazard.
     const resolveHeldRefresh = heldReads[0];
     if (!resolveHeldRefresh) throw new Error("the missing-binding refresh never started — the harness flow broke before this point");
+    // Exactly ONE read was held: a second entry means the flow issued an
+    // extra refresh the plan did not anticipate (index drift).
+    expect(heldReads).toHaveLength(1);
     await act(async () => {
       resolveHeldRefresh(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`));
       await drainMicrotasks(6);
     });
     await act(async () => { await drainMicrotasks(4); });
+    // All four planned reads ran (the held refresh resolved LAST) — pins
+    // the premise the absence check rides on, symmetric to the sibling
+    // cell's refresh-occurrence pin.
+    await waitFor(() => expect(h.readSeq()).toBe(4));
     expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
     // The fresh round's card is the surface and stays decidable (the
     // missing-binding branch has no strip; the card keeps the token its
