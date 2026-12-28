@@ -824,10 +824,14 @@ describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved,
     // never "" — only the exact empty string is the preserved anomaly.
     expect(read.lifecycle?.events[0].answer).toBeUndefined();
     expect(read.lifecycle?.events[1]).toMatchObject({ id: "evt-fu-omitted", question: "" });
-    expect(read.lifecycle?.events[1].answer).toBeUndefined();
-    expect(read.lifecycle?.events[1].contextAsOf).toBeUndefined();
     // Every column the omitted row drops is asserted absent — the row
     // cannot pass on a partial mapping defect.
+    expect(read.lifecycle?.events[1].answer).toBeUndefined();
+    expect(read.lifecycle?.events[1].contextAsOf).toBeUndefined();
     expect(read.lifecycle?.events[1].mcpSessionId).toBeUndefined();
+    expect(read.lifecycle?.events[1].refusalReason).toBeUndefined();
+    expect(read.lifecycle?.events[1].boundPrincipal).toBeUndefined();
+    expect(read.lifecycle?.events[1].requestedRrId).toBeUndefined();
+    expect(read.lifecycle?.events[1].followupExchangeId).toBeUndefined();
   });
 });
