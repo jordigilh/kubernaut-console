@@ -1916,19 +1916,19 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // drift residual): a round-N notice whose own retry succeeds stale
       // now survives — the fresher round's read state wins.
       if (roundCurrent) clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
-      // The ACCEPTANCE signal is
-      // round-guarded too — `false` releases the card's `submitted` latch,
-      // and a stale round's success must release it: a same-token re-arm
-      // (the ApprovalCard key name:reviewToken is unchanged) keeps the
-      // prior-round instance alive into the re-arm, where a held latch
-      // would block the fresh round with no healing path. The decision DID
-      // record server-side; the latch, not the record, is what false
-      // releases.
+      // The ACCEPTANCE signal is round-guarded too — `false` releases the
+      // card's `submitted` latch on a stale round's success. The remount
+      // key already makes this defense-in-depth: a round bump REMOUNTS the
+      // card (the old instance unmounts with its latch), so the false
+      // release lands on a dead instance as a no-op — but the signal stays
+      // truthful (a stale success must not read as "recorded for the
+      // current round"), and any future non-remounting card reuses it
+      // correctly. The decision DID record server-side; the latch, not the
+      // record, is what false releases.
       // Like the decline flip, this acceptance signal uses the CALL-TIME
       // derivation while the stamp re-derives inside the deferred updater —
       // the two can diverge in the deferred window (the DD's named
-      // residual): a same-token re-arm freezing there leaves the surviving
-      // instance's latch held until its next settle.
+      // residual).
       return roundCurrent;
     },
     [submitApprovalDecision, stampRoundGuardedResolution, clearRecoveredApprovalNotice, user.name, user.email],
@@ -1944,13 +1944,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // CodeRabbit 4962342051: the resolution is RAR-scoped like Approve…
       const roundCurrent = stampRoundGuardedResolution(rarName, out.round, out.markerId, { name: rarName, decision: "Rejected" as const, decidedBy: user.name || user.email });
       // …but the LOCAL phase flip stays investigation-fenced AND
-      // round-guarded : A's decline must not fail B's live
-      // conversation, and a stale round's decline must not fail a same-name
-      // re-arm's re-armed-round conversation (the same investigation). The flip
-      // keys on the CALL-TIME derivation returned above — the freshest
-      // value available to it; the stamp may take the other branch when a
-      // read freezes inside the deferred-updater window (the DD's named
-      // residual).
+      // round-guarded: A's decline must not fail B's live
+      // conversation, and a stale round's decline must not fail a
+      // same-name re-arm's successor conversation (the same investigation).
+      // The flip keys on the CALL-TIME derivation returned above — the
+      // freshest value available to it; the stamp may take the other branch
+      // when a read freezes inside the deferred-updater window (the DD's
+      // named residual).
       if (roundCurrent && out.sameInvestigation) setCurrentPhase("failed");
       // Round-guarded like Approve (see its comment): a stale round's
       // success must not clear the fresh round's recovery notice.
