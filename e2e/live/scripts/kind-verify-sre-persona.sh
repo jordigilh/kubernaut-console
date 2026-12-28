@@ -4,7 +4,7 @@
 # The lane's Keycloak realm (staged by setup-demo-infra from upstream
 # test/infrastructure/keycloak-realm-demo.json) provisions sre-user with the
 # /sre group (the realm mapper's full.path:false emits the bare name "sre").
-# The live suite consumes ten MCP tools as the sre persona, granted by
+# The live suite consumes eleven MCP tools as the sre persona, granted by
 # operator-rendered and harness-owned ClusterRoles and enforced server-side
 # by SAR. Run 52269367342 showed those grants can drift for the whole run
 # (rules reconciled only at teardown) while the setup-time SAR checks pass:
