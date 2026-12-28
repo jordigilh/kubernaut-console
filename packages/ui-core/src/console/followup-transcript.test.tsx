@@ -1413,4 +1413,25 @@ describe("UT-CONSOLE-415-009: whitespace-only question text stays server-owned t
   });
 });
 
+describe("UT-CONSOLE-415-010: the exchange-id arm's \"\"-question outcome — the linked query's text wins", () => {
+  it("an id-paired outcome carrying question \"\" renders its linked query's text, never the masqueraded \"\"", () => {
+    // Ensemble r4 (run1): the id-paired arm also flows through
+    // exchangeQuestionOf — pre-#415 it rendered event.question ?? query
+    // (the "" masquerade); pinned so the arm cannot regress.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "linked question", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-Q" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "scaled to 3", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-Q" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({
+      question: "linked question",
+      answer: "scaled to 3",
+      anchorEventId: "evt-a",
+    });
+    expect(read.exchanges[0].answerNotRecorded).toBeUndefined();
+  });
+});
+
 afterEach(() => cleanup());

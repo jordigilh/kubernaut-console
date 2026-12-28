@@ -826,5 +826,8 @@ describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved,
     expect(read.lifecycle?.events[1]).toMatchObject({ id: "evt-fu-omitted", question: "" });
     expect(read.lifecycle?.events[1].answer).toBeUndefined();
     expect(read.lifecycle?.events[1].contextAsOf).toBeUndefined();
+    // Ensemble r4 (run4): every column the omitted row drops is asserted
+    // absent — the row cannot pass on a partial mapping defect.
+    expect(read.lifecycle?.events[1].mcpSessionId).toBeUndefined();
   });
 });
