@@ -59,8 +59,10 @@ export interface FollowupExchange {
   /**
    * True when the RESOLVED refusal reason (refusal_reason, falling
    * back to the generic reason column) is "" — the preserved record
-   * anomaly, flagged (mirroring answerEmptyOnRecord), never silently
-   * degraded to the generic outside-context prose.
+   * anomaly, flagged, never silently degraded to the generic
+   * outside-context prose. The answer arm's empty-flagging discipline
+   * scoped to the resolved value; the answer arm's own flag keeps its
+   * pre-existing undefined-or-"" semantics (plan residual 5.3).
    */
   refusalReasonEmptyOnRecord?: true;
   /** The as-of-terminal context label recorded with the answer/refusal. */
@@ -653,11 +655,14 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         question: exchangeQuestionOf(event.question, query?.question),
         refused: true,
         refusalReason: resolvedReason,
-        // The answer arm's empty-flagging, mirrored — a resolved-empty
-        // refusal reason is a named record anomaly, never silently
-        // degraded to the outside-context prose. The flag keys on the
-        // RESOLVED value so the reason-"" fallback shape cannot split
-        // flag from prose.
+        // The answer arm's empty-flagging discipline on the refusal arm,
+        // scoped to the RESOLVED value: a resolved-empty refusal reason
+        // is a named record anomaly, never silently degraded to the
+        // outside-context prose. (The answer arm's own flag covers
+        // undefined-or-"" — each arm keeps its pre-existing pinned
+        // semantics; plan residual 5.3.) The flag keys on the RESOLVED
+        // value so the reason-"" fallback shape cannot split flag from
+        // prose.
         ...(resolvedReason === "" ? { refusalReasonEmptyOnRecord: true as const } : {}),
         contextAsOf: event.contextAsOf,
         mcpSessionId: session,
@@ -823,29 +828,29 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // attempts already determinately matched adds no pressure;
     // independent eligibility is not additional matching capacity).
     // The scope keeps CONSUMED attempts available — blank-consumed
-    // attempts stay valid evidence. The O(1) group flag short-circuits
-    // the all-determinate fail path; the time-sorted break bounds each
-    // scan to the outcome's temporal prefix (the pairing loop's own
-    // receipt: ineligibility propagates through the sorted order).
-    const groupHasClaimable = new Map<string, boolean>();
+    // attempts stay valid evidence. The per-group claimable sublist
+    // (order-preserving, time-sorted) short-circuits the all-determinate
+    // fail path at O(1), and the time-sorted break bounds each scan to
+    // the outcome's temporal prefix (the pairing loop's own receipt:
+    // ineligibility propagates through the sorted order).
+    const claimableAttempts = new Map<string, AuditEventRecord[]>();
     for (const [key, attempts] of attemptsByKey) {
-      groupHasClaimable.set(key, attempts.some((attempt) => !determinateClaims.has(attempt.id)));
+      const claimable = attempts.filter((attempt) => !determinateClaims.has(attempt.id));
+      if (claimable.length > 0) claimableAttempts.set(key, claimable);
     }
     for (const { event } of unmatchedTextOutcomes) {
-      const key = groupKey(event);
-      if (groupHasClaimable.get(key) !== true) continue;
-      const attempts = attemptsByKey.get(key);
-      if (attempts === undefined) continue;
+      const claimable = claimableAttempts.get(groupKey(event));
+      if (claimable === undefined) continue;
       let admitted = false;
-      for (const attempt of attempts) {
+      for (const attempt of claimable) {
         if (!notAfter(attempt, event)) break;
-        if (!determinateClaims.has(attempt.id) && sessionEligible(event, attempt)) {
+        if (sessionEligible(event, attempt)) {
           admitted = true;
           break;
         }
       }
       if (!admitted) continue;
-      push(consumersByKey, key, event);
+      push(consumersByKey, groupKey(event), event);
     }
     for (const [key, attempts] of attemptsByKey) {
       const consumers = consumersByKey.get(key) ?? [];
