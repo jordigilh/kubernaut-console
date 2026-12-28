@@ -3048,7 +3048,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // The held denial resolves AFTER the fresh read: the branch's refresh
     // fails without bumping, so the settlement is stale. Settle the full
     // handler chain, then the absence check (a synchronous check at
-    // button-enable time would pass vacuously).
+    // button-enable time would pass vacuously). The 6 drains map to the
+    // settlement chain's hops (approve-promise resume → error branch →
+    // the rejected refresh's catch → caller resume → guard settle →
+    // finally release); slack only — over-draining is inert,
+    // under-draining is the vacuous-pass hazard.
     await act(async () => {
       heldApprove!({ error: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" } });
       await drainMicrotasks(6);
@@ -3147,15 +3151,19 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     // The held refresh lands LAST: its ownership check fails, it returns
     // without bumping, and the stale settlement must be suppressed.
+    // The 6 drains map to the settlement chain's hops (the held read's
+    // landing → ownership discard → return false → caller resume →
+    // guard settle → finally release); slack only — over-draining is
+    // inert, under-draining is the vacuous-pass hazard.
     await act(async () => {
       heldReads[0]!(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`));
       await drainMicrotasks(6);
     });
     await act(async () => { await drainMicrotasks(4); });
     expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
-    // The fresh round's card is the surface and stays decidable (its
-    // token was stripped by the settlement's binding hygiene — the
-    // retry re-reads and rebinds; decidability is token-independent).
+    // The fresh round's card is the surface and stays decidable (the
+    // missing-binding branch has no strip; the card keeps the token its
+    // read landed with, and decidability is token-independent anyway).
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
   });
@@ -5172,14 +5180,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    // Denied-banner pin (folded into the waitFor: the access note renders
+    // one microtask hop before the banner, so a bare getByText after the
+    // poll could false-fail on the first pass): the access-changed
+    // recovery notice is the missing-binding site's denied arm — it must
+    // PROCEED (the guard's not-landed baseline matches: the denial never
+    // bumps the round).
     await waitFor(() => {
       expect(screen.getByTestId("approval-access-note")).toBeInTheDocument();
       expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+      expect(screen.getByText(/your access to this approval request was denied/i)).toBeInTheDocument();
     });
-    // Denied-banner pin: the access-changed recovery notice is the
-    // missing-binding site's denied arm — it must PROCEED (the guard's
-    // not-landed baseline matches: the denial never bumps the round).
-    expect(screen.getByText(/your access to this approval request was denied/i)).toBeInTheDocument();
     const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
     expect(approveCalls).toHaveLength(0);
   });

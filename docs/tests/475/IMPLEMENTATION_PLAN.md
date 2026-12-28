@@ -237,9 +237,9 @@ CONSECUTIVE rounds with findings_new == 0.
   generation fence at the dispatch discards the response before the
   handler in every reachable path); the deferred-updater re-derivation is
   belt-and-suspenders, not load-bearing.
-- Notice-SET parity: RETIRED by the #487 slice (docs/tests/487/
-  IMPLEMENTATION_PLAN.md — the guard keys on the bump's origin: the
-  dispatch's own refresh bump is absorbed into the baseline, a
+- Notice-SET parity: RETIRED by the #487 slice
+  (docs/tests/487/IMPLEMENTATION_PLAN.md — the guard keys on the bump's
+  origin: the dispatch's own refresh bump is absorbed into the baseline, a
   superseding round's bump suppresses the SET). Pre-retirement record:
   the recovery-notice SET and the error banners inside
   `dispatchApprovalDecision` were NOT round-guarded (the handlers' CLEAR
@@ -247,7 +247,9 @@ CONSECUTIVE rounds with findings_new == 0.
   the direct round-currency gate was WRONG for these paths (the denial
   flow's own `refreshApprovalBinding` bumps the round, so the gate
   suppressed the LEGITIMATE denial banners). The #487 fix distinguishes
-  the self-inflicted refresh bump from a superseding round.
+  the self-inflicted refresh bump from a superseding round. Narrow
+  (pre-retirement reproduction scope): a failed dispatch in one round
+  plus a failed dispatch in the next, same name, same investigation.
 - Re-land sub-case: a retry read that re-lands on the EXISTING marker (no
   new marker minted) bumps the round and freezes the PRE-decision
   resolution — a confirmed success arriving after it takes the skip branch
