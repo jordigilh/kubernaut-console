@@ -2841,7 +2841,7 @@ export function ChatPresenter() {
             // when a same-token re-arm keeps name and token identical, so
             // the prior round's local submitted latch, reason, and countdown
             // never block or leak into the re-armed round.
-            key={`${sideCardApproval.name}:${sideCardApproval.reviewToken ?? ""}:${matchesRarName(sideCardApprovalRound?.name ?? "", sideCardApproval.name) ? sideCardApprovalRound.round : ""}`}
+            key={`${sideCardApproval.name}:${sideCardApproval.reviewToken ?? ""}:${sideCardApprovalRound?.name === sideCardApproval.name ? sideCardApprovalRound.round : ""}`}
             request={sideCardApproval}
             resolution={sideCardResolution}
             onApprove={(reason) => handleApprove(sideCardApproval.name, reason)}
