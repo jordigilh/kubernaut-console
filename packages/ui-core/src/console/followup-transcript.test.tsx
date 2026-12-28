@@ -1520,4 +1520,77 @@ describe("UT-CONSOLE-415-013: the refusal branch of the unmatched-text machinery
   });
 });
 
+describe("UT-CONSOLE-415-014: one attempt, two claimants — the blank pairs, the text-bearing outcome orphans; no flag (the single-attempt class)", () => {
+  it("renders two answered exchanges unflagged; the ambiguity flag's scope is attempt-attribution, not outcome-authenticity", () => {
+    // With ONE attempt there is nothing underdetermined about WHICH
+    // attempt each outcome answers (the flag's pinned scope); which
+    // OUTCOME is the real answer is a different axis, unflagged in the
+    // merge base too. Pinned so the shape cannot silently drift; named
+    // as a plan residual for the owner.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-blank", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "blank's answer", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "real's answer", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+    const blank = read.exchanges.find((e) => e.anchorEventId === "evt-blank");
+    expect(blank?.question).toBe("what changed?");
+  });
+});
+
+describe("UT-CONSOLE-415-015: an incomplete trail renders the ambiguity notes scoped to the loaded trail — no unloaded-page fabrication, no on-the-record overclaim", () => {
+  it("the all-outcome-flag shape (011's trail) renders three loaded-trail-scoped ambiguity notes under trailIncomplete", () => {
+    // The all-outcome-flag population has no unanswered entry to carry
+    // the incomplete hedge — the note's own prose must scope honestly.
+    const events = [
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-blank-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "first blank's answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-blank-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "second blank's answer", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "text-bearing answer", time: "2026-02-01T10:05:00Z" }),
+    ];
+    const { container } = render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess trailIncomplete read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    const notes = container.querySelectorAll('[data-followup-ambiguity="true"]');
+    expect(notes).toHaveLength(3);
+    for (const note of notes) {
+      expect(note.textContent).toMatch(/determinately answered in the loaded trail/);
+    }
+    expect(screen.getAllByText(/not derivable from the loaded trail/)).toHaveLength(3);
+    expect(screen.queryByText(/The trail is not fully loaded/)).toBeNull();
+    cleanup();
+  });
+});
+
+describe("UT-CONSOLE-415-016: the void-link door — a failed exchange-id link excludes the outcome from demand; the group's flag is suppressed (residual 5.7)", () => {
+  it("the 011 trail with the text outcome's id duplicated across outcomes fires ZERO flags where the id-less twin fires three", () => {
+    // The corruption arm of the zero-consumer class: the duplicate id
+    // fails BOTH linked outcomes closed (the symmetric duplicate-id
+    // fail-closed rule), and
+    // the id-bearing exclusion keeps them out of the unmatched-demand
+    // collection — the blanks' FIFO guesses render as determinate
+    // answers. Pinned so the shape cannot silently drift; the demand
+    // extension is owner-gated (plan residual 5.7).
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-blank-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "first blank's answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-blank-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "second blank's answer", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-real-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first linked answer", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-D" }),
+      followupEvent("evt-real-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second linked answer", time: "2026-02-01T10:06:00Z", followupExchangeId: "ex-D" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(4);
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+  });
+});
+
 afterEach(() => cleanup());

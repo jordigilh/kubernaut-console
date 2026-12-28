@@ -46,6 +46,9 @@ export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
 /** One Q&A exchange, reconstructed from typed follow-up events. */
 export interface FollowupExchange {
   /** The recorded question (query_received; answer_delivered may re-carry it). */
+  // A paired ""-question outcome renders the paired query's text — the
+  // anomaly is named on the event-detail screen, not the exchange
+  // (docs/tests/415/IMPLEMENTATION_PLAN.md §1, the question arm).
   question?: string;
   /** The recorded answer; absent on refusals and unanswered questions. */
   answer?: string;
@@ -95,7 +98,7 @@ export interface FollowupExchange {
    * counts toward the ambiguity; (b) a TEXTLESS consumer is not demand —
    * its pairing is the guess the flag discloses; (c) with zero consumers
    * the group never flags (outside the finding's one-session scope;
-   * residual §5 names it).
+   * residual §5 names it). The unmatched-outcome extension: an outcome carrying nonempty question text that paired no query (its attempts were consumed by blank-question outcomes) still counts as its text group's demand, and its OWN exchange flags under the same per-exchange rule when more than one group attempt could have preceded it — the text evidence never drops from the ambiguity decision.
    */
   attributionAmbiguous?: true;
 }
@@ -759,14 +762,14 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // surviving text evidence must not silently drop from the ambiguity
     // decision — the disclosure keys on it. Exclusions mirror the consumed
     // loop above and the pairing contract: exchange-id-linked rows are
-    // determinate (never collected), the blank/textless arms are the
-    // never-demand residual classes, and a notAfter-INELIGIBLE outcome —
-    // one no attempt of its group could precede — is determinately
-    // orphaned, never demand (counting it would only inflate the
-    // consumer side and suppress another exchange's honest warning).
-    // Against parseable attempts every unparseable-time outcome is
-    // ineligible by construction; the both-unparseable corner keeps the
-    // comparator contract's one-way string order.
+    // determinate or fail-closed (never collected), the blank/textless
+    // arms are the never-demand residual classes, and a notAfter-INELIGIBLE
+    // outcome — one no attempt of its group could precede — is
+    // determinately orphaned, never demand (counting it would only
+    // inflate the consumer side and suppress another exchange's honest
+    // warning). Against parseable attempts every unparseable-time outcome
+    // is ineligible by construction; the both-unparseable corner keeps
+    // the comparator contract's one-way string order.
     for (const { event } of unmatchedTextOutcomes) {
       const attempts = attemptsByKey.get(groupKey(event));
       if (attempts === undefined || !attempts.some((attempt) => notAfter(attempt, event))) continue;
