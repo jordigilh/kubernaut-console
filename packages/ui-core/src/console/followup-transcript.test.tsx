@@ -1313,6 +1313,18 @@ describe("UT-CONSOLE-415-005: the refusal-empty prose survives the flag-driven r
     expect(prose).toBeVisible();
     expect(prose.closest("li")?.getAttribute("data-followup-exchange")).toBe("refused");
   });
+
+  it("an ORPHAN \"\"-question refusal keeps its own \"\" — named at render, never masked as absent (ensemble round 2, run2 probe gap)", () => {
+    // The refusal twin of UT-CONSOLE-415-004's answer orphan:
+    // exchangeQuestionOf("", undefined) → "" on the refusal arm too.
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "", refusalReason: "" }),
+    ];
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Question: empty on the record")).toBeVisible();
+    expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
+    expect(screen.queryByText(/No answer is recorded/)).not.toBeInTheDocument();
+  });
 });
 
 describe("UT-CONSOLE-415-006: demand requires text equality — a \"\"-question outcome never suppresses another consumer's disclosure (AU-2/AU-3)", () => {
