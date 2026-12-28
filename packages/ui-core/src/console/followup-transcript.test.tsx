@@ -1458,6 +1458,32 @@ describe("UT-CONSOLE-415-011: unmatched text-bearing outcomes keep their text ev
     expect(blank2?.attributionAmbiguous).toBe(true);
     const real = read.exchanges.find((e) => e.anchorEventId === "evt-real");
     expect(real?.question).toBe("what changed?");
+    // The unmatched outcome's own exchange flags under the same
+    // per-exchange rule: which attempt it answers is underdetermined
+    // (both attempts could have preceded it, both were claimed by blanks).
+    expect(real?.attributionAmbiguous).toBe(true);
+  });
+});
+
+describe("UT-CONSOLE-415-012: a notAfter-ineligible orphan never inflates demand — it cannot suppress another exchange's warning (AU-2/AU-3)", () => {
+  it("an orphan predating every attempt is determinately orphaned; the matched consumer and the leftover attempt still flag", () => {
+    // The suppression trace: counting the unreachable orphan as demand
+    // made consumers 2 vs eligible attempts 2 — silently unflagging the
+    // genuinely ambiguous matched outcome and unanswered attempt.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-orphan-early", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "orphan predating every attempt", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "matched answer", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-orphan-early");
+    const real = read.exchanges.find((e) => e.anchorEventId === "evt-real");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(orphan?.attributionAmbiguous).toBeUndefined();
+    expect(real?.attributionAmbiguous).toBe(true);
+    expect(unanswered?.attributionAmbiguous).toBe(true);
   });
 });
 

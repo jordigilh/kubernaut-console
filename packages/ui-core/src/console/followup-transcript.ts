@@ -387,6 +387,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
 
   const exchanges: FollowupExchange[] = [];
   const consumedQueries = new Set<string>();
+  // Unmatched text-bearing outcome exchanges (answer/refusal rows that
+  // paired no query while carrying nonempty question text): the
+  // group-ambiguity post-pass counts them as demand and can flag their
+  // exchanges — their text evidence must not drop from the ambiguity
+  // decision just because a chronological pass found them no match.
+  const unmatchedTextOutcomes: { event: AuditEventRecord; exchangeIndex: number }[] = [];
   // Round-12: the pass-1 query each outcome CONSUMED (query id → the
   // outcome event and its exchange index), for the group-ambiguity
   // post-pass. An outcome that found no candidate (self-contained,
@@ -575,6 +581,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // drift.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
+      else if (exchangeIdOf(event) === undefined && event.question !== undefined && event.question !== "") unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
       exchanges.push({
         question,
         answer: event.answer,
@@ -603,6 +610,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // discipline the answer branch already follows).
       const resolvedReason = event.refusalReason ?? event.reason;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
+      else if (exchangeIdOf(event) === undefined && event.question !== undefined && event.question !== "") unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
       exchanges.push({
         question: exchangeQuestionOf(event.question, query?.question),
         refused: true,
@@ -741,17 +749,15 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // surviving text evidence must not silently drop from the ambiguity
     // decision — the disclosure keys on it. Exclusions mirror the consumed
     // loop above and the pairing contract: exchange-id-linked rows are
-    // determinate; the blank/textless arms are the never-demand residual
-    // classes; an unparseable-time outcome never inflates demand (its
-    // temporal attribution is undecidable — the same rule that keeps it
-    // from consuming).
-    const consumingOutcomeIds = new Set<string>();
-    for (const { outcome } of consumedBy.values()) consumingOutcomeIds.add(outcome.id);
-    for (const event of ordered) {
-      if (event.type !== FOLLOWUP_EVENT_TYPES.answerDelivered && event.type !== FOLLOWUP_EVENT_TYPES.outOfScopeRefused) continue;
-      if (exchangeIdOf(event) !== undefined || consumingOutcomeIds.has(event.id)) continue;
-      if (event.question === undefined || event.question === "") continue;
-      if (isUnparseable(event.time)) continue;
+    // determinate (never collected), the blank/textless arms are the
+    // never-demand residual classes, and a notAfter-INELIGIBLE outcome —
+    // one no attempt of its group could precede, including every
+    // unparseable-time outcome — is determinately orphaned, never demand
+    // (counting it would only inflate the consumer side and suppress
+    // another exchange's honest warning).
+    for (const { event } of unmatchedTextOutcomes) {
+      const attempts = attemptsByKey.get(groupKey(event));
+      if (attempts === undefined || !attempts.some((attempt) => notAfter(attempt, event))) continue;
       push(consumersByKey, groupKey(event), event);
     }
     for (const [key, attempts] of attemptsByKey) {
@@ -803,6 +809,15 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (eligibleAttemptIds !== undefined && eligibleAttemptIds.has(query.id)) {
         exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
       }
+    }
+  }
+  // The unmatched text-bearing outcomes flag under the same per-exchange
+  // rule, keyed by their OWN group (they consumed no query to key by):
+  // which attempt such an outcome answers is underdetermined exactly when
+  // more than one of its group's attempts could have preceded it.
+  for (const { event, exchangeIndex } of unmatchedTextOutcomes) {
+    if (outcomeAmbiguous(event, event)) {
+      exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
     }
   }
 
