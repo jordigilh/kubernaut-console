@@ -1754,4 +1754,31 @@ describe("UT-CONSOLE-415-019: the ambiguity check stays linear on the pathologic
   });
 });
 
+describe("UT-CONSOLE-415-020: the session-scoped claimable index — the session-ineligible fail path is O(1), never a full-list scan (the scan-bound guard)", () => {
+  it("n omitted-session queries + n empty-session outcomes on a multi-session trail projects within the bound", () => {
+    // The bot's measured probe: the unindexed gate scanned every
+    // claimable attempt before the session rejection — 4,143 ms at
+    // n=6,000 (merge base 48 ms). The session-scoped lists reject at
+    // O(1): the empty-session outcome's scope list is absent (only the
+    // omitted-session scope was populated), so no scan runs at all.
+    const n = 6_000;
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: trailTime(10, i), mcpSessionId: undefined }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`u-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `unmatched ${i}`, time: trailTime(20, i), mcpSessionId: "" }));
+    }
+    events.push(followupEvent("evt-d", FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: trailTime(21, n), mcpSessionId: "other" }));
+    const read = projectWithReceipt(events, 500, "UT-CONSOLE-415-020: session-ineligible fail path");
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    // Every empty-session outcome is determinately session-orphaned:
+    // no demand, no flags, no unanswered (the queries are consumed by
+    // nothing — they render unanswered).
+    expect(read.exchanges.find((e) => e.attributionAmbiguous === true)).toBeUndefined();
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeDefined();
+  });
+});
+
 afterEach(() => cleanup());

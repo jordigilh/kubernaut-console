@@ -829,26 +829,42 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // attempts already determinately matched adds no pressure;
     // independent eligibility is not additional matching capacity).
     // The scope keeps CONSUMED attempts available — blank-consumed
-    // attempts stay valid evidence. The per-group claimable sublist
-    // (order-preserving, time-sorted) short-circuits the all-determinate
-    // fail path at O(1), and the time-sorted break bounds each scan to
-    // the outcome's temporal prefix (the pairing loop's own receipt:
-    // ineligibility propagates through the sorted order).
-    const claimableAttempts = new Map<string, AuditEventRecord[]>();
+    // attempts stay valid evidence. The SESSION-SCOPED claimable lists
+    // (built before the scan: an omitted-session outcome reaches
+    // omitted- and ""-session attempts — the dual membership — while a
+    // defined session reaches only its own) reject session-ineligible
+    // demand at O(1) instead of a full-list scan; the determinate-claim
+    // filter rides the same lists, and the time-sorted break bounds each
+    // scan to the outcome's temporal prefix (the pairing loop's own
+    // receipt: ineligibility propagates through the sorted order).
+    const claimableByScope = new Map<string, Map<string, AuditEventRecord[]>>();
     for (const [key, attempts] of attemptsByKey) {
-      const claimable = attempts.filter((attempt) => !determinateClaims.has(attempt.id));
-      if (claimable.length > 0) claimableAttempts.set(key, claimable);
+      const scopes = new Map<string, AuditEventRecord[]>();
+      for (const attempt of attempts) {
+        if (determinateClaims.has(attempt.id)) continue;
+        const session = attempt.mcpSessionId;
+        if (crossBucketSafe) {
+          push(scopes, "*", attempt);
+        } else if (session === undefined) {
+          push(scopes, "-", attempt);
+        } else {
+          push(scopes, session, attempt);
+          if (session === "") push(scopes, "-", attempt);
+        }
+      }
+      claimableByScope.set(key, scopes);
     }
     for (const { event } of unmatchedTextOutcomes) {
-      const claimable = claimableAttempts.get(groupKey(event));
+      const scopes = claimableByScope.get(groupKey(event));
+      if (scopes === undefined) continue;
+      const scopeKey = crossBucketSafe ? "*" : event.mcpSessionId === undefined ? "-" : event.mcpSessionId;
+      const claimable = scopes.get(scopeKey);
       if (claimable === undefined) continue;
       let admitted = false;
       for (const attempt of claimable) {
         if (!notAfter(attempt, event)) break;
-        if (sessionEligible(event, attempt)) {
-          admitted = true;
-          break;
-        }
+        admitted = true;
+        break;
       }
       if (!admitted) continue;
       push(consumersByKey, groupKey(event), event);
