@@ -2321,6 +2321,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negative (cell 002's discipline): a synchronous
+    // absence check at button-enable time passes vacuously if the stale
+    // stamp lands one render later.
+    await act(async () => { await drainMicrotasks(4); });
     // The prior round's resolution never reached the shared marker.
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
@@ -2546,6 +2550,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // card stays decidable and the shared marker stays unstamped.
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negative (cell 002's discipline).
+    await act(async () => { await drainMicrotasks(4); });
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
   });
 
@@ -2591,6 +2597,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negative (cell 002's discipline).
+    await act(async () => { await drainMicrotasks(4); });
     // The stamp guard kept the prior round's resolution off the shared marker.
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
@@ -2800,6 +2808,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // stays decidable, no cross-round leak.
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negatives (cell 002's discipline).
+    await act(async () => { await drainMicrotasks(4); });
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
     expect(screen.getAllByText("Approval requested")).toHaveLength(2);
   });
