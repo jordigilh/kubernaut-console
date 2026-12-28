@@ -102,13 +102,14 @@ export function compareTimeFractions(a: string, b: string): number {
  * runs on the normalized value — parsing raw would reintroduce the
  * engine-dependence the predicate disclaims), then the digit-wise
  * fraction for sub-millisecond ties. On V8 the fraction is TRUNCATED to
- * whole milliseconds (.0001 and .0009 parse equal); the spec does not
- * pin truncation vs rounding — the comparator is exact under either
- * (distinct whole-ms values order by ms; same-ms values fall to the
- * digit-wise fraction compare, exact regardless of how the engine
- * collapsed them). PRECONDITION: both values passed the predicate
- * (finite parse guaranteed); the chat-bridge consumers enforce it via
- * the pair predicate before any comparison.
+ * whole milliseconds (.0001 and .0009 parse equal) — the comparator is
+ * exact under truncation. An engine that ROUNDS instead would tie a
+ * fraction that crosses a millisecond boundary with the next second's
+ * value (.9999 vs …:01.000) and the fraction compare would then
+ * mis-order them — the same engine-dependence class the predicate's
+ * normalization disclaims, moot on V8. PRECONDITION: both values passed
+ * the predicate (finite parse guaranteed); the chat-bridge consumers
+ * enforce it via the pair predicate before any comparison.
  */
 export function compareRFC3339(a: string, b: string): number {
   const ma = Date.parse(normalizeRFC3339(a));
