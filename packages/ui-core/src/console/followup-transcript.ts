@@ -395,6 +395,13 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // single distinct session, so the same-session-or-sessionless scope is
   // literally orderedQueries — the arms below return it verbatim (review
   // round 2 finding (a)); no merged list ever exists.
+  // LOCKSTEP: this bucket build is the FIRST of three encodings of the
+  // pairing session-scope rule — sessionEligible (the per-attempt
+  // predicate feeding the group eligible-count and the per-exchange
+  // flag) and claimableByScope (the demand gate's scope-keyed lists,
+  // including the omitted-session dual membership) are the other two;
+  // a change to any arm must update all three (cells 017/020 pin the
+  // rule end-to-end).
   const queriesById = new Map<string, AuditEventRecord>();
   const queriesByExchangeId = new Map<string, AuditEventRecord[]>();
   const queriesBySession = new Map<string, AuditEventRecord[]>();
@@ -893,8 +900,8 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // too: their FIFO pairing is disclosed as a guess exactly when more than
   // one attempt could have been theirs (P15's single-attempt textless
   // consumer is temporally forced and stays unflagged).
-  const outcomeAmbiguous = (outcome: AuditEventRecord, query: AuditEventRecord): boolean => {
-    const eligibleAttemptIds = ambiguousGroups.get(groupKey(query));
+  const outcomeAmbiguous = (outcome: AuditEventRecord, groupSource: AuditEventRecord): boolean => {
+    const eligibleAttemptIds = ambiguousGroups.get(groupKey(groupSource));
     if (eligibleAttemptIds === undefined) return false;
     // Short-circuit after the second eligible attempt: the check needs
     // only "more than one", never the full count — allocating a filtered
