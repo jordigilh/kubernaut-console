@@ -2462,7 +2462,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     const resolved = screen.getByTestId("approval-ref-resolution");
     expect(resolved.textContent).toContain("Approved");
     const pending = screen.getByText("Approval requested");
-    expect(resolved.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(resolved.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
   // Named microtask drain — the count maps to the
