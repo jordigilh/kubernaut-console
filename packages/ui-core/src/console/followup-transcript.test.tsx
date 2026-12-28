@@ -1370,7 +1370,9 @@ describe("UT-CONSOLE-415-007: the P18-mirror residual — a \"\"-question outcom
     const answered = read.exchanges.find((e) => e.answer === "scaled to 3");
     const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
     expect(answered?.question).toBe("what changed?");
+    expect(answered).toBeDefined();
     expect(answered?.attributionAmbiguous).toBeUndefined();
+    expect(unanswered).toBeDefined();
     expect(unanswered?.attributionAmbiguous).toBeUndefined();
   });
 });
@@ -1481,9 +1483,40 @@ describe("UT-CONSOLE-415-012: a notAfter-ineligible orphan never inflates demand
     const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-orphan-early");
     const real = read.exchanges.find((e) => e.anchorEventId === "evt-real");
     const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(orphan).toBeDefined();
     expect(orphan?.attributionAmbiguous).toBeUndefined();
+    expect(real).toBeDefined();
     expect(real?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
     expect(unanswered?.attributionAmbiguous).toBe(true);
+  });
+});
+
+describe("UT-CONSOLE-415-013: the refusal branch of the unmatched-text machinery — same demand gate, same per-exchange flag (AC-6)", () => {
+  it("two blank-question refusals consume both attempts; the unmatched text-bearing refusal flags under the same rule", () => {
+    // Both outcome branches push to the unmatched collection; the
+    // refusal arm must behave identically to the answer arm the
+    // sibling cells pin (the two-blank trace leaves the text-bearing
+    // refusal nothing to match).
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-blank-r-1", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "", refusalReason: "outside the terminal context", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-blank-r-2", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "", refusalReason: "outside the terminal context", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-real-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "outside the terminal context", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+    const blankRefusals = read.exchanges.filter((e) => e.anchorEventId.startsWith("evt-blank-r"));
+    expect(blankRefusals).toHaveLength(2);
+    for (const exchange of blankRefusals) {
+      expect(exchange.attributionAmbiguous).toBe(true);
+    }
+    const realRefusal = read.exchanges.find((e) => e.anchorEventId === "evt-real-r");
+    expect(realRefusal).toBeDefined();
+    expect(realRefusal?.attributionAmbiguous).toBe(true);
+    expect(realRefusal?.question).toBe("can you restart prod?");
   });
 });
 

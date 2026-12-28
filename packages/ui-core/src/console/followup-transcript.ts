@@ -143,6 +143,17 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
 };
 
 /**
+ * True for carried question TEXT: nonempty — "" is the preserved record
+ * anomaly, never text (whitespace-only stays server-owned text, the
+ * exchange-id precedent). THE single emptiness rule for the outcome
+ * question: resolveOutcomeQuery's text-match arm and the
+ * unmatched-text-outcome collection both key on it, so they cannot
+ * drift apart.
+ */
+const isQuestionText = (question: string | undefined): question is string =>
+  question !== undefined && question !== "";
+
+/**
  * The exchange's rendered question. An outcome's "" question is the
  * preserved anomaly, not the text that was asked — the paired query's text
  * wins; an unpaired outcome keeps its own "" so the anomaly renders named
@@ -558,7 +569,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // like an absent question; only a NONEMPTY question keeps the
     // text-match arm (whitespace-only stays server-owned text, the
     // r6490775600 exchange-id precedent).
-    const carriedQuestionText = event.question !== undefined && event.question !== "" ? event.question : undefined;
+    const carriedQuestionText = isQuestionText(event.question) ? event.question : undefined;
     return {
       query: carriedQuestionText !== undefined ? takeQuery(event, carriedQuestionText) : takeQuery(event),
       pairedById: false,
@@ -581,7 +592,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // drift.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
-      else if (exchangeIdOf(event) === undefined && event.question !== undefined && event.question !== "") unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
+      else if (exchangeIdOf(event) === undefined && isQuestionText(event.question)) unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
       exchanges.push({
         question,
         answer: event.answer,
@@ -610,7 +621,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // discipline the answer branch already follows).
       const resolvedReason = event.refusalReason ?? event.reason;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
-      else if (exchangeIdOf(event) === undefined && event.question !== undefined && event.question !== "") unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
+      else if (exchangeIdOf(event) === undefined && isQuestionText(event.question)) unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
       exchanges.push({
         question: exchangeQuestionOf(event.question, query?.question),
         refused: true,
@@ -670,13 +681,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // (outcome without its own question text, paired by the round-2
   // chronological-precedence rule) does not count toward a text group's
   // demand — its pairing is itself the guess the flag exists to disclose;
-  // counting it would bake the guess in and suppress the flag. (The
-  // non-demand class also covers ""-question consumers of different-text
-  // groups — the full rule lives at the demand condition below.)
-  // Round-13:
+  // counting it would bake the guess in and suppress the flag. Round-13:
   // its exchange flags only when more than one group attempt precedes it
   // (per-exchange rule; P15's single-attempt textless consumer is
-  // temporally forced and stays unflagged).
+  // temporally forced and stays unflagged). The non-demand class also
+  // covers ""-question consumers of different-text groups — the full rule
+  // lives at the demand condition below.
   // When eligible attempts ≤ consumers, some perfect matching consumes every
   // attempt and the rendered multiset is identical under every consistent
   // matching (identical text) — no flag, no noise. A query with
@@ -751,10 +761,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // loop above and the pairing contract: exchange-id-linked rows are
     // determinate (never collected), the blank/textless arms are the
     // never-demand residual classes, and a notAfter-INELIGIBLE outcome —
-    // one no attempt of its group could precede, including every
-    // unparseable-time outcome — is determinately orphaned, never demand
-    // (counting it would only inflate the consumer side and suppress
-    // another exchange's honest warning).
+    // one no attempt of its group could precede — is determinately
+    // orphaned, never demand (counting it would only inflate the
+    // consumer side and suppress another exchange's honest warning).
+    // Against parseable attempts every unparseable-time outcome is
+    // ineligible by construction; the both-unparseable corner keeps the
+    // comparator contract's one-way string order.
     for (const { event } of unmatchedTextOutcomes) {
       const attempts = attemptsByKey.get(groupKey(event));
       if (attempts === undefined || !attempts.some((attempt) => notAfter(attempt, event))) continue;

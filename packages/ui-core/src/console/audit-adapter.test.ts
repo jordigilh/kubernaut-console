@@ -802,9 +802,9 @@ describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved,
           mcp_session_id: "sess-fu-1",
         },
         // The undefined arm (gate round: the comment claimed null/undefined
-        // and only null was probed): a row OMITTING the content keys maps
-        // them to undefined — an honestly unset column, same absent shape
-        // as null.
+        // and only null was probed): a row that omits seven of the eight
+        // content columns maps them to undefined — an honestly unset
+        // column, the same absent shape as null.
         {
           ...apiEvent,
           id: "evt-fu-omitted",
