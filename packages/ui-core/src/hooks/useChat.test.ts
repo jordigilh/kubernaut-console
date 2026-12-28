@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import { useState } from "react";
+import { useState, createElement, type ReactNode } from "react";
 import { useChatWithSession, A2A_DISPATCH_FAILED_MESSAGE } from "./useChat";
+import { AuthContext, type AuthLifecycle, type KubernautAuthProvider } from "../providers/auth";
+import { ConfigContext } from "../providers/config";
 import type { RCAData, WorkflowOption } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
 import { streamA2A } from "../lib/a2a-client";
@@ -3552,6 +3554,184 @@ describe("useChat", () => {
       expect(result.current.isStreaming).toBe(false);
       const agent = result.current.messages.find((m) => m.role === "agent");
       expect(agent?.isStreaming).toBe(false);
+    });
+  });
+
+  // Dispatch-failure settle residuals. Control objectives: AC-12
+  // (session-termination honesty — a retired send settles, never strands),
+  // SOC2 CC6.1 (log-then-surface; the retirement settle logs before settling).
+  describe("#478: dispatch-failure settle residuals", () => {
+    /** The retirement harness: a lifecycle that retires mid-flight. */
+    const renderRetirableChat = () => {
+      let current = true;
+      const lifecycle: AuthLifecycle = { generation: 1, isCurrent: () => current, invalidate: () => { current = false; } };
+      const provider: KubernautAuthProvider = {
+        getToken: async () => "tok-123",
+        getUser: async () => ({ name: "op", email: "op@example", initials: "OP", principalKey: "op" }),
+      };
+      const wrapper = ({ children }: { children: ReactNode }) => createElement(
+        AuthContext.Provider,
+        { value: { provider, user: null, isLoading: false, error: null, lifecycle } },
+        createElement(ConfigContext.Provider, { value: { backendUrl: "https://backend.example" } }, children),
+      );
+      const rendered = renderHook(() => useTestChat(), { wrapper });
+      return { ...rendered, retire: () => { current = false; } };
+    };
+
+    /** Shared held-stream harness: retire mid-flight, then reject/resolve. */
+    const holdStream = (events?: (opts: { onEvent?: (e: unknown) => void; onStreamInterrupted?: () => void }) => void) => {
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      let rejectOrResolve!: (err?: Error) => void;
+      const held = new Promise<void>((resolve, reject) => {
+        rejectOrResolve = (err?: Error) => { if (err) reject(err); else resolve(); };
+      });
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onEvent?: (event: unknown) => void;
+        onStreamInterrupted?: () => void;
+      }) => {
+        events?.(options);
+        return held;
+      });
+      const rendered = renderRetirableChat();
+      let dispatched!: Promise<boolean>;
+      act(() => { dispatched = rendered.result.current.sendMessage("investigate"); });
+      return { ...rendered, dispatched, settleStream: rejectOrResolve, consoleErrorSpy };
+    };
+
+    it("UT-CONSOLE-478-002: a lifecycle-retired send's stream rejection settles the placeholder and hook flags — never strands", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream, consoleErrorSpy } = holdStream();
+      await act(async () => { await Promise.resolve(); });
+      retire();
+      await act(async () => {
+        settleStream(new Error("kubernaut backend exploded mid-flight"));
+        await dispatched;
+      });
+      // The settle: streaming never strands (RED pre-fix: isStreaming stays
+      // true), and the placeholder settles with the not-delivered note
+      // (nothing proved delivery — no events were processed).
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent).toBeDefined();
+      expect(agent!.isStreaming).toBe(false);
+      expect(agent!.text).toBe("The message was not delivered.");
+      // No banner on the retirement settle — the note + console.error carry
+      // the failure (log-then-surface; the banner would imply a live
+      // composer error in a fenced UI).
+      expect(result.current.error).toBeNull();
+      // CC6.1 pin: the settle LOGS before it surfaces — a mutant dropping
+      // the catch's console.error fails this (the exact label + payload).
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        "a2a stream dispatch failed",
+        expect.objectContaining({ message: "kubernaut backend exploded mid-flight" }),
+      );
+    });
+
+    it("UT-CONSOLE-478-005: the PRODUCTION retirement shape — the stream RESOLVES (never rejects) after retirement and the settle still runs", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream } = holdStream();
+      await act(async () => { await Promise.resolve(); });
+      // The production client resolves retired sends without throwing (all
+      // wire errors are swallowed; isCurrent checkpoints return early) — the
+      // resolve path is where the strand lived.
+      retire();
+      await act(async () => {
+        settleStream();
+        await dispatched;
+      });
+      expect(await dispatched).toBe(true);
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      // Non-vacuous: the placeholder EXISTS, then its observable state.
+      expect(agent).toBeDefined();
+      expect(agent!.isStreaming).toBe(false);
+      // NO note on the resolve path — a normally-resolved stream failed at
+      // nothing; the not-delivered claim would be false (AC-12: the session
+      // fence's untouched-placeholder contract). The strand that dies here
+      // is the streaming FLAG and the stuck status, nothing else.
+      expect(agent?.text ?? "").toBe("");
+      expect(result.current.connectionStatus).toBe("idle");
+      expect(result.current.error).toBeNull();
+    });
+
+    it("UT-CONSOLE-478-006: delivered TEXT stands — retirement never overwrites a written answer with the note", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream } = holdStream((opts) => {
+        // Delivery WITH text: a streamed artifact part lands in the bubble...
+        opts.onEvent?.({
+          kind: "artifact-update",
+          taskId: "t1",
+          contextId: "ctx",
+          artifact: {
+            artifactId: "partial",
+            parts: [{ kind: "text", text: "Partial answer before the cutoff" }],
+            append: false,
+          },
+          lastChunk: false,
+        });
+      });
+      await act(async () => { await Promise.resolve(); });
+      retire();
+      await act(async () => {
+        settleStream(new Error("kubernaut backend exploded mid-flight"));
+        await dispatched;
+      });
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+      // The written text STANDS — the note never lands on delivered content.
+      // (The discriminating leg here is !streamDelivered: the artifact event
+      // proves delivery and suppresses the note; !m.text is defense-in-depth
+      // implied by the same flag — text only arrives via handleEvent.)
+      expect(agent?.text).toBe("Partial answer before the cutoff");
+    });
+
+    it("UT-CONSOLE-478-003: retire AFTER delivery evidence — the note never lands on a delivered request", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream } = holdStream((opts) => {
+        // Delivery evidence first (a reasoning event, no text, no rr_id)...
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx",
+          status: { state: "working", message: { role: "agent", parts: [] } },
+          metadata: { type: "reasoning" },
+        });
+      });
+      await act(async () => { await Promise.resolve(); });
+      retire();
+      await act(async () => {
+        settleStream(new Error("kubernaut backend exploded mid-flight"));
+        await dispatched;
+      });
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+      // Delivered: the placeholder settles CONTENTLESS — never the note.
+      expect(agent?.text ?? "").toBe("");
+    });
+
+    it("UT-CONSOLE-478-004: retire AFTER interruption — the interrupted banner stays that state's single surface", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream } = holdStream((opts) => {
+        opts.onStreamInterrupted?.();
+      });
+      await act(async () => { await Promise.resolve(); });
+      retire();
+      await act(async () => {
+        settleStream(new Error("kubernaut backend exploded mid-flight"));
+        await dispatched;
+      });
+      expect(result.current.isStreaming).toBe(false);
+      // The interrupted status SURVIVES the retirement settle (degraded
+      // guard) — its banner stays the single surface, no note on the bubble.
+      expect(result.current.connectionStatus).toBe("interrupted");
+      expect(result.current.error).toContain("Connection to the investigation was lost");
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      // Non-vacuous: the placeholder EXISTS, then its observable state.
+      expect(agent).toBeDefined();
+      expect(agent!.isStreaming).toBe(false);
+      expect(agent!.text ?? "").toBe("");
     });
   });
 

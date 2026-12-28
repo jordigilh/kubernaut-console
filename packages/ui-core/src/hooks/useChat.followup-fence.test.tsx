@@ -90,7 +90,10 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
     });
 
     expect(outcomes).toContainEqual({ kind: "error", message: "wired callback threw" });
-    await waitFor(() => expect(lastAgent(result)?.text).toContain("failed unexpectedly"));
+    // One message, two roles (the wire catch matches the tail catch's shape,
+    // with the SPECIFIC failure in the banner — A2A onError parity):
+    expect(result.current.error).toBe("wired callback threw");
+    await waitFor(() => expect(lastAgent(result)?.text).toContain("was not delivered"));
   });
 
   it("Grounded round-9: the SI-10 byte boundary at the hook level — oversize returns false with the typed error, no wire call; exactly-budget dispatches", async () => {
@@ -206,10 +209,14 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
     await act(async () => { dispatched = await result.current.sendMessage("only question", { followup }); });
 
     expect(dispatched).toBe(true);
+    // One message, two roles: the banner carries the failure, the bubble the
+    // neutral not-delivered note (never the identical text on both surfaces).
+    // (UT-CONSOLE-418-003's pin updated for the two-role contract per the
+    // settle-residuals plan.)
     expect(result.current.error).toBe("The follow-up query failed unexpectedly; ask again in a moment.");
     const settled = result.current.messages.filter((m) => m.role === "agent").at(-1);
     expect(settled?.isStreaming).toBe(false);
-    expect(settled?.text).toBe("The follow-up query failed unexpectedly; ask again in a moment.");
+    expect(settled?.text).toBe("The follow-up question was not delivered.");
     expect(result.current.isStreaming).toBe(false);
   });
 });
