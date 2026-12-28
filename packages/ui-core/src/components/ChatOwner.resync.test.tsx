@@ -910,17 +910,21 @@ it("IT-CONSOLE-402-034: a restored conversation already at the cap appends NOTHI
 
 /** A transcript server sequenced by CURSOR-READ COUNT since the last
  * mockClear: the first read answers pages[0]; the Nth cursor read answers
- * pages[N]. An over-fetch past the provided pages THROWS — the adapter
- * maps the throw to a transport failure (stderr) and the walk degrades,
- * so the cell's exact-count assertions are the LOUD failure: a walk
- * regression that over-fetches fails the count bound, not silently
- * passes on a repeated last page. */
+ * pages[N]. An over-fetch past the provided pages increments
+ * walkServerOverfetch and throws (the adapter maps the throw to a
+ * transport failure, so the throw alone cannot fail a cell — cells assert
+ * walkServerOverfetch === 0 to catch a cap-ignoring regression loudly,
+ * alongside the exact per-run cursor-call count). */
+let walkServerOverfetch = 0;
 const walkServer = (pages: Array<(url: string) => Response | Promise<Response>>) =>
   transcriptRouteStub((_id, url) => {
     const isCursorRead = /[?&]cursor=/.test(url);
     const index = fetchMock.mock.calls.filter(([u]) => /[?&]cursor=/.test(String(u))).length;
     const page = isCursorRead ? pages[index] : pages[0]!;
-    if (!page) throw new Error(`walkServer over-fetch: cursor read #${index + 1} with only ${pages.length} pages stubbed`);
+    if (!page) {
+      walkServerOverfetch += 1;
+      throw new Error(`walkServer over-fetch: cursor read #${index + 1} with only ${pages.length} pages stubbed`);
+    }
     return page(url);
   });
 
@@ -1113,6 +1117,7 @@ it("IT-CONSOLE-466-004: bounded-walk arms — the page cap stops the walk with t
   // truncated — full pages would hit the budget shortcut first, the capped
   // arm). Uncapped: 25 × 1 ≤ the budget at restored=2.
   await seedBridge(2);
+  walkServerOverfetch = 0; // arm-local: earlier cells' walkServers share the module-scope flag
   const tinyPages: Array<(url: string) => Response> = [() => jsonResponse(apiPage({
     completeness: "truncated",
     events: [apiEvent({ message_id: "mid-tiny-0", text: "tiny turn 0" })],
@@ -1127,10 +1132,14 @@ it("IT-CONSOLE-466-004: bounded-walk arms — the page cap stops the walk with t
   const armA = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText(`tiny turn ${RESYNC_WALK_MAX_PAGES - 1}`)).toBeInTheDocument());
   await settleResync();
-  // Bounded: the first read + at most RESYNC_WALK_MAX_PAGES - 1 walk pages,
-  // per effect run (StrictMode may double-run the aborted first run).
+  // Bounded: the first read + exactly RESYNC_WALK_MAX_PAGES - 1 walk pages
+  // (this harness renders without StrictMode — one effect run per mount).
+  // The exact count AND the over-fetch side channel both fail a
+  // cap-ignoring regression: a cap-less walk over-fetches (flag > 0) and
+  // issues more cursor calls than the bound.
+  expect(walkServerOverfetch).toBe(0);
   const cursorCallsA = fetchMock.mock.calls.filter(([u]) => String(u).includes("cursor=")).length;
-  expect(cursorCallsA).toBeLessThanOrEqual(2 * (RESYNC_WALK_MAX_PAGES - 1));
+  expect(cursorCallsA).toBe(RESYNC_WALK_MAX_PAGES - 1);
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
   expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
   armA.unmount();
