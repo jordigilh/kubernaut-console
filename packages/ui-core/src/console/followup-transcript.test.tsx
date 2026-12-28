@@ -1562,7 +1562,6 @@ describe("UT-CONSOLE-415-015: an incomplete trail renders the ambiguity notes sc
     }
     expect(screen.getAllByText(/not derivable from the loaded trail/)).toHaveLength(3);
     expect(screen.queryByText(/The trail is not fully loaded/)).toBeNull();
-    cleanup();
   });
 });
 
@@ -1699,6 +1698,33 @@ describe("UT-CONSOLE-415-019: the ambiguity check stays linear on the pathologic
     // own exchange flags (n attempts precede it).
     const unmatched = read.exchanges.find((e) => e.anchorEventId === "a-unmatched");
     expect(unmatched?.attributionAmbiguous).toBe(true);
+  });
+
+  it("the all-determinate-claimed hostile shape stays within the bound (the demand gate's fail path)", () => {
+    // n attempts all determinately claimed by text matches, then n
+    // unmatched same-text answers — every demand-gate check scans the
+    // full attempt list and fails. The O(1) determinate-check-first
+    // conjunct order keeps the fail path cheap (the full scan is
+    // set-lookups, never re-pairing).
+    const n = 1_500;
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: trailTime(10, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `answer ${i}`, time: trailTime(20, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`u-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `unmatched ${i}`, time: trailTime(21, i) }));
+    }
+    const read = projectWithReceipt(events, 500, "UT-CONSOLE-415-019b: all-determinate hostile trail");
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    // Every attempt is determinately text-matched; the unmatched
+    // outcomes add no demand and nothing flags.
+    expect(read.exchanges).toHaveLength(2 * n);
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+    expect(read.exchanges.find((e) => e.attributionAmbiguous === true)).toBeUndefined();
   });
 });
 

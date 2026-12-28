@@ -99,7 +99,18 @@ export interface FollowupExchange {
    * counts toward the ambiguity; (b) a TEXTLESS consumer is not demand —
    * its pairing is the guess the flag discloses; (c) with zero consumers
    * the group never flags (outside the finding's one-session scope;
-   * residual §5 names it). The unmatched-outcome extension: an outcome carrying nonempty question text that paired no query (its attempts were consumed by blank-question outcomes) still counts as its text group's demand, and its OWN exchange flags under the same per-exchange rule when more than one group attempt could have preceded it — the text evidence never drops from the ambiguity decision.
+   * residual §5 names it).
+    *
+    * The unmatched-outcome extension: an outcome carrying nonempty
+    * question text that paired no query (its attempts were consumed by
+    * blank-question outcomes) still counts as its text group's demand,
+    * and its OWN exchange flags under the same per-exchange rule when
+    * more than one group attempt could have preceded it — the text
+    * evidence never drops from the ambiguity decision. The demand is
+    * gated: session eligibility (the outcome's pairing scope) and the
+    * determinate-claim capacity rule (an outcome that can only claim
+    * determinately-matched attempts adds no pressure) hold it to real
+    * attribution pressure.
    */
   attributionAmbiguous?: true;
 }
@@ -163,8 +174,10 @@ const isQuestionText = (question: string | undefined): question is string =>
  * wins; an unpaired outcome keeps its own "" so the anomaly renders named
  * (audit-screen.tsx), never masked as absent.
  */
-const exchangeQuestionOf = (outcomeQuestion: string | undefined, queryQuestion: string | undefined): string | undefined =>
-  outcomeQuestion === "" ? (queryQuestion ?? outcomeQuestion) : (outcomeQuestion ?? queryQuestion);
+const exchangeQuestionOf = (outcomeQuestion: string | undefined, queryQuestion: string | undefined): string | undefined => {
+  if (outcomeQuestion === "") return queryQuestion ?? outcomeQuestion;
+  return outcomeQuestion ?? queryQuestion;
+};
 
 /**
  * PAIRING-COMPARATOR CONTRACT (authoritative statement: docs/tests/417/IMPLEMENTATION_PLAN.md §1).
@@ -722,8 +735,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // Pairing's session eligibility as a predicate — mirrors
   // candidateScopeOf's arms (the sessionless arm's dual membership): an
   // outcome can only claim attempts its own pairing scope reaches. A
-  // no-op under crossBucketSafe; for consumed consumers the scope
-  // contains their group by construction.
+  // no-op under crossBucketSafe and for same-bucket consumers; in the
+  // merged ""-bucket multi-session corner it CORRECTLY excludes attempts
+  // the consumer's scope cannot reach (the dual-membership corner the
+  // bucket build documents).
   const sessionEligible = (outcome: AuditEventRecord, attempt: AuditEventRecord): boolean => {
     if (crossBucketSafe) return true;
     if (outcome.mcpSessionId === undefined) return (attempt.mcpSessionId ?? "") === "";
@@ -747,16 +762,22 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (exchangeIdOf(event) !== undefined) continue;
       push(attemptsByKey, groupKey(event), event);
     }
+    const determinateClaims = new Set<string>();
     for (const [queryId, { outcome, pairedById }] of consumedBy) {
       // consumedBy keys are query ids; #442: the query row comes from the
       // per-call queriesById index (formerly orderedQueries.find per entry).
       const query = queriesById.get(queryId);
       // A consumed query always exists in orderedQueries (takeQuery drew
       // from it); undefined only if ids collided, which the dedup prevents.
+      if (query === undefined) continue;
       // #438: an EXCHANGE-ID pairing is determinate — the server supplied
       // the exact link, so it is never ambiguity and never counts as text
       // group demand (counting it would suppress the flag for the remaining
-      // genuinely ambiguous attempts).
+      // genuinely ambiguous attempts). A FIFO pairing is determinate only
+      // under text equality (a blank's or textless guess is the
+      // disclosure's subject, never determinate).
+      const determinate = pairedById || (query.question !== undefined && outcome.question === query.question);
+      if (determinate) determinateClaims.add(queryId);
       // Defect 2 composed with the empty-string rule: demand requires
       // the consumer's question text to EQUAL the consumed attempt's — a
       // textless (undefined) consumer and a ""-question consumer of a
@@ -764,7 +785,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // textless-residual class (presence-based counting let the latter
       // suppress another consumer's ambiguity disclosure); a non-demand
       // consumer's exchange still flags below when the group is ambiguous.
-      if (query !== undefined && !pairedById && query.question !== undefined && outcome.question === query.question) {
+      if (!pairedById && determinate) {
         push(consumersByKey, groupKey(query), outcome);
       }
     }
@@ -789,20 +810,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // attempts already determinately matched adds no pressure;
     // independent eligibility is not additional matching capacity).
     // The scope keeps CONSUMED attempts available — blank-consumed
-    // attempts stay valid evidence.
-    const determinateClaims = new Set<string>();
-    for (const [queryId, { outcome, pairedById }] of consumedBy) {
-      const query = queriesById.get(queryId);
-      if (query === undefined) continue;
-      // An exchange-id link is determinate by construction; a FIFO
-      // pairing is determinate only under text equality (a blank's or
-      // textless guess is the disclosure's subject, never determinate).
-      if (pairedById || (query.question !== undefined && outcome.question === query.question)) determinateClaims.add(queryId);
-    }
+    // attempts stay valid evidence. The O(1) determinate check leads the
+    // conjunct order: the all-determinate fail path stays cheap.
     for (const { event } of unmatchedTextOutcomes) {
       const attempts = attemptsByKey.get(groupKey(event));
       if (attempts === undefined) continue;
-      if (!attempts.some((attempt) => sessionEligible(event, attempt) && notAfter(attempt, event) && !determinateClaims.has(attempt.id))) continue;
+      if (!attempts.some((attempt) => !determinateClaims.has(attempt.id) && sessionEligible(event, attempt) && notAfter(attempt, event))) continue;
       push(consumersByKey, groupKey(event), event);
     }
     for (const [key, attempts] of attemptsByKey) {
@@ -812,9 +825,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // count — a temporally unreachable attempt is determinately
       // unanswered, never ambiguity. Their ids are RETAINED (round-13) so
       // the unanswered flag application can apply the same per-exchange
-      // rule instead of blanket group membership.
+      // rule instead of blanket group membership. The consumer-side
+      // sessionEligible mirrors the per-exchange rule: in the merged
+      // ""-bucket corner a consumer's pairing scope may not reach every
+      // same-bucket attempt.
       const eligible = attempts.filter((attempt) =>
-        consumers.some((consumer) => notAfter(attempt, consumer)));
+        consumers.some((consumer) => sessionEligible(consumer, attempt) && notAfter(attempt, consumer)));
       if (eligible.length > consumers.length) {
         ambiguousGroups.set(key, new Set(eligible.map((attempt) => attempt.id)));
       }
@@ -833,8 +849,9 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // only "more than one", never the full count — allocating a filtered
     // list per consumed outcome made previously-linear trails quadratic
     // at the scan bound. sessionEligible bounds the count to attempts
-    // the outcome's own pairing scope could reach (a no-op for consumed
-    // consumers, whose scope contains their group by construction).
+    // the outcome's own pairing scope could reach (a no-op under
+    // crossBucketSafe and for same-bucket consumers; the merged
+    // ""-bucket corner is the intended correction).
     let eligible = 0;
     for (const attemptId of eligibleAttemptIds) {
       const attempt = queriesById.get(attemptId);
