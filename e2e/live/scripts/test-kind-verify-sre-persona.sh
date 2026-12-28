@@ -39,12 +39,12 @@ EOF
 # with cert data — the credential the script must strip), the whoami
 # attribution (persona JSON), and the can-i answers from a per-tool
 # answer DIRECTORY keyed by tool name, mimicking the real contract —
-# stdout "yes"/exit 0, stdout "no"/exit 1 (the script reads stdout, not
-# the exit code, but the stub must not mask a regression to
-# exit-code-dependent parsing), error → stderr + exit 1. Full
-# isolation/attribution pins live in the sibling suite
-# (kind-verify-sre-persona.test.sh); this smoke harness only keeps the
-# main flow green.
+# stdout "yes"/exit 0, stdout "no"/exit 1. NOTE: the yes/no exit codes
+# intentionally coincide with the stdout answers here; the discrimination
+# against exit-code-dependent parsing lives in the sibling probe suite
+# (kind-verify-sre-persona.test.sh: --token forwarding, bearer isolation,
+# empty/err stub modes whose stdout and exit code diverge). This smoke
+# harness only keeps the main flow green.
 cat >"${WORK}/bin/kubectl" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"${WORK}/kubectl-argv.txt"
@@ -105,21 +105,31 @@ ARGV="$(cat "${WORK}/curl-argv.txt")"
 grep -q 'client_id=kubernaut-apifrontend' <<<"$BODY" || fail "token request does not use the direct-grant client: ${BODY}"
 grep -q 'client_secret=e2e-apifrontend-secret' <<<"$BODY" || fail "token request carries no client_secret: ${BODY}"
 
-# #437 stdin guard: credentials and secret never appear on curl's argv.
+# #437 stdin guard: credentials and secret never appear on curl's argv —
+# in BOTH spellings: the URL-encoded forms (a --data argv regression) and
+# the RAW forms (a --user or unencoded --data leak would carry them
+# verbatim; the client secret's raw and encoded spellings coincide, so it
+# carries a single check).
 grep -q -- '--data @-' <<<"$ARGV" || fail "curl does not read the body from stdin: ${ARGV}"
 grep -q 'e2e-apifrontend-secret' <<<"$ARGV" && fail "client secret leaked to curl's argv"
-grep -q 'sre%20user' <<<"$ARGV" && fail "username leaked to curl's argv"
-grep -q 'pass%20word' <<<"$ARGV" && fail "password leaked to curl's argv"
+grep -q 'sre%20user' <<<"$ARGV" && fail "username leaked to curl's argv (encoded)"
+grep -q 'pass%20word' <<<"$ARGV" && fail "password leaked to curl's argv (encoded)"
+grep -q -- 'sre user+&' <<<"$ARGV" && fail "username leaked to curl's argv (raw)"
+grep -q -- 'pass word+&' <<<"$ARGV" && fail "password leaked to curl's argv (raw)"
 
 # URI-encoding guard: special characters in the credentials survive the
 # stdin jq encode (sre user+& -> sre%20user%2B%26).
 grep -q 'username=sre%20user%2B%26' <<<"$BODY" || fail "username not URL-encoded in the body: ${BODY}"
 grep -q 'password=pass%20word%2B%26' <<<"$BODY" || fail "password not URL-encoded in the body: ${BODY}"
 
-# kubectl guard: the short-lived token rides --token, every consumed tool
-# is probed with the resourceName-scoped SAR form, and the attributed
-# verdict ends the preflight successfully.
+# kubectl guard: the short-lived token rides --token on every can-i and
+# whoami invocation (a regression dropping --token would silently ride the
+# kubeconfig credential path instead), every consumed tool is probed with
+# the resourceName-scoped SAR form, and the attributed verdict ends the
+# preflight successfully.
 KUBECTL_ARGV="$(cat "${WORK}/kubectl-argv.txt")"
+CANI_INVOCATIONS="$(grep -c -- '--token=' <<<"$KUBECTL_ARGV")"
+[[ "$CANI_INVOCATIONS" -ge 11 ]] || fail "invocations without --token (can-i + whoami must all carry it): ${KUBECTL_ARGV}"
 grep -q 'auth can-i use tools.kubernaut.ai/kubernaut_get_approval_request' <<<"$KUBECTL_ARGV" \
   || fail "can-i probe is not the resourceName-scoped tool check: ${KUBECTL_ARGV}"
 grep -q 'auth can-i use tools.kubernaut.ai/kubernaut_investigate_alert' <<<"$KUBECTL_ARGV" \
