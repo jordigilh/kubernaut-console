@@ -67,58 +67,12 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   const [submitted, setSubmitted] = useState(false);
   // The CURRENT request by ref: releaseLatch runs from a settled promise
   // continuation — the click-render's `request` prop is a STALE closure
-  // when a same-token re-arm read lands before the response settles.
-  // Effect-written (render-time ref writes are forbidden), so a microtask
-  // settling between commit and the passive flush still reads the prior
-  // value — the fresh-round reset below backstops it within the same
-  // flush; the ref narrows the transient, it is not an absolute guarantee.
+  // when a same-round re-read lands before the response settles. Effect-
+  // written (render-time ref writes are forbidden), so a microtask settling
+  // between commit and the passive flush still reads the prior value — a
+  // transient the countdown's next tick heals; the ref narrows the window.
   const requestRef = useRef(request);
   useEffect(() => { requestRef.current = request; }, [request]);
-  // The last request object this card's latch was aligned to: a fresh read
-  // landing a NEW object (every read constructs one) means a new round —
-  // reset the latch and the countdown so the surviving same-token instance
-  // offers the successor round's controls without a remount. Gates: the
-  // owner's pending flag (retries on clear — it is a dep); the card-local
-  // dispatch marker (the click-to-dispatch microtask window; no retry — it
-  // clears at settle); the kept-latch marker (an UNKNOWN-OUTCOME settle's
-  // Pending read is stale-ambiguous — the reset must not re-enable a
-  // possibly-recorded approve; recovery is the remount path); and a STRICT
-  // Pending decision field (an omitted field is a malformed/legacy shape,
-  // not decidable evidence). None of the gates consume the alignment, so a
-  // later clean round still resets.
-  const lastSeenRequestRef = useRef(request);
-  const dispatchInFlightRef = useRef(false);
-  // Kept-latch state: an UNKNOWN-OUTCOME settle (the handler returned
-  // undefined — the approve may have recorded server-side) deliberately
-  // keeps the latch. A subsequent Pending read is STALE-AMBIGUOUS relative
-  // to that approve (the read may predate the server's recording), so the
-  // reset must NOT fire — recovery is the remount path, same as the
-  // pre-existing stuck-latch recovery.
-  const keptUnknownRef = useRef(false);
-  // Decision-neutral default: this single field feeds *either* onApprove or
-  // onDecline (whichever button gets clicked), so it must never presuppose
-  // which one that'll be. A prior version defaulted to `Approved by
-  // ${userName}` unconditionally — clicking Decline without editing the
-  // field then sent that literal "Approved by..." text as the *rejection*
-  // reason, producing a self-contradictory audit trail (RAR condition:
-  // "Rejected by X: Approved by X"). Confirmed live against a real cluster,
-  // 2026-08-10 (kubernaut #2061/#2064 decline-path re-validation).
-  const [reason, setReason] = useState(() => `Reviewed by ${userName || "operator"}`);
-  useEffect(() => {
-    if (request === lastSeenRequestRef.current) return;
-    if (decisionPending || dispatchInFlightRef.current || keptUnknownRef.current) return;
-    // STRICT Pending: an omitted decision field is a distinct (malformed/
-    // legacy) shape, not evidence the round is decidable.
-    if (request.decision !== "Pending") return;
-    lastSeenRequestRef.current = request;
-    setTimeRemaining(new Date(request.requiredBy).getTime() - Date.now());
-    setSubmitted(false);
-    // Parity with the remount path: a new-token round resets the reason
-    // (the card key changes); a same-token round surviving this instance
-    // must not carry the operator's prior-round text into the successor
-    // round's audit trail.
-    setReason(`Reviewed by ${userName || "operator"}`);
-  }, [request, decisionPending, userName]);
 
   // Follow-up to CodeRabbit 4973276697 (approval sibling): latch
   // optimistically (double-submit guard alongside the owner-held
@@ -134,17 +88,15 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   // result), so a rejection here is a wiring bug — a re-enabled card
   // surfaces it via
   // the owner's guards instead of dead-ending behind a stuck latch.
+  const [reason, setReason] = useState(() => `Reviewed by ${userName || "operator"}`);
   const submitDecision = (dispatch: (reason: string) => ApprovalAcceptance) => {
     if (decisionPending) return;
     setSubmitted(true);
-    dispatchInFlightRef.current = true;
     // 4982606515: releasing the latch must recalculate the deadline FIRST
     // — while submitted, the countdown interval is paused, so timeRemaining
     // holds a stale positive value and an EXPIRED request would briefly
     // re-enable both buttons until the next tick.
     const releaseLatch = () => {
-      dispatchInFlightRef.current = false;
-      keptUnknownRef.current = false;
       setTimeRemaining(new Date(requestRef.current.requiredBy).getTime() - Date.now());
       setSubmitted(false);
     };
@@ -153,18 +105,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
     // handler instead of propagating out of the click and stranding the
     // latch (round-5 review).
     Promise.resolve().then(() => dispatch(reason)).then(
-      (accepted) => {
-        if (accepted === false) releaseLatch();
-        else {
-          // `true` = recorded for the current round — the latch's job is
-          // done; the card renders resolved. `undefined` = unknown outcome
-          // — the latch is KEPT (the approve may have recorded) and the
-          // kept-latch marker blocks the fresh-round reset until a clean
-          // release (remount or an explicit refusal path).
-          dispatchInFlightRef.current = false;
-          if (accepted === undefined) keptUnknownRef.current = true;
-        }
-      },
+      (accepted) => { if (accepted === false) releaseLatch(); },
       () => releaseLatch(),
     );
   };
