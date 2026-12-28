@@ -79,13 +79,15 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   // reset the latch and the countdown so the surviving same-token instance
   // offers the successor round's controls without a remount. Gated on
   // !decisionPending (a read landing mid-decision — the missing-binding
-  // refresh — must not churn the latch; the reset RETRIES when the pending
-  // guard clears) and on a card-local dispatch marker (the click-to-dispatch
-  // microtask window: submitted is already latched synchronously while the
-  // owner's pending set has not flipped yet) and on the read reporting
-  // Pending (a DECIDED fresh read is not server evidence the round is
-  // decidable — the resolution path governs those; the gate does not
-  // consume the alignment so a later Pending round still resets).
+  // refresh — must not churn the latch; this gate RETRIES when the pending
+  // guard clears, because decisionPending is a dep) and on a card-local
+  // dispatch marker (the click-to-dispatch microtask window: submitted is
+  // already latched synchronously while the owner's pending set has not
+  // flipped yet; this gate does NOT retry — the marker clears only at
+  // settle, by which time the decision governs the latch) and on the read
+  // reporting Pending (a DECIDED fresh read is not server evidence the
+  // round is decidable — the resolution path governs those; the gate does
+  // not consume the alignment so a later Pending round still resets).
   const lastSeenRequestRef = useRef(request);
   const dispatchInFlightRef = useRef(false);
   // Decision-neutral default: this single field feeds *either* onApprove or

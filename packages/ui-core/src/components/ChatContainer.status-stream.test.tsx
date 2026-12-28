@@ -2156,13 +2156,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
   // Shared read payload for the approval-round cells — every round reports
   // Pending with its OWN token (v<readSeq>), so a decision must bind to the
-  // CURRENT round's read; the sameToken option deliberately repeats the
-  // prior round's token AND its required_by (the surviving-card-instance
-  // window — a fresh request object that differs in NO wire field; the
-  // latch reset must key on object identity, not any single field).
-  // requiredByMs overrides the deadline per call (the expiry-window cell).
-  // Flat wire shape (the pinned kubernaut_get_approval_request DTO): the
-  // request's decision state travels in the top-level `decision` field.
+  // CURRENT round's read. The default deadline is frozen at FIRST READ (one
+  // value shared by every round — the surviving-card-instance window is a
+  // fresh request object differing in NO wire field; the latch reset must
+  // key on object identity, not any single field). The sameToken option
+  // additionally repeats the prior round's token. requiredByMs overrides
+  // the deadline per call (the expiry-window cell). Flat wire shape (the
+  // pinned kubernaut_get_approval_request DTO): the request's decision
+  // state travels in the top-level `decision` field.
   const requiredByFrozenRef = { value: undefined as string | undefined };
   const pendingBindingRead = (token: string, requiredByMs?: number) => ({
     result: {
@@ -2656,19 +2657,18 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
 
-    // The successor round decides on the identical token.
+    // The successor round DECIDES via Decline on the identical token — the
+    // decision value discriminates (round 1 stamped Approved on the shared
+    // marker; the successor's Rejected proves round 2's own stamp landed).
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
       await Promise.resolve();
       await Promise.resolve();
     });
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
-    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
-    // The successor round's resolution is the success handler's OWN product
-    // (the disabled state alone is also satisfied by the in-flight latch).
-    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
-    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v1:${"aa".repeat(32)}` });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled());
   });
 
   // Distinct markers across turns: the CURRENT round's decision must not
