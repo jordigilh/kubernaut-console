@@ -3761,3 +3761,44 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
   });
 
 });
+
+// ─── the trim signal and the capped-gap checkpoint ─────────────────────────
+
+describe("createChatHistoryStore trim signal + cappedGapFloor", () => {
+  // Control objectives: AU-2/AU-3 (the evicted-content loss is recorded in
+  // the stored snapshot), CC6.1 (the honest note for permanently-lost
+  // recorded progress).
+  const CONVERSATION_CR = "55555555-5555-4555-8555-555555555555";
+
+  it("UT-CONSOLE-466-004: the byte-trim signal fires when a COMPLETE pair is evicted and stays false otherwise", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Oversized keyed content forces the byte loop; the evicted entries are
+    // COMPLETE pairs — the signal must fire (the probe's lost=11 shape).
+    const originals = Array.from({ length: 10 }, (_, i) => message({ id: `sig-o-${i}`, text: "x", timestamp: i, serverMessageId: `mid-sig-o-${i}`, serverTime: `2026-12-21T09:0${i}:00Z` }));
+    const recovered = Array.from({ length: 20 }, (_, i) => message({ id: `sig-r-${i}`, text: "R".repeat(CHAT_HISTORY_MAX_BYTES / 10), timestamp: 100 + i, serverMessageId: `mid-sig-r-${i}`, serverTime: `2026-12-21T10:${String(i).padStart(2, "0")}:00Z` }));
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...originals, ...recovered], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+    // A small save resets the signal (per-save, not sticky).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message({})], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+  });
+
+  it("UT-CONSOLE-466-005: the cappedGapFloor round-trips — set, carry, explicit clear, wrong-typed sanitize", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const content = [message({})];
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, cappedGapFloor: "2026-12-21T09:00:00Z" })).toBe(true);
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBe("2026-12-21T09:00:00Z");
+    expect(store.load()!.cappedGapFloor).toBe("2026-12-21T09:00:00Z");
+    // Omitted input carries (the M-6 pattern).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBe("2026-12-21T09:00:00Z");
+    // Explicit null clears.
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, cappedGapFloor: null })).toBe(true);
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBeUndefined();
+    // A wrong-typed stored value drops at projection (fail-open).
+    const raw = JSON.parse(String(storage.getItem(keys.snapshot))) as Record<string, unknown>;
+    raw.cappedGapFloor = "not-a-time";
+    storage.setItem(keys.snapshot, JSON.stringify(raw));
+    expect(store.load()!.cappedGapFloor).toBeUndefined();
+  });
+});

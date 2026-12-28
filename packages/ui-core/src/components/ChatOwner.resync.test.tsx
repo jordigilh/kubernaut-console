@@ -4,7 +4,7 @@ import * as Chat from "./ChatContainer";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
-import { deriveChatHistoryKeys, CHAT_HISTORY_MAX_MESSAGES, type ChatHistoryScope } from "../lib/chat-history-store";
+import { deriveChatHistoryKeys, CHAT_HISTORY_MAX_MESSAGES, CHAT_HISTORY_MAX_BYTES, type ChatHistoryScope } from "../lib/chat-history-store";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
 import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT, SESSION_EVENTS_PATH } from "../console/session-transcript-read";
 import { RESYNC_TAIL_RETRY, RESYNC_WALK_MAX_PAGES } from "../hooks/useChat";
@@ -1108,6 +1108,8 @@ it("IT-CONSOLE-466-003: mid-walk failing exits — the per-page smaller-tail ret
     stitchingProvenance: "bridge",
     messages: [{ id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-zd", serverTime: "2026-12-21T09:30:00Z" }],
   });
+  fetchMock.mockClear();
+  walkServerOverfetch = 0;
   fetchMock.mockImplementation(walkServer([
     () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-zd", text: "known copy" })] })),
     unavailable,
@@ -1118,6 +1120,7 @@ it("IT-CONSOLE-466-003: mid-walk failing exits — the per-page smaller-tail ret
   expect(screen.queryByText("known copy")).not.toBeInTheDocument();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
   expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined();
+  expect(walkServerOverfetch).toBe(0); // the arm ran its own 503-then-503 path, not a stale-index over-fetch
   armD.unmount();
 });
 
@@ -1278,3 +1281,80 @@ it("IT-CONSOLE-466-007: the unload flush's marker authority is the hook's SYNCHR
   const appended = persisted.messages.find((m) => m.text === "flush fail top");
   expect(appended?.serverMessageId).toBe("mid-fl"); // the stamped appends persisted
 });
+
+// ─── the byte-trim marker, the capped-gap checkpoint, and the burial gate ────
+
+it("IT-CONSOLE-466-008: a completed walk whose recovered content the byte trim evicts sets the sticky marker (CR Major)", async () => {
+  // The F1 probe shape end-to-end: the walk completes, the merge appends,
+  // the SAVE's byte trim evicts complete pairs — store-observed permanent
+  // loss. The signal sets the marker in the SAME mount; the note renders;
+  // the marker persists across remount.
+  await seedBridge(2);
+  const bigWalk = () => jsonResponse(apiPage({
+    completeness: "truncated",
+    events: Array.from({ length: 8 }, (_, i) => apiEvent({ message_id: `mid-bw-${i}`, time: monotonicTime(i, 10), text: "B".repeat(Math.floor(CHAT_HISTORY_MAX_BYTES / 3)) })),
+  }));
+  const walkedComplete = () => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }));
+  fetchMock.mockImplementation(walkServer([bigWalk, walkedComplete]));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2)); // the walk's page
+  await settleResync();
+  // The byte trim evicted some recovered pairs; the marker set in-mount.
+  const raw8 = await readRawPersistedSnapshot();
+  expect(raw8.historyIncomplete).toBe(true);
+  // The byte trim evicted SOME recovered pairs (the anchor + newest
+  // survive; the older ones go — the probe's 11-of-20 shape).
+  const survivingBs = (raw8.messages as Array<{ text?: string }>).filter((m) => (m.text ?? "").startsWith("B".repeat(8)));
+  expect(survivingBs.length).toBeGreaterThan(0); // the anchor survives
+  expect(survivingBs.length).toBeLessThan(8); // the older pairs were evicted
+}, 20000);
+
+it("IT-CONSOLE-466-009: the capped-gap checkpoint — a later stamped event past it converts to the marker; a recovery at the floor clears it (CR Major)", async () => {
+  // Arm A (the convert): mount 1 caps (R7 strip, no marker), mount 2's
+  // snapshot carries a stamped event at 11:00 — past the checkpoint — the
+  // gap is buried, the marker converts, the note renders.
+  await seedBridge(2);
+  await seedCappedTailScenario(CHAT_HISTORY_MAX_MESSAGES - 10, 30, "cgap");
+  const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("cgap tail turn 29")).toBeInTheDocument());
+  await settleResync();
+  const rawA = await readRawPersistedSnapshot();
+  expect(rawA.historyIncomplete).toBeUndefined();
+  expect(rawA.cappedGapFloor).toBe(monotonicTime(CHAT_HISTORY_MAX_MESSAGES - 11)); // the strip-preserved floor (the 190 originals' max)
+  first.unmount();
+  // Simulate the later live stamp: a stamped event at 11:00 in the drawer.
+  const keys9 = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys9) throw new Error("key derivation unavailable in test environment");
+  const stamped = JSON.parse(String(localStorage.getItem(keys9.snapshot))) as { messages: Array<Record<string, unknown>> };
+  stamped.messages.push({ id: "m-live-11", role: "agent", text: "live stamped turn", timestamp: 999, serverMessageId: "mid-live-11", serverTime: "2026-12-21T11:00:00Z" });
+  localStorage.setItem(keys9.snapshot, JSON.stringify(stamped));
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await settleResync();
+  const rawB = await readRawPersistedSnapshot();
+  expect(rawB.historyIncomplete).toBe(true); // the buried gap converted
+  expect(rawB.cappedGapFloor).toBeUndefined(); // the checkpoint retired
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+}, 20000);
+
+it("IT-CONSOLE-466-010: an all-at-floor failed walk sets no marker — the inclusive floor re-fetches them (CR Minor)", async () => {
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [{ id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-af", serverTime: "2026-12-21T09:30:00Z" }],
+  });
+  const unavailable = () => jsonResponse({ state: "unavailable" }, 503);
+  fetchMock.mockImplementation(walkServer([
+    // The top page's unknown event sits AT the floor's own time — the
+    // inclusive floor re-fetches it next mount; nothing buries.
+    () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-af-x", time: "2026-12-21T09:30:00Z", text: "at-floor unknown" })] })),
+    unavailable,
+    unavailable,
+  ]));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("at-floor unknown")).toBeInTheDocument());
+  await settleResync();
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument(); // the per-mount note
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined(); // no sticky marker
+}, 20000);

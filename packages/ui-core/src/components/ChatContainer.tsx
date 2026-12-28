@@ -118,7 +118,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
     [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete, historyIncompleteRef } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete, historyIncompleteRef, cappedGapFloorRef } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -416,6 +416,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // restored snapshot the ref is meaningless (seeds false) — omit, and
       // the store carries the stored value instead of clearing it.
       historyIncomplete: history?.restored ? historyIncompleteRef.current : undefined,
+      // The checkpoint rides the same explicit-when-restored rule.
+      cappedGapFloor: history?.restored ? cappedGapFloorRef.current : undefined,
     });
   }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one
