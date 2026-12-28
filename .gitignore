@@ -45,5 +45,11 @@ coverage*/
 __pycache__/
 .openchamber/
 .zvec-grep/
-.opencodereview/
+# The OCR gate's state files are runtime-only (rounds, dispositions receipts,
+# regenerated review context) — but the generated-artifacts mapping IS
+# committed (the saga-gate reads it from HEAD via git show, the R22
+# proof-keyed exemption).
+!.opencodereview/
+.opencodereview/*
+!.opencodereview/generated-artifacts.json
 tsconfig.tsbuildinfo
