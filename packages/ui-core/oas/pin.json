@@ -1,10 +1,10 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "29a5027284913d2bf158307a0c2da42140673cc7",
-  "branch": "main (kubernaut#2950 merged as #2952 PR-2952 on 2026-12-27; supersedes the 53d1d3b6 pin from #2908)",
-  "upstream": "kubernaut#2952 (merged as 29a5027284913d2bf158307a0c2da42140673cc7): backward paging — optional `cursor` query param on GET /api/v1/console/sessions/{sessionID}/events (opaque message_id of a previously served page's oldest event; after floor, then cursor bound, then tail; truncated=keep-walking, well-formed-but-unstored=404 not_found); plus the #2947 session-resume/attachment semantics notes (fresh-start discriminator metadata, ActiveContextRegistry window); WIRE-SURFACE additive vs the 53d1d3b6 pin (SessionTranscriptPage/SessionEvent schemas unchanged) — prose amendments delete the no-backward-paging paragraph and restate truncated's keep-walking semantics",
+  "commit": "0d6c7b9f1f89877464431e3ccc9def03f6823c8b",
+  "branch": "main (kubernaut#2960 merged 2026-12-27; supersedes the #2952 pin — the spec-prose citation sweep retires the console's generated-artifact gate flags)",
+  "upstream": "kubernaut#2960 (merged as 0d6c7b9f1f89877464431e3ccc9def03f6823c8b): the #2959 reconciliation — the named TranscriptCursor schema at components/schemas with the $ref at the cursor param (message_id stays fully opaque; the SI-10 pin test asserts both the $ref target and the pattern); the six cursor prose corners (cross-session disposition, 404/malformed boundary, nil-parts completeness, empty-truncated collapse, after-composition, line-wrap); the description-prose citation sweep (issue-number references retire; BR-* requirement IDs and normative text unchanged); plus #2957's Keycloak fix riding the same merge commit (outside this yaml). Wire-neutral; WIRE-SURFACE additive vs the #2952 pin (SessionTranscriptPage/SessionEvent schemas unchanged).",
   "fetched": "2026-12-27",
-  "spec_sha256": "081753f34f276ac33246b56279946acfb7719d7c4fb37dad6f41a27e1671903f",
+  "spec_sha256": "6d949e0e3cf4ab831d2f1eea7a0aefad29e22150d969420ae97130f330dd7946",
   "openapi-typescript": "7.13.0"
 }

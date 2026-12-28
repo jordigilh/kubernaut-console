@@ -145,7 +145,7 @@ export interface paths {
         };
         /**
          * API Frontend backend-incarnation contract
-         * @description Returns the opaque backend incarnation used by Console #168 to fence
+         * @description Returns the opaque backend incarnation used by the Console to fence
          *     stale work after an API Frontend process replacement. This endpoint is
          *     public through the same-origin API path, contains no credentials or
          *     user identity, and is never cached.
@@ -173,7 +173,7 @@ export interface paths {
          * @description Accepts A2A protocol messages (JSON-RPC 2.0). Supported methods include
          *     message/send. Requires Bearer JWT authentication.
          *
-         *     Session attachment (issue #2947, BR-SESS-020/BR-SESS-026): a send either
+         *     Session attachment (BR-SESS-020/BR-SESS-026): a send either
          *     resumes an existing session or starts a fresh one, governed by TWO
          *     independent windows:
          *
@@ -231,7 +231,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * A2A JSON-RPC 2.0 root alias (issue
+         * A2A JSON-RPC 2.0 root alias
          * @description Compatibility alias for POST /a2a/invoke. Identical behavior, auth, and
          *     rate limiting. Added for kagenti and A2A ecosystem clients that POST
          *     JSON-RPC messages to the root path per de facto convention.
@@ -344,7 +344,7 @@ export interface paths {
          *     change detection, not an assigned version.
          *
          *     Policy source text is returned read-only by explicit design-owner
-         *     decision (kubernaut-console#232). No secrets, GitOps drift claims or
+         *     decision. No secrets, GitOps drift claims or
          *     mutation surface are exposed. The endpoint is GET-only, accepts no query
          *     parameters, and requires the verified interactive user identity.
          *
@@ -355,7 +355,7 @@ export interface paths {
          *     operator-managed policy ConfigMap marker (DD-AF-021).
          *
          *     Visibility is persona-scoped, not per-target: per DD-AF-020 rule 7,
-         *     per-user visibility scoping is out of scope until #2600, so one
+         *     per-user visibility scoping is out of scope, so one
          *     capability grant exposes recorded remediation identities and decisions
          *     across namespaces. Case links target the audit-lifecycle read, which
          *     enforces its own separate capability.
@@ -380,7 +380,7 @@ export interface paths {
          * List sanitized managed-resource inventory
          * @description Returns bounded, cursor-paginated managed-resource identity metadata.
          *     Hub inventory is selected by OMITTING the cluster_id parameter
-         *     (supplied-but-empty is rejected with 400, #2825 ratified contract);
+         *     (supplied-but-empty is rejected with 400 ratified contract);
          *     non-local lists dispatch to the FMC
          *     inventory endpoint (`fleet.fmc.endpoint`), gated by the non-local
          *     namespace-list SAR (a denial returns `403 forbidden` state-only), and
@@ -463,7 +463,7 @@ export interface paths {
          *     (status.workflowId). The id is 1:1 with the stored content, including
          *     the version, so no version parameter is accepted: the version is
          *     served from the resolved record, never supplied by the caller
-         *     (maintainer contract change, 2026-12-02, recorded on issue #2751).
+         *     (maintainer contract change, 2026-12-02).
          *     An unknown id returns `404` not_found. The route rejects every query
          *     parameter (closed parameter set): legacy `?version=` links fail with
          *     `400` — there is deliberately no back-compat surface. Requires the
@@ -490,7 +490,7 @@ export interface paths {
          * Read the sanitized remediation lifecycle audit trail by correlation ID
          * @description Returns one bounded, newest-first page of the typed, sanitized,
          *     redacted projection of correlation-scoped audit events (BR-AUDIT-005
-         *     lifecycle reconstruction; Issue #2749). Strictly read-only (FedRAMP
+         *     lifecycle reconstruction). Strictly read-only (FedRAMP
          *     AU-9): GET is the only method; no delete, clear, edit or export path
          *     exists anywhere on this contract. Authorization is the narrow
          *     `kubernaut_get_audit_trail` SAR grant (the l3-audit persona via the
@@ -533,7 +533,7 @@ export interface paths {
         /**
          * Read the console-typed session-transcript projection for one session
          * @description Returns the sanitized, console-typed projection of one interactive
-         *     session's stored transcript events (Issue #2903, BR-INTERACTIVE-013):
+         *     session's stored transcript events (BR-INTERACTIVE-013):
          *     a resync read that restores durable-content parity (Q&A turns, tool
          *     results, decisions) — never ephemeral progress. Strictly read-only
          *     (FedRAMP AU-9): GET is the only method; no mutation, delete, clear
@@ -546,17 +546,19 @@ export interface paths {
          *     source is queried (an authorizer infrastructure failure is
          *     `unavailable`, never an allowed or ambiguous read).
          *
-         *     Filter composition (floor-then-tail, composed server-side over the
-         *     full store): `after` (RFC3339, inclusive: events with
-         *     Timestamp >= after) applies FIRST; `tail` then selects the most
-         *     recent N floor-passing events. A floor-qualifying event is never
-         *     silently dropped by the tail window: any cut of floor-passing
-         *     events is reported via `completeness: truncated`. State-only
-         *     (nil-Content) entries occupy no window slot; all-nil-parts
-         *     entries consume slots but project nothing — a cut past them
-         *     collapses to the last projectable event.
+         *     Filter composition (floor-then-cursor-then-tail, composed
+         *     server-side over the full store): `after` (RFC3339, inclusive:
+         *     events with Timestamp >= after) applies FIRST; a supplied
+         *     `cursor` bound then excludes the cursor's own event and
+         *     everything above its stored position; `tail` finally selects
+         *     the most recent N bound-passing events. A floor-qualifying
+         *     event is never silently dropped by the tail window: any cut
+         *     of floor-passing events is reported via `completeness:
+         *     truncated`. State-only (nil-Content) entries occupy no window
+         *     slot; all-nil-parts entries consume slots but project nothing —
+         *     a cut past them collapses to the last projectable event.
          *
-         *     Backward paging (#2950): `cursor` walks OLDER pages below the
+         *     Backward paging: `cursor` walks OLDER pages below the
          *     tail window's cut — the resync recovery walk. The cursor is the
          *     opaque `message_id` of the oldest event of the page above
          *     (stable across reads, per the message_id stability amendment);
@@ -565,15 +567,23 @@ export interface paths {
          *     bound (stored append order), then `tail` (most recent N of the
          *     bound-passing events). Each page is the exact complement of the
          *     one above; `completeness: truncated` while older floor-passing
-         *     events remain, so the client keeps walking with the page's new
+         *     events remain — all-nil-parts entries are floor-passing events
+         *     that count as remaining, so a page sitting above a region of
+         *     only non-projecting entries is still truncated and the walk
+         *     continues — so the client keeps walking with the page's new
          *     oldest `message_id` until `completeness: complete`. A
-         *     well-formed cursor resolving to no stored part is `not_found`
-         *     (honest unavailable — restart and retention loss already fail
-         *     closed `not_found`), never an empty-but-successful page; a walk
-         *     legitimately reaching the floor or the bottom of the store
-         *     serves state=empty, completeness=complete. Full history scroll
-         *     UI remains out of scope; the cursor only serves the resync
-         *     recovery walk.
+         *     well-formed cursor that does not resolve against this session's
+         *     stored parts — including one naming another session's event —
+         *     is `not_found` (honest unavailable — restart and retention loss
+         *     already fail closed `not_found`), never an empty-but-successful
+         *     page and never another session's events; a cursor failing the
+         *     TranscriptCursor shape is rejected 400 before resolution. A
+         *     walk legitimately reaching the floor or the bottom of the store
+         *     serves state=empty, completeness=complete; a bounded region
+         *     holding nothing projectable likewise collapses to that honest
+         *     empty complete page (the walk has no continuation key and
+         *     ends). Full history scroll UI remains out of scope; the cursor
+         *     only serves the resync recovery walk.
          *
          *     `message_id` is a server-assigned deterministic composite of
          *     invocation_id, event timestamp and per-invocation sequence. It is
@@ -586,18 +596,19 @@ export interface paths {
          *     Honest limits (documented, never silent): the store is process-bound
          *     — a restart loses every session, and a resync of a lost session is
          *     `not_found`, never an empty page; terminal retention deletion is
-         *     likewise `not_found`. Read/send window pairing (issue #2947) is
-         *     intended, bounded by DIFFERENT stores: the read is bounded by
-         *     read-eligibility (CRD existence), the send by session-store residency.
-         *     After a store loss a transcript read is `not_found` AND a send with
-         *     the same contextId starts a fresh session. After retention deletion
-         *     the read is `not_found` while the send may still resume the retained
-         *     in-memory session (no fresh start, no stamp) until that store itself
-         *     loses it — the two windows are independent, never contradictory. Ephemeral progress (live status metadata such
-         *     as investigation or verification-step indicators) is stream-only and
-         *     never reconstructable from this read. Oversized tool results are
-         *     trimmed at storage before this read; model text and user messages
-         *     are stored untrimmed.
+         *     likewise `not_found`. Read/send window pairing is intended,
+         *     bounded by DIFFERENT stores: the read is bounded by
+         *     read-eligibility (CRD existence), the send by session-store
+         *     residency. After a store loss a transcript read is `not_found`
+         *     AND a send with the same contextId starts a fresh session. After
+         *     retention deletion the read is `not_found` while the send may
+         *     still resume the retained in-memory session (no fresh start, no
+         *     stamp) until that store itself loses it — the two windows are
+         *     independent, never contradictory. Ephemeral progress (live
+         *     status metadata such as investigation or verification-step
+         *     indicators) is stream-only and never reconstructable from this
+         *     read. Oversized tool results are trimmed at storage before this
+         *     read; model text and user messages are stored untrimmed.
          *
          *     Approvals carry only a durable lightweight `approval_ref` reference
          *     marker inside the payload when recorded; the approval action surface
@@ -630,8 +641,7 @@ export interface paths {
         /**
          * List sanitized fleet-registry cluster identities
          * @description Returns the permission-scoped fleet-registry cluster identity and
-         *     classification projection for the Console Clusters screen (Issue
-         *     #2750, DD-AF-020). Registry identity and classification only — no
+         *     classification projection for the Console Clusters screen (DD-AF-020). Registry identity and classification only — no
          *     health inference, provider, Kubernetes version, node count,
          *     last-seen or remediation state is exposed or inferred, and internal
          *     registry fields (MCP endpoints, tool prefixes, registration
@@ -688,7 +698,7 @@ export interface paths {
         /**
          * List sanitized remediation-case summaries
          * @description Returns the permission-scoped remediation-case list projection for
-         *     the Console remediation tracking screen (Issue #2757, BR-API-021).
+         *     the Console remediation tracking screen (BR-API-021).
          *     Rows project recorded RemediationRequest identity, phase, target
          *     kind/name and the RR-spec-sourced alert scope only — no live
          *     signal join, no inference. Filters (phase, kind, name) are
@@ -785,7 +795,7 @@ export interface paths {
         /**
          * List sanitized execution-history summaries
          * @description Returns the permission-scoped execution-history list projection for
-         *     the Console Explore executions screen (Issue #2766, BR-API-021,
+         *     the Console Explore executions screen (BR-API-021,
          *     DD-AF-020). Rows project the recorded WorkflowExecution identity,
          *     the immutable workflow snapshot reference from Spec.WorkflowRef
          *     (DD-WORKFLOW-018 — never the legacy status name or the current
@@ -885,7 +895,7 @@ export interface paths {
         /**
          * List audit-reconstructed execution-history rows
          * @description Returns the permission-scoped, audit-reconstructed execution-HISTORY
-         *     list projection (Issue #2833 Milestone C, BR-API-021, BR-AUDIT-005
+         *     list projection (Milestone C, BR-API-021, BR-AUDIT-005
          *     v2.0). Rows are reconstructed SOLELY from the DataStorage audit
          *     trail (the DS remediation-history executions query, Milestone B):
          *     no live CR state is consulted, and deleted WorkflowExecutions
@@ -919,7 +929,7 @@ export interface paths {
          *     execution name cannot be identified by the Console and are skipped
          *     with the page degrading to completeness partial. The DS
          *     per-correlation effectiveness score query is never consulted on
-         *     the history lane (#2842): a row-qualified score, when the DS
+         *     the history lane: a row-qualified score, when the DS
          *     reconstruction row carries one, rides the row's verification
          *     block (cluster-qualified by construction); a withheld or absent
          *     score carries an explicit `effectiveness` missing_fields marker
@@ -961,7 +971,7 @@ export interface paths {
          *     component assessment, signal/recovery) travel together on one
          *     reconstructed row — the reconstruction is a single DS unit, unlike
          *     the live family whose detail/verification split resolves the K8s
-         *     chain per read (Issue #2833 Milestone C, BR-API-021, BR-AUDIT-005
+         *     chain per read (Milestone C, BR-API-021, BR-AUDIT-005
          *     v2.0).
          *
          *     **Resolution**: the DS reconstruction route exposes no
@@ -983,10 +993,10 @@ export interface paths {
          *     (correlationId AND clusterId AND namespace) pins the row identity
          *     and needs no disclosure.
          *
-         *     **Effectiveness dimension**: rides the DS reconstruction row
-         *     (#2842): a row-qualified score, derived from exactly the row's
+         *     **Effectiveness dimension**: rides the DS reconstruction row: a
+         *     row-qualified score, derived from exactly the row's
          *     provenance-qualified component evidence, is attached verbatim —
-         *     cluster-qualified by construction, so the #2837 lanes F3/F4
+         *     cluster-qualified by construction, so the lanes F3/F4
          *     cross-cluster/window pollution concern is structurally resolved.
          *     The per-correlation DS score query is NEVER consulted on the
          *     history lane, so no score-seam failure can degrade this read. A
@@ -1146,23 +1156,23 @@ export interface components {
             legal_hold: boolean;
             /** @description Per-event retention override in days (AU-11) */
             retention_days?: number;
-            /** @description Sanitized follow-up question text; present only on apifrontend.followup.* events (#2899, BR-INTERACTIVE-012). */
+            /** @description Sanitized follow-up question text; present only on apifrontend.followup.* events (BR-INTERACTIVE-012). */
             question?: string;
-            /** @description Sanitized follow-up answer text; present only on apifrontend.followup.answer_delivered events (#2899). */
+            /** @description Sanitized follow-up answer text; present only on apifrontend.followup.answer_delivered events. */
             answer?: string;
-            /** @description As-of-terminal timestamp labeling the recorded context the answer/refusal came from (#2899). */
+            /** @description As-of-terminal timestamp labeling the recorded context the answer/refusal came from. */
             context_as_of?: string;
-            /** @description The follow-up MCP session linking records for an authorized transcript projection (#287 A1, #2899). */
+            /** @description The follow-up MCP session linking records for an authorized transcript projection. */
             mcp_session_id?: string;
-            /** @description The remediation's terminal phase at follow-up session initialize time (#2899). */
+            /** @description The remediation's terminal phase at follow-up session initialize time. */
             terminal_phase?: string;
-            /** @description The principal a follow-up refusal addressed (#287 I3, #2899). */
+            /** @description The principal a follow-up refusal addressed. */
             bound_principal?: string;
-            /** @description The caller-supplied rr_id refused verification on a follow-up binding-mismatch refusal (round-4 AB1, #2899). */
+            /** @description The caller-supplied rr_id refused verification on a follow-up binding-mismatch refusal. */
             requested_rr_id?: string;
-            /** @description Request-scoped correlation id a follow-up denial row is queryable under (round-4 AB1, #2899). */
+            /** @description Request-scoped correlation id a follow-up denial row is queryable under. */
             refusal_correlation?: string;
-            /** @description Per-exchange correlation id pairing one follow-up query_received with its at-most-one outcome (#2899 amendment). Non-redactable opaque server-generated metadata; empty on lifecycle events, pre-acceptance refusals and pre-upgrade rows (legacy shape, never corruption). */
+            /** @description Per-exchange correlation id pairing one follow-up query_received with its at-most-one outcome. Non-redactable opaque server-generated metadata; empty on lifecycle events, pre-acceptance refusals and pre-upgrade rows (legacy shape, never corruption). */
             followup_exchange_id?: string;
         };
         AuditLifecycleRetention: {
@@ -1174,15 +1184,14 @@ export interface components {
         /**
          * @description Opaque server-issued forward continuation token — the bare decimal
          *     next-page offset (e.g. "50"). Pass a previous page's next_cursor
-         *     back unchanged; tokens are never prefixed (console#315 CodeRabbit
-         *     finding 3).
+         *     back unchanged; tokens are never prefixed.
          * @example 50
          */
         AuditLifecycleCursor: string;
         AuditLifecyclePaging: {
             /** @description Total events matching the correlation query */
             total: number;
-            /** @description Effective page size used to build this page, including the server default (50) when the limit parameter was omitted (issue-2825 ratified contract — echo of the applied limit, not of the requested one) */
+            /** @description Effective page size used to build this page, including the server default (50) when the limit parameter was omitted (ratified contract — echo of the applied limit, not of the requested one) */
             limit: number;
             /** @description Informational; next_cursor is the only forward mechanism */
             offset: number;
@@ -1236,6 +1245,8 @@ export interface components {
             /** @description Durable lightweight approval reference marker, derived projection-side from the stored decision structure (the recorded present_decision function call), consistent with the deterministic message_id derivation model. A reference marker only: the approval card, its payload and its action surface are never part of this transcript (RAR-08 independent approval journey, NAV-04 approval-only routes) */
             approval_ref?: string;
         };
+        /** @description A previously served `message_id` (the oldest event of a prior page of the same session), echoed back verbatim as the backward-paging cursor. Wire-shaped for machine validation (FedRAMP SI-10); clients must not parse it for meaning — see SessionEvent.message_id for the composite contract, which stays fully opaque. */
+        TranscriptCursor: string;
         SessionEvent: {
             /** @description Server-assigned deterministic composite of invocation_id, event timestamp and per-invocation sequence. Stable across reads and restarts of the process-bound store, always present, opaque; clients must not parse it. Internal storage-assigned event IDs never cross the wire. */
             message_id: string;
@@ -1263,7 +1274,7 @@ export interface components {
             /** @description The session ID this read was scoped to, echoed for verification */
             session_id: string;
             /**
-             * @description truncated while older floor-passing events remain below this page; continue the walk with cursor set to the page's oldest message_id until complete. complete when no older floor-passing events remain (a walk legitimately reaching the after floor or the bottom of the store serves state=empty, complete). Non-projecting stored entries never strand the walk: state-only entries occupy no window slot, and a window that would hold only non-projecting entries collapses to the last projectable one — a page never serves an empty truncated body. Never-emitted state subset for this read: loading (client-only), partial and stale.
+             * @description truncated while older floor-passing events remain below this page; continue the walk with cursor set to the page's oldest message_id until complete. complete when no older floor-passing events remain (a walk legitimately reaching the after floor or the bottom of the store serves state=empty, complete). Non-projecting stored entries never strand the walk: state-only entries occupy no window slot, and a window that would hold only non-projecting entries collapses to the last projectable one — a page never serves an empty truncated body. All-nil-parts entries are floor-passing events that count as remaining, so a page sitting above a region of only non-projecting entries is truncated and the walk continues; a bounded region holding nothing projectable anywhere collapses to an honest empty complete page (no continuation key exists, the walk ends). Never-emitted state subset for this read: loading (client-only), partial and stale.
              * @enum {string}
              */
             completeness: "complete" | "truncated";
@@ -1303,7 +1314,7 @@ export interface components {
             next_cursor?: string;
         };
         /**
-         * @description Registry identity and classification only (Issue #2750, DD-AF-020).
+         * @description Registry identity and classification only (DD-AF-020).
          *     Operational health, provider, Kubernetes version, node count,
          *     last-seen and remediation state are never exposed or inferred; they
          *     are listed as explicitly unassessed in missing_fields. Internal
@@ -1379,7 +1390,7 @@ export interface components {
         };
         /** @description Honest paging block; no fabricated total (the CRD list has none) */
         ConsoleRemediationCasePaging: {
-            /** @description Effective page size used to build this page, including the server default (50) when the limit parameter was omitted (issue-2825 ratified contract — echo of the applied limit, not of the requested one) */
+            /** @description Effective page size used to build this page, including the server default (50) when the limit parameter was omitted (ratified contract — echo of the applied limit, not of the requested one) */
             limit: number;
             /** @description Server-issued continuation; always advances at least one row past the served page */
             next_cursor?: string;
@@ -1602,7 +1613,7 @@ export interface components {
         };
         /** @description Recorded target identity of the execution */
         ConsoleExecutionTarget: {
-            /** @description Canonical target resource identity (#2658), recorded verbatim at creation; no maxLength — the CRD pattern composes unbounded kind/name parts */
+            /** @description Canonical target resource identity, recorded verbatim at creation; no maxLength — the CRD pattern composes unbounded kind/name parts */
             resource: string;
             /** @description Recorded execution cluster; empty means the local hub cluster; no maxLength — the CRD carries none */
             cluster_id?: string;
@@ -1630,7 +1641,7 @@ export interface components {
         };
         /** @description Honest paging block; no fabricated total (the CRD list has none) */
         ConsoleExecutionPaging: {
-            /** @description Effective page size used to build this page, including the server default (100) when the limit parameter was omitted (issue-2825 ratified contract — echo of the applied limit, not of the requested one) */
+            /** @description Effective page size used to build this page, including the server default (100) when the limit parameter was omitted (ratified contract — echo of the applied limit, not of the requested one) */
             limit: number;
             /** @description Server-issued continuation; always advances at least one row past the served page */
             next_cursor?: string;
@@ -1756,7 +1767,7 @@ export interface components {
          *     DS projection (present only when the DS seam produced one; a
          *     nil-DS deployment surfaces the absence through missing_fields —
          *     nullable DS effectiveness); on a history reconstruction it is the
-         *     row-qualified score riding the DS reconstruction row (#2842),
+         *     row-qualified score riding the DS reconstruction row,
          *     present only when the row carried one.
          */
         ConsoleExecutionEffectiveness: {
@@ -1832,7 +1843,7 @@ export interface components {
             effective_window: string;
             applied: boolean;
             /**
-             * @description Propagated DS retrieval-cap signal (#2833 review round 1):
+             * @description Propagated DS retrieval-cap signal:
              *     true when the audit-event query reached its retrieval cap —
              *     the page was built from the newest retained events and must
              *     not be read as the complete in-window population (AU-11
@@ -1879,14 +1890,14 @@ export interface components {
             workflow_id?: string;
             workflow_name?: string;
             version?: string;
-            /** @description Recorded workflow action type, verbatim (C7, */
+            /** @description Recorded workflow action type, verbatim (C7). */
             action_type?: string;
         };
         /** @description Reconstructed target identity; omitted (and marked missing) when no audit event carried it */
         ConsoleExecutionHistoryTarget: {
-            /** @description Canonical target resource identity (#2658) carried by the WFE/RO events */
+            /** @description Canonical target resource identity carried by the WFE/RO events */
             resource: string;
-            /** @description Cluster provenance of the execution events (fleet scope, Issue */
+            /** @description Cluster provenance of the execution events (fleet scope) */
             cluster_id?: string;
         };
         /** @description One reconstructed phase-trajectory entry, in event order */
@@ -1905,7 +1916,7 @@ export interface components {
          * @description Sanitized reconstructed failure projection (DD-CONTRACT-001 v1.3
          *     classification fields only). The recorded free-text failure message
          *     is never surfaced — the same redaction rule as the live execution
-         *     read (#2776). was_execution_failure is carried only when the audit
+         *     read. was_execution_failure is carried only when the audit
          *     event recorded it: an unset flag is an unknown, never a fabricated
          *     false.
          */
@@ -1929,7 +1940,7 @@ export interface components {
         /**
          * @description Reconstructed EffectivenessAssessment lifecycle dimension, verbatim
          *     EA phase vocabulary. The block is present when ANY lifecycle field
-         *     was recorded; phase is OPTIONAL (C7, #2833): an assessment.completed
+         *     was recorded; phase is OPTIONAL (C7): an assessment.completed
          *     event can survive without the separate phase-transition audit, so a
          *     block may carry the recorded reason/completion time/validity
          *     deadline with the phase absent (the row's missing_fields keep the
@@ -2009,7 +2020,7 @@ export interface components {
          *     dimension is independently sourced and optional: an absent
          *     dimension is carried on the row's missing_fields, never coerced or
          *     fabricated. The effectiveness dimension carries the DS
-         *     reconstruction row's row-qualified score (#2842, cluster-qualified
+         *     reconstruction row's row-qualified score (cluster-qualified
          *     by construction) when present; a withheld or absent score surfaces
          *     as an explicit effectiveness missing_fields marker with the
          *     per-case reason; the live verification record keeps its own
@@ -2105,10 +2116,10 @@ export interface components {
          * @description The exact reconstructed history read envelope: detail and
          *     verification dimensions travel together on one reconstructed row.
          *     state is partial when the reconstruction carries missing
-         *     dimensions or a contradictory-chain row error (#2757 invariant:
+         *     dimensions or a contradictory-chain row error (invariant:
          *     completeness partial appears with state partial). The envelope
          *     mirrors the row's effectiveness absence marker when no
-         *     row-qualified score was attached (#2842: the per-correlation
+         *     row-qualified score was attached (the per-correlation
          *     score query is never consulted on this lane, so no score-seam
          *     failure can degrade the read).
          */
@@ -2144,7 +2155,7 @@ export interface components {
             /** @description ActionType spec.description.what; omitted when absent, never synthesized */
             description?: string;
         };
-        /** @description One stored workflow version record; only stored fields, absent optionals omitted (#2751) */
+        /** @description One stored workflow version record; only stored fields, absent optionals omitted */
         WorkflowSummary: {
             /** @description Deterministic content-hash UUID (status.workflowId) */
             id: string;
@@ -2209,7 +2220,7 @@ export interface components {
         /**
          * @description The HTTP 200 body always carries the stored workflow record: the
          *     only success path sets it, and absent records are the separate 404
-         *     state envelope (console#315 CodeRabbit finding 2).
+         *     state envelope.
          */
         WorkflowDetailPage: {
             state: components["schemas"]["ConsoleReadState"];
@@ -2355,7 +2366,7 @@ export interface components {
     };
     responses: never;
     parameters: {
-        /** @description Cluster identity, optional — when the parameter is absent the read targets the hub cluster — the hub has no name and no token. Under the issue-2825 ratified contract a supplied-but-empty value is rejected with 400 (omit the parameter for hub-local reads). Every value must be a gateway-MCP-CRD-derived fleet cluster name, served for exact reads and — with a granted non-local namespace-list SAR — for managed-resource lists dispatched to FMC. A non-empty identity that cannot be routed fails closed (never a hub fallback) */
+        /** @description Cluster identity, optional — when the parameter is absent the read targets the hub cluster — the hub has no name and no token. Under the ratified contract a supplied-but-empty value is rejected with 400 (omit the parameter for hub-local reads). Every value must be a gateway-MCP-CRD-derived fleet cluster name, served for exact reads and — with a granted non-local namespace-list SAR — for managed-resource lists dispatched to FMC. A non-empty identity that cannot be routed fails closed (never a hub fallback) */
         ConsoleClusterID: string;
         ConsoleNamespace: string;
         ConsoleGroup: string;
@@ -2363,7 +2374,7 @@ export interface components {
         ConsoleKind: string;
         ConsoleName: string;
         ConsoleResourceID: string;
-        /** @description Bounded page size; defaults to 50 and cannot exceed 100. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..100 is rejected with 400, not defaulted (issue-2825 ratified contract). */
+        /** @description Bounded page size; defaults to 50 and cannot exceed 100. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..100 is rejected with 400, not defaulted (ratified contract). */
         ConsoleLimit: number;
         /** @description Opaque continuation token returned by a previous list page */
         ConsoleCursor: string;
@@ -2373,7 +2384,7 @@ export interface components {
         ConsoleWorkflowCursor: string;
         /** @description PascalCase action type name matching the CRD contract (spec.actionType) */
         ConsoleWorkflowActionType: string;
-        /** @description Bounded catalog page size; defaults to 100 and cannot exceed 500. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..500 is rejected with 400, not defaulted (issue-2825 ratified contract). */
+        /** @description Bounded catalog page size; defaults to 100 and cannot exceed 500. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..500 is rejected with 400, not defaulted (ratified contract). */
         ConsoleWorkflowLimit: number;
     };
     requestBodies: never;
@@ -2717,7 +2728,7 @@ export interface operations {
     getConsolePolicyScope: {
         parameters: {
             query?: {
-                /** @description Cluster identity, optional — when the parameter is absent the read targets the hub cluster — the hub has no name and no token. Under the issue-2825 ratified contract a supplied-but-empty value is rejected with 400 (omit the parameter for hub-local reads). Every value must be a gateway-MCP-CRD-derived fleet cluster name, served for exact reads and — with a granted non-local namespace-list SAR — for managed-resource lists dispatched to FMC. A non-empty identity that cannot be routed fails closed (never a hub fallback) */
+                /** @description Cluster identity, optional — when the parameter is absent the read targets the hub cluster — the hub has no name and no token. Under the ratified contract a supplied-but-empty value is rejected with 400 (omit the parameter for hub-local reads). Every value must be a gateway-MCP-CRD-derived fleet cluster name, served for exact reads and — with a granted non-local namespace-list SAR — for managed-resource lists dispatched to FMC. A non-empty identity that cannot be routed fails closed (never a hub fallback) */
                 cluster_id?: components["parameters"]["ConsoleClusterID"];
                 namespace?: components["parameters"]["ConsoleNamespace"];
                 group?: components["parameters"]["ConsoleGroup"];
@@ -2725,7 +2736,7 @@ export interface operations {
                 kind?: components["parameters"]["ConsoleKind"];
                 name?: components["parameters"]["ConsoleName"];
                 resource_id?: components["parameters"]["ConsoleResourceID"];
-                /** @description Bounded page size; defaults to 50 and cannot exceed 100. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..100 is rejected with 400, not defaulted (issue-2825 ratified contract). */
+                /** @description Bounded page size; defaults to 50 and cannot exceed 100. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..100 is rejected with 400, not defaulted (ratified contract). */
                 limit?: components["parameters"]["ConsoleLimit"];
                 /** @description Opaque continuation token returned by a previous list page */
                 cursor?: components["parameters"]["ConsoleCursor"];
@@ -2842,7 +2853,7 @@ export interface operations {
     listConsoleManagedResources: {
         parameters: {
             query?: {
-                /** @description Cluster identity, optional — when the parameter is absent the read targets the hub cluster — the hub has no name and no token. Under the issue-2825 ratified contract a supplied-but-empty value is rejected with 400 (omit the parameter for hub-local reads). Every value must be a gateway-MCP-CRD-derived fleet cluster name, served for exact reads and — with a granted non-local namespace-list SAR — for managed-resource lists dispatched to FMC. A non-empty identity that cannot be routed fails closed (never a hub fallback) */
+                /** @description Cluster identity, optional — when the parameter is absent the read targets the hub cluster — the hub has no name and no token. Under the ratified contract a supplied-but-empty value is rejected with 400 (omit the parameter for hub-local reads). Every value must be a gateway-MCP-CRD-derived fleet cluster name, served for exact reads and — with a granted non-local namespace-list SAR — for managed-resource lists dispatched to FMC. A non-empty identity that cannot be routed fails closed (never a hub fallback) */
                 cluster_id?: components["parameters"]["ConsoleClusterID"];
                 namespace?: components["parameters"]["ConsoleNamespace"];
                 group?: components["parameters"]["ConsoleGroup"];
@@ -2850,7 +2861,7 @@ export interface operations {
                 kind?: components["parameters"]["ConsoleKind"];
                 name?: components["parameters"]["ConsoleName"];
                 resource_id?: components["parameters"]["ConsoleResourceID"];
-                /** @description Bounded page size; defaults to 50 and cannot exceed 100. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..100 is rejected with 400, not defaulted (issue-2825 ratified contract). */
+                /** @description Bounded page size; defaults to 50 and cannot exceed 100. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..100 is rejected with 400, not defaulted (ratified contract). */
                 limit?: components["parameters"]["ConsoleLimit"];
                 /** @description Opaque continuation token returned by a previous list page */
                 cursor?: components["parameters"]["ConsoleCursor"];
@@ -2911,7 +2922,7 @@ export interface operations {
     getConsoleManagedResource: {
         parameters: {
             query?: {
-                /** @description Cluster identity, optional — when the parameter is absent the read targets the hub cluster — the hub has no name and no token. Under the issue-2825 ratified contract a supplied-but-empty value is rejected with 400 (omit the parameter for hub-local reads). Every value must be a gateway-MCP-CRD-derived fleet cluster name, served for exact reads and — with a granted non-local namespace-list SAR — for managed-resource lists dispatched to FMC. A non-empty identity that cannot be routed fails closed (never a hub fallback) */
+                /** @description Cluster identity, optional — when the parameter is absent the read targets the hub cluster — the hub has no name and no token. Under the ratified contract a supplied-but-empty value is rejected with 400 (omit the parameter for hub-local reads). Every value must be a gateway-MCP-CRD-derived fleet cluster name, served for exact reads and — with a granted non-local namespace-list SAR — for managed-resource lists dispatched to FMC. A non-empty identity that cannot be routed fails closed (never a hub fallback) */
                 cluster_id?: components["parameters"]["ConsoleClusterID"];
             };
             header?: never;
@@ -2986,7 +2997,7 @@ export interface operations {
                 status?: components["parameters"]["ConsoleWorkflowStatus"];
                 /** @description PascalCase action type name matching the CRD contract (spec.actionType) */
                 actionType?: components["parameters"]["ConsoleWorkflowActionType"];
-                /** @description Bounded catalog page size; defaults to 100 and cannot exceed 500. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..500 is rejected with 400, not defaulted (issue-2825 ratified contract). */
+                /** @description Bounded catalog page size; defaults to 100 and cannot exceed 500. Presence decides — an explicitly supplied empty value (?limit=) or a value outside 1..500 is rejected with 400, not defaulted (ratified contract). */
                 limit?: components["parameters"]["ConsoleWorkflowLimit"];
                 /** @description Opaque continuation token exactly as returned by a previous catalog page (nextCursor) */
                 cursor?: components["parameters"]["ConsoleWorkflowCursor"];
@@ -3191,8 +3202,8 @@ export interface operations {
                 after?: string;
                 /** @description Most-recent-N window applied AFTER the `after` floor (and the `cursor` bound, when supplied); defaults to 200 and cannot exceed 500. The bound is deliberate and justified by the bounded remediation session (60m default timeout, bounded 5-10m RCA). Events outside the window are reachable via the `cursor` backward walk; a cut of floor-passing events is reported via completeness: truncated. */
                 tail?: number;
-                /** @description Opaque backward-paging cursor: the `message_id` of the oldest event of a previously served page for this same session. Selects events strictly below that event's stored position (after floor, then cursor bound, then tail). Malformed values are a 400; a well-formed value resolving to no stored part is a 404 — honest unavailable, never an empty-but-successful page. Omitted means no bound (the newest window). */
-                cursor?: string;
+                /** @description Opaque backward-paging cursor: the `message_id` of the oldest event of a previously served page for this same session. Selects events strictly below that event's stored position (after floor, then cursor bound, then tail). A value failing the TranscriptCursor shape is rejected 400 before resolution; a well-formed value is resolved only against this session's stored parts — one that does not resolve here (including a value naming another session's event) is a 404 — honest unavailable, never another session's events and never an empty-but-successful page. Omitted means no bound (the newest window). */
+                cursor?: components["schemas"]["TranscriptCursor"];
             };
             header?: never;
             path: {
@@ -3864,7 +3875,7 @@ export interface operations {
                  */
                 tier2Window?: string;
                 /**
-                 * @description Optional fleet-scoping filter (Issue #1802): only audit events
+                 * @description Optional fleet-scoping filter: only audit events
                  *     recorded on the named cluster contribute to rows. A
                  *     clusterId-filtered read is cluster-qualified in its audit
                  *     event.
@@ -3953,7 +3964,7 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Optional qualified row address (C5, #4908387197/#4908387205 —
+                 * @description Optional qualified row address (C5 —
                  *     use the recorded correlation_id of the listed row): switches
                  *     the resolution scan to correlation mode, the same UNBOUNDED
                  *     population the correlation-scoped list served, so a retained
