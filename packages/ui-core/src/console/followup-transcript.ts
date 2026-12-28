@@ -834,9 +834,9 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // omitted- and ""-session attempts — the dual membership — while a
     // defined session reaches only its own) reject session-ineligible
     // demand at O(1) instead of a full-list scan; the determinate-claim
-    // filter rides the same lists, and the time-sorted break bounds each
-    // scan to the outcome's temporal prefix (the pairing loop's own
-    // receipt: ineligibility propagates through the sorted order).
+    // filter rides the same lists, and each list's time-sorted head
+    // settles admission in one comparison (an ineligible head proves
+    // every later attempt ineligible — the pairing loop's own receipt).
     const claimableByScope = new Map<string, Map<string, AuditEventRecord[]>>();
     for (const [key, attempts] of attemptsByKey) {
       const scopes = new Map<string, AuditEventRecord[]>();
@@ -857,16 +857,16 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     for (const { event } of unmatchedTextOutcomes) {
       const scopes = claimableByScope.get(groupKey(event));
       if (scopes === undefined) continue;
-      const scopeKey = crossBucketSafe ? "*" : event.mcpSessionId === undefined ? "-" : event.mcpSessionId;
+      let scopeKey: string;
+      if (crossBucketSafe) scopeKey = "*";
+      else if (event.mcpSessionId === undefined) scopeKey = "-";
+      else scopeKey = event.mcpSessionId;
       const claimable = scopes.get(scopeKey);
-      if (claimable === undefined) continue;
-      let admitted = false;
-      for (const attempt of claimable) {
-        if (!notAfter(attempt, event)) break;
-        admitted = true;
-        break;
-      }
-      if (!admitted) continue;
+      // The list is time-sorted; its FIRST element is the earliest
+      // attempt — notAfter-eligible iff it precedes the outcome, and
+      // every later attempt is later still (the scan cannot find an
+      // eligible attempt past an ineligible head).
+      if (claimable === undefined || !notAfter(claimable[0], event)) continue;
       push(consumersByKey, groupKey(event), event);
     }
     for (const [key, attempts] of attemptsByKey) {
