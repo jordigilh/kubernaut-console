@@ -142,6 +142,11 @@ window).
   reuse (the shared `pendingBindingRead` builder and the
   `sendFromComposer` driver); no
   assertion changed.
+- Cell-ID registry: UT-CONSOLE-475-008 was RETIRED with the subtractive
+  revert of the surviving-card countdown cluster (the remount design made
+  it redundant — the countdown resets by construction). The ID stays
+  retired; a future cell takes 010 or later, never 008, so cross-references
+  don't orphan.
 
 ## Probes
 
@@ -250,7 +255,10 @@ CONSECUTIVE rounds with findings_new == 0.
   class as the same-server-round residual.
 - Cell 004's microtask drain count (owner-approved residual — "approve the
   residual in a document so that it's part of the corpus of data"): the
-  count stays hard-coded with the hop-map comment. The count-independence
+  count stays hard-coded with the hop-map comment. FAMILY SCOPE: the same
+  hop-mapped drain counts across the 475 cells (2/3/4 hops) share this
+  residual — the in-act observability constraint binds per drain site, not
+  per count. The count-independence
   arm is unimplementable inside a single act block (React does not render
   mid-act — no DOM observable of the stamp); the fail-fast arm's debug
   probe would mint production surface for a test concern. ACCEPTED

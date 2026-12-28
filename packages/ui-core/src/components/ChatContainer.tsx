@@ -1882,6 +1882,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // re-checks the ref: a different RAR's read can REWRITE the captured
       // message's approvalRef (the CR#6 different-RAR marker rewrite), and
       // this RAR's resolution must never land on that message.
+      // The dispatched marker re-stamps WITHOUT the approvalResolution
+      // guard deliberately — the same exemption the unchanged-round branch
+      // grants ("same-turn re-decisions stamp the shared marker"): any
+      // resolution the dispatched marker already carries predates the click
+      // (the name-keyed decisionPending guard blocks a concurrent same-RAR
+      // dispatch), so this dispatch IS that marker's newest decision; only
+      // the OTHER same-ref markers are protected from the stale round's
+      // rewrite.
       if (markerId === undefined) return prev;
       const newestIdx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
       if (newestIdx === -1 || prev[newestIdx].id === markerId) return prev;
@@ -2844,8 +2852,11 @@ export function ChatPresenter() {
             // the prior round's local submitted latch, reason, and countdown
             // never block or leak into the re-armed round. The round
             // segment falls back to 0 only when the lockstep pair diverges
-            // or an external owner stub omits the field — a remount either
-            // way, never a silent same-key continuation.
+            // or an external owner stub omits the field: the FIRST divergent
+            // render remounts (a real round becomes 0); a PERSISTENT
+            // divergence then degrades to round-unchanged behavior (the
+            // keying-fork residual's safe degradation) — never a wrong-round
+            // stamp.
             key={`${sideCardApproval.name}:${sideCardApproval.reviewToken ?? ""}:${sideCardApprovalRound?.name === sideCardApproval.name ? sideCardApprovalRound.round : 0}`}
             request={sideCardApproval}
             resolution={sideCardResolution}

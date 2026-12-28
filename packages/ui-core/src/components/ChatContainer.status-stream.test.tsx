@@ -74,7 +74,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
   afterEach(() => {
     vi.useRealTimers();
-    if (heldFaultRegistry.length > 0) throw heldFaultRegistry[0];
+    // The prefixed rethrow keeps attribution clear: vitest reports afterEach
+    // errors ALONGSIDE the cell's own primary failure (both display), and the
+    // prefix prevents any single-error reporter from misdirecting the debug.
+    if (heldFaultRegistry.length > 0) {
+      throw new Error(`Harness flow fault (afterEach): ${heldFaultRegistry[0].message}`);
+    }
   });
 
   function emitRRFromChatStream(opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) {
@@ -2210,6 +2215,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // second concurrent hold records a FAULT the accessors rethrow (the
     // component swallows read-path rejections, so a thrown/rejected mock
     // never reaches the test output; the fault flag does).
+    // resolveHeldRead derives the token at RESOLVE time (the current
+    // readSeq) deliberately: every cell resolves immediately after
+    // waitFor(readSeq()) settles, so the sequence is stable at resolve
+    // time; capturing at hold time would freeze a stale token if the
+    // harness ever interleaved a settle between hold and resolve.
     let holdingReads = false;
     let heldResolve: ((v: ReturnType<typeof pendingBindingRead>) => void) | undefined;
     let heldFault: Error | undefined;
@@ -2248,6 +2258,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       // Lazy accessors throw NAMED errors (never bare undefined derefs) so a
       // broken harness flow fails with its cause, not a TypeError.
       statusOpts: () => {
+        if (heldFault) throw heldFault;
         if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
         return statusOpts;
       },
@@ -2812,6 +2823,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    // PIN the mid-flight disabled state the comment above claims: the
+    // remounted round-2 card has a FRESH latch (and a fresh countdown), so
+    // this disabled state is decisionPending (R18-4, container-held) — the
+    // owner's duplicate-dispatch guard, not the card-local `submitted`.
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
 
     // The confirmed success arrives LAST: the round guard sees round 2 and
     // skips the stamp — the resolution never reaches the marker, the guard
