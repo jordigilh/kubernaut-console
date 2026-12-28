@@ -571,13 +571,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // the card.
   const [sideCardReadObservedResolution, setSideCardReadObservedResolution] = useState<{ name: string; resolution: ApprovalResolution | undefined } | null>(null);
   // The rendered card's approval ROUND (reactive mirror of the map entry,
-  // set in LOCKSTEP with setSideCardApproval at every read landing — the
-  // state carries the card's name so the refresh-site guard derives from
-  // its OWN prev, never a render closure: a same-tick batch cannot
-  // diverge the pair). The presenter keys the card on it: a fresh round
-  // REMOUNTS the card, so the latch, the reason, and the countdown reset
-  // by construction — no prop-driven reset effects, no gate races.
-  const [sideCardApprovalRound, setSideCardApprovalRound] = useState<{ name: string; round: number }>({ name: "", round: 0 });
+  // set in LOCKSTEP with setSideCardApproval at every read landing). The
+  // state is NULLABLE and carries the card's name so the refresh-site
+  // guard derives from its OWN prev with the card setter's EXACT predicate
+  // (null ↔ null) — a same-tick batch cannot diverge the pair, and no
+  // name-shape coincidence is relied on. The presenter keys the card on
+  // it: a fresh round REMOUNTS the card, so the latch, the reason, and the
+  // countdown reset by construction — no prop-driven reset effects, no
+  // gate races.
+  const [sideCardApprovalRound, setSideCardApprovalRound] = useState<{ name: string; round: number } | null>(null);
   // Per-RAR approval-round sequence — EXACT-STRING keyed by the
   // read's canonical name (never matchesRarName: a bare/qualified spelling
   // pair would fork one RAR into two round sequences). Incremented at
@@ -611,7 +613,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalRoundByRarRef.current = {};
       // The new conversation owes no side card.
       setSideCardApproval(null);
-      setSideCardApprovalRound({ name: "", round: 0 });
+      setSideCardApprovalRound(null);
       // R18-4: the new conversation owes no in-flight decision.
       pendingApprovalDecisionRef.current = new Map();
       setPendingApprovalDecisionRars(new Set());
@@ -720,7 +722,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
             delete approvalReviewTokensRef.current[sideCardApproval.name];
             setSideCardApproval(null);
-            setSideCardApprovalRound({ name: "", round: 0 });
+            setSideCardApprovalRound(null);
             setApprovalAccessRevoked(sideCardApproval.name);
           }
         } else {
@@ -1503,7 +1505,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
             delete approvalReviewTokensRef.current[sideCardApproval.name];
             setSideCardApproval(null);
-            setSideCardApprovalRound({ name: "", round: 0 });
+            setSideCardApprovalRound(null);
             setApprovalAccessRevoked(sideCardApproval.name);
           }
           return "denied" as const;
@@ -1528,7 +1530,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // derived from the round state's OWN prev (never a render closure) —
       // a same-tick batch cannot diverge the (card, round) pair.
       setSideCardApprovalRound((prev) =>
-        prev.name === "" || matchesRarName(prev.name, approvalData.name) || matchesRarName(prev.name, rarName)
+        prev === null || matchesRarName(prev.name, approvalData.name) || matchesRarName(prev.name, rarName)
           ? { name: approvalData.name, round: approvalRoundByRarRef.current[approvalData.name] ?? 0 }
           : prev,
       );
@@ -2840,8 +2842,11 @@ export function ChatPresenter() {
             // AND the approval round — a fresh round REMOUNTS the card even
             // when a same-token re-arm keeps name and token identical, so
             // the prior round's local submitted latch, reason, and countdown
-            // never block or leak into the re-armed round.
-            key={`${sideCardApproval.name}:${sideCardApproval.reviewToken ?? ""}:${sideCardApprovalRound?.name === sideCardApproval.name ? sideCardApprovalRound.round : ""}`}
+            // never block or leak into the re-armed round. The round
+            // segment falls back to 0 only when the lockstep pair diverges
+            // or an external owner stub omits the field — a remount either
+            // way, never a silent same-key continuation.
+            key={`${sideCardApproval.name}:${sideCardApproval.reviewToken ?? ""}:${sideCardApprovalRound?.name === sideCardApproval.name ? sideCardApprovalRound.round : 0}`}
             request={sideCardApproval}
             resolution={sideCardResolution}
             onApprove={(reason) => handleApprove(sideCardApproval.name, reason)}
