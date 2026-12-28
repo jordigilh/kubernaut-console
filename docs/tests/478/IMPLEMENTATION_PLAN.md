@@ -215,4 +215,3 @@ Receipted standing dispositions (no code change):
   A2A callback — they already carry the target shapes.
 - The blocked-composer alert, draft-restore contract, and all #418 acceptance
   cells are untouchable (regression pins).
-- The follow-up wire-catch's bubble-only failure text (per amendment item 8).
