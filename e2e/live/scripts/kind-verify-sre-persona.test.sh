@@ -466,6 +466,12 @@ run_case "--sre-password rejected (unknown arg)" 2 "unknown arg: --sre-password"
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
   "${ARGS[@]}" --sre-password 'sre-pass-123!'
 
+# 1e. Symmetric pin: --sre-username is equally gone (the deny probe's
+#     sibling cell — a credential-on-argv leak must not pass uncaught).
+run_case "--sre-username rejected (unknown arg)" 2 "unknown arg: --sre-username" -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
+  "${ARGS[@]}" --sre-username "sre-user"
+
 # 1f. A value-bearing flag without its value hits the need_value usage
 #     exit 2 (never a silent empty value).
 run_case "flag without a value" 2 "needs a value" -- \

@@ -1410,6 +1410,7 @@ jobs:
         # release-triggered runs). e2e dummy pinned in the upstream realm
         # fixture (test/infrastructure/keycloak-realm-demo.json).
         env:
+          LIVE_E2E_DENY_CLIENT_SECRET: ${{ vars.LIVE_E2E_DENY_CLIENT_SECRET || 'e2e-apifrontend-secret' }}
           # The sre direct-grant secret is step-scoped like the deny secret
           # (#459 pattern); it is the SAME realm client (kubernaut-apifrontend),
           # so the sre-named var falls back to the deny-named repo var.

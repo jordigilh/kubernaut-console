@@ -110,8 +110,12 @@ instead of hours of opaque 300s suite timeouts.
 
 ## Acceptance cells
 
-- `UT-CONSOLE-489-*` harness cells per the deny-harness file's existing numbered-case
-  convention, one per failure mode above (RED confirmed by breaking the stub answers).
+- Numbered-case harness cells following the deny pair's existing convention
+  (no UT-CONSOLE- prefix: neither the deny smoke harness nor its probe carry
+  one — the numbered-comment cells ARE the convention): smoke harness seven
+  scenario cells; probe 60 cells (deny taxonomy inherited + sre-specific
+  loop/report-all cells). RED confirmed by mutation — neutering the denial
+  branch's `exit 1` fails the harness.
 - Manual probe: `bash e2e/live/scripts/kind-verify-sre-persona.sh` against a broken RBAC
   fixture (denied tool) exits 1 in <10s naming the tool.
 
