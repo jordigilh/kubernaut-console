@@ -94,64 +94,183 @@ printf "%s\n%s" "${CURL_BODY}" "${CURL_CODE:-200}"
 chmod +x "$BIN/curl"
 
 # ---------------------------------------------------------------------------
-# Stub kubectl: serves the can-i tri-state. No single quotes appear in this
-# stub, so it embeds cleanly below.
+# Stub kubectl: three subcommands, each with its own wiring/isolation pins.
+#   config view — KUBECONFIG must be the hub kubeconfig (the build reads the
+#     admin kubeconfig); pins --minify --flatten -o json. KCTL_CFGVIEW
+#     modes: serve (the admin kubeconfig JSON WITH client-certificate-data /
+#     client-key-data — the shadowing credential the bearer build must
+#     strip, served from KCTL_HUB_VIEW), fail (kubectl stderr + exit 1 —
+#     pipeline error), jqfail (invalid JSON, kubectl exit 0 — the jq half
+#     of the pipeline error), nocluster (valid JSON, empty clusters —
+#     sanity-check failure).
+#   auth can-i — pins the exact verb/resource and --token; KUBECONFIG must
+#     be a file that is NOT the hub kubeconfig and carries no client
+#     credential keys (JSON key syntax — "token:" can never match "token":
+#     in JSON). KCTL_CANI modes: no / yes / err / empty / unauth /
+#     errcapsword (stderr mentions Unauthorized without kubectl's
+#     parenthesized shape).
+#   auth whoami — pins --token AND -o json; the same bearer-isolation pins.
+#     KCTL_WHOAMI modes: ok (username = the case's LIVE_E2E_DENY_USERNAME,
+#     JSON-encoded via jq -Rrs @json), admin (kubernetes-admin + X509
+#     credential-id extra — the shadowing identity), wronguser, prefixed
+#     (oidc:<user>), slashed (keycloak/<user>), emptyusername, nousername,
+#     fail (Unauthorized stderr + exit 1), err (non-auth tool error,
+#     exit 2), errcapsword (stderr mentions Unauthorized without the
+#     parenthesized shape), override (arbitrary username via
+#     KCTL_WHOAMI_OVERRIDE).
+# Each auth invocation appends to its KCTL_*_LOG so a case can prove which
+# branch fired (an unauthenticatable token must be answered by can-i, with
+# whoami never reached). No single quotes appear in this stub, so it embeds
+# cleanly below.
 # ---------------------------------------------------------------------------
 # shellcheck disable=SC2016  # the stub body is single-quoted on purpose: it is a literal script
 printf '%s' '#!/usr/bin/env bash
 set -u
-if [[ -n "${KCTL_EXPECT_KUBECONFIG:-}" && "${KUBECONFIG:-}" != "${KCTL_EXPECT_KUBECONFIG}" ]]; then
-  echo "stub kubectl: KUBECONFIG not wired to ${KCTL_EXPECT_KUBECONFIG}: ${KUBECONFIG:-<unset>}" >&2
+HUB_KC="${KCTL_EXPECT_KUBECONFIG:-}"
+INV="$*"
+MODE_SUB=""
+case "$INV" in
+  *"config view"*) MODE_SUB=cfgview ;;
+  *"auth can-i create remediationrequests.kubernaut.ai"*) MODE_SUB=cani ;;
+  *"auth can-i"*)
+    echo "stub kubectl: unexpected can-i verb/resource: $*" >&2; exit 3 ;;
+  *"auth whoami"*) MODE_SUB=whoami ;;
+  *)
+    echo "stub kubectl: unexpected invocation: $*" >&2; exit 3 ;;
+esac
+if [[ "$MODE_SUB" == "cfgview" ]]; then
+  [[ -n "$HUB_KC" && "${KUBECONFIG:-}" == "$HUB_KC" ]] || {
+    echo "stub kubectl: config view KUBECONFIG not wired to the hub kubeconfig: ${KUBECONFIG:-<unset>}" >&2
+    exit 3
+  }
+  [[ "$*" == *"--minify --flatten -o json"* ]] || {
+    echo "stub kubectl: config view contract violated (need --minify --flatten -o json): $*" >&2
+    exit 3
+  }
+  printf "%s\n" "$*" >> "${KCTL_CFGVIEW_LOG:-/dev/null}"
+  case "${KCTL_CFGVIEW:-serve}" in
+    serve) cat "${KCTL_HUB_VIEW:-/dev/null}" ;;
+    fail) echo "stub kubectl: config view failed (simulated)" >&2; exit 1 ;;
+    jqfail) printf "this is not json" ;;
+    nocluster)
+      printf "%s" "{\"apiVersion\":\"v1\",\"kind\":\"Config\",\"clusters\":[],\"contexts\":[{\"name\":\"admin@kubernaut-hub\",\"context\":{\"cluster\":\"kubernaut-hub\",\"user\":\"kubernetes-admin\"}}],\"current-context\":\"admin@kubernaut-hub\",\"users\":[]}" ;;
+    *) echo "stub kubectl: unknown KCTL_CFGVIEW" >&2; exit 3 ;;
+  esac
+  exit 0
+fi
+# Shared bearer-isolation pins for the auth probes (can-i + whoami): the
+# probe must ride a real file that is not the hub kubeconfig and carries
+# no client credential keys — the cert-shadowing hazard this fix closes.
+[[ -n "${KUBECONFIG:-}" ]] || {
+  echo "stub kubectl: bearer-only probe invoked with KUBECONFIG unset" >&2
+  exit 3
+}
+[[ "${KUBECONFIG}" != "$HUB_KC" ]] || {
+  echo "stub kubectl: bearer-only probe must not ride the hub kubeconfig (KUBECONFIG=${KUBECONFIG})" >&2
+  exit 3
+}
+[[ -f "${KUBECONFIG}" ]] || {
+  echo "stub kubectl: KUBECONFIG is not a file: ${KUBECONFIG}" >&2
+  exit 3
+}
+grep -qE "\"(token|username|password)\"[[:space:]]*:|client-certificate|client-key|\"exec\"[[:space:]]*:" "${KUBECONFIG}" 2>/dev/null
+_grep_st=$?
+if [[ $_grep_st -eq 0 ]]; then
+  echo "stub kubectl: bearer-only kubeconfig carries client credential keys: ${KUBECONFIG}" >&2
+  exit 3
+elif [[ $_grep_st -gt 1 ]]; then
+  echo "stub kubectl: cannot inspect the bearer-only kubeconfig (grep exit ${_grep_st}): ${KUBECONFIG}" >&2
   exit 3
 fi
-if [[ "$*" == *"auth can-i"* ]]; then
-  # #437 CodeRabbit round: pin the exact verb/resource the writer probe
-  # must use — a drifted can-i invocation fails loudly here instead of
-  # being served by the tri-state below.
-  [[ "$*" == *"auth can-i create remediationrequests.kubernaut.ai"* ]] || {
-    echo "stub kubectl: unexpected can-i verb/resource: $*" >&2
+# Retention pin: stripping credentials must not strip the cluster — the
+# bearer kubeconfig keeps the hub server and CA or the probe dials nothing.
+# Value-anchored: a build writing a DIFFERENT server/CA must fail here,
+# not just one omitting the keys (CodeRabbit PR #474 round).
+grep -q "\"server\": \"https://kubernaut-hub:6443\"" "${KUBECONFIG}" 2>/dev/null || {
+  echo "stub kubectl: bearer-only kubeconfig lost or changed the hub server: ${KUBECONFIG}" >&2
+  exit 3
+}
+grep -q "\"certificate-authority-data\": \"TFNWUklOR0NBLUNBLURBVEE=\"" "${KUBECONFIG}" 2>/dev/null || {
+  echo "stub kubectl: bearer-only kubeconfig lost or changed the hub CA: ${KUBECONFIG}" >&2
+  exit 3
+}
+token_ok=0
+token_val=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --token)
+      # Guard the positional before reading it: if --token is the FINAL
+      # argument there is no $2, and shift 2 would fail under set -u
+      # leaving the loop stuck on the same token.
+      if [[ $# -ge 2 ]]; then
+        [[ -n "$2" ]] && { token_ok=1; token_val="$2"; }
+        shift 2
+      else
+        shift
+      fi ;;
+    --token=*)
+      [[ -n "${1#--token=}" ]] && { token_ok=1; token_val="${1#--token=}"; }
+      shift ;;
+    *) shift ;;
+  esac
+done
+[[ $token_ok -eq 1 ]] || {
+  echo "stub kubectl: ${MODE_SUB} invoked without a non-empty --token" >&2
+  exit 3
+}
+if [[ -n "${KCTL_EXPECT_TOKEN:-}" ]]; then
+  [[ "$token_val" == "$KCTL_EXPECT_TOKEN" ]] || {
+    echo "stub kubectl: --token mismatch (served JWT not forwarded)" >&2
     exit 3
   }
-  token_ok=0
-  token_val=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --token)
-        # Guard the positional before reading it: if --token is the FINAL
-        # argument there is no $2, and shift 2 would fail under set -u
-        # leaving the loop stuck on the same token.
-        if [[ $# -ge 2 ]]; then
-          [[ -n "$2" ]] && { token_ok=1; token_val="$2"; }
-          shift 2
-        else
-          shift
-        fi ;;
-      --token=*)
-        [[ -n "${1#--token=}" ]] && { token_ok=1; token_val="${1#--token=}"; }
-        shift ;;
-      *) shift ;;
-    esac
-  done
-  [[ $token_ok -eq 1 ]] || {
-    echo "stub kubectl: can-i invoked without a non-empty --token" >&2
+fi
+if [[ "$MODE_SUB" == "cani" ]]; then
+  [[ "$INV" != *"-o json"* ]] || {
+    echo "stub kubectl: can-i must not carry -o json (stdout yes/no is the contract)" >&2
     exit 3
   }
-  if [[ -n "${KCTL_EXPECT_TOKEN:-}" ]]; then
-    [[ "$token_val" == "$KCTL_EXPECT_TOKEN" ]] || {
-      echo "stub kubectl: --token mismatch (served JWT not forwarded)" >&2
-      exit 3
-    }
-  fi
+  printf "%s\n" "$INV" >> "${KCTL_CANI_LOG:-/dev/null}"
   case "${KCTL_CANI:-no}" in
     no)    echo "no"; exit 1 ;;
     yes)   echo "yes"; exit 0 ;;
     err)   echo "connection refused" >&2; exit 2 ;;
     empty) exit 2 ;;
+    unauth) echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1 ;;
+    errcapsword) echo "Error from server (Forbidden): a webhook message mentioning Unauthorized but not an auth failure" >&2; exit 2 ;;
     *) echo "stub kubectl: unknown KCTL_CANI" >&2; exit 3 ;;
   esac
 fi
-echo "stub kubectl: unexpected invocation: $*" >&2
-exit 3
+[[ "$INV" == *"-o json"* ]] || {
+  echo "stub kubectl: whoami contract violated (need -o json): $INV" >&2
+  exit 3
+}
+printf "%s\n" "$INV" >> "${KCTL_WHOAMI_LOG:-/dev/null}"
+WHOAMI_NAME="${LIVE_E2E_DENY_USERNAME:-reader-user}"
+case "${KCTL_WHOAMI:-ok}" in
+  ok) u="$WHOAMI_NAME" ;;
+  admin) u="kubernetes-admin" ;;
+  wronguser) u="someone-else" ;;
+  prefixed) u="oidc:${WHOAMI_NAME}" ;;
+  slashed) u="keycloak/${WHOAMI_NAME}" ;;
+  emptyusername) u="" ;;
+  override) u="${KCTL_WHOAMI_OVERRIDE:-}" ;;
+esac
+case "${KCTL_WHOAMI:-ok}" in
+  ok|admin|wronguser|prefixed|slashed|override)
+    u_json="$(printf "%s" "$u" | jq -Rrs @json)"
+    if [[ "${KCTL_WHOAMI:-ok}" == "admin" ]]; then
+      printf "{\"status\":{\"userInfo\":{\"username\":%s,\"extra\":{\"credential-id\":[\"X509ClientCert\"]}}}}" "$u_json"
+    else
+      printf "{\"status\":{\"userInfo\":{\"username\":%s}}}" "$u_json"
+    fi
+    exit 0 ;;
+  emptyusername) printf "{\"status\":{\"userInfo\":{\"username\":\"\"}}}"; exit 0 ;;
+  nousername) printf "{\"status\":{\"notUserInfo\":{}}}"; exit 0 ;;
+  fail) echo "Error from server (Unauthorized): the server has asked for the client to provide credentials" >&2; exit 1 ;;
+  err) echo "connection refused" >&2; exit 2 ;;
+  errcapsword) echo "Error from server (Forbidden): a webhook message mentioning Unauthorized but not an auth failure" >&2; exit 2 ;;
+  *) echo "stub kubectl: unknown KCTL_WHOAMI" >&2; exit 3 ;;
+esac
 ' > "$BIN/kubectl"
 chmod +x "$BIN/kubectl"
 
@@ -160,9 +279,49 @@ export CURL_STDIN_LOG="$STDIN_LOG"
 # The exact -w value the script must pass (literal backslash-n + http_code
 # placeholder); the curl stub compares its -w argument against this.
 export CURL_EXPECT_W='\n%{http_code}'
-# The kubectl call must arrive with KUBECONFIG pointing at the hub
-# kubeconfig the harness passes as --hub-kubeconfig.
-export KCTL_EXPECT_KUBECONFIG="$WORK/kubeconfig"
+# The hub kubeconfig: a real file with cert data (the admin kubeconfig the
+# bearer build reads and strips). It is passed as --hub-kubeconfig AND
+# served by the config-view stub (KCTL_HUB_VIEW), because kubectl config
+# view --minify --flatten -o json of this file is this file's shape.
+KCTL_EXPECT_KUBECONFIG="$WORK/kubeconfig"
+cat > "$KCTL_EXPECT_KUBECONFIG" <<'HUB_KC_FIXTURE'
+{
+  "kind": "Config",
+  "apiVersion": "v1",
+  "clusters": [
+    {
+      "name": "kubernaut-hub",
+      "cluster": {
+        "server": "https://kubernaut-hub:6443",
+        "certificate-authority-data": "TFNWUklOR0NBLUNBLURBVEE="
+      }
+    }
+  ],
+  "contexts": [
+    {
+      "name": "admin@kubernaut-hub",
+      "context": { "cluster": "kubernaut-hub", "user": "kubernetes-admin" }
+    }
+  ],
+  "current-context": "admin@kubernaut-hub",
+  "users": [
+    {
+      "name": "kubernetes-admin",
+      "user": {
+        "client-certificate-data": "TFNWUklOR0NBLUNFUlQtREFUQQ==",
+        "client-key-data": "TFNWUklOR0NBLUtFWS1EQVRBQQ=="
+      }
+    }
+  ]
+}
+HUB_KC_FIXTURE
+export KCTL_EXPECT_KUBECONFIG
+export KCTL_HUB_VIEW="$KCTL_EXPECT_KUBECONFIG"
+# Per-subcommand invocation logs: a case proves WHICH branch fired by
+# asserting its own log (never adjacency with another case's output).
+export KCTL_CFGVIEW_LOG="$WORK/cfgview.log"
+export KCTL_CANI_LOG="$WORK/cani.log"
+export KCTL_WHOAMI_LOG="$WORK/whoami.log"
 
 # ---------------------------------------------------------------------------
 # Mint real JWTs (base64url, unpadded) with jq.
@@ -209,6 +368,7 @@ EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_
 PASS=0
 FAIL=0
 FAILED_NAMES=()
+RUN_CASE_OK=0
 
 # stdin_log_matches <log-path> <expected-body> — the stdin-transport
 # assertion. The script sends the credential body via a here-string, so the
@@ -220,31 +380,42 @@ stdin_log_matches() {
   cmp -s <(printf '%s\n' "$2") "$1"
 }
 
-# run_case <name> <expected-exit> <output-fragment> [--stdin <credential-fragment>]
-#   [--no-deny-env] -- <env assignments...> -- <args...>
+# run_case <name> <expected-exit> <output-fragment> [--not <forbidden-fragment>]
+#   [--stdin <credential-fragment>] [--no-deny-env] -- <env assignments...> --
+#   <args...>
 # Credentials default to DENY_ENV; --no-deny-env drops them so a case can pin
-# the unset/empty-env usage failure.
+# the unset/empty-env usage failure. --not adds a NEGATIVE assertion with its
+# own pass status inside the case (e.g. a non-auth tool error must NOT claim
+# the OIDC upstream-gap cause) — never adjacency with a neighboring case.
 run_case() {
   local name="$1" expected="$2" fragment="$3"; shift 3
-  local stdin_fragment=""
-  if [[ "${1:-}" == "--stdin" ]]; then stdin_fragment="$2"; shift 2; fi
+  local stdin_fragment="" not_fragment=""
+  while [[ "${1:-}" == "--not" || "${1:-}" == "--stdin" ]]; do
+    [[ $# -ge 2 ]] || { echo "run_case ${name}: ${1} needs a fragment" >&2; exit 2; }
+    if [[ "$1" == "--not" ]]; then not_fragment="$2"; else stdin_fragment="$2"; fi
+    shift 2
+  done
   local -a envs=("${DENY_ENV[@]}")
   if [[ "${1:-}" == "--no-deny-env" ]]; then envs=(); shift; fi
   [[ "${1:-}" == "--" ]] && shift
   while [[ "${1:-}" != "--" ]]; do envs+=("$1"); shift; done
   shift
-  rm -f "$STDIN_LOG"
+  rm -f "$STDIN_LOG" "$KCTL_CFGVIEW_LOG" "$KCTL_CANI_LOG" "$KCTL_WHOAMI_LOG"
   local out code
-  # -u keeps the parent shell from leaking LIVE_E2E_DENY_* into cases that
-  # pin the unset/empty-env failure; each case supplies them via envs.
-  out="$(env -u LIVE_E2E_DENY_USERNAME -u LIVE_E2E_DENY_PASSWORD -u LIVE_E2E_DENY_CLIENT_SECRET "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
+  # -u keeps the parent shell from leaking LIVE_E2E_DENY_* and the per-case
+  # stub modes into cases that pin the unset/empty-env failure or rely on a
+  # stub default; each case supplies its own via envs. KCTL_EXPECT_KUBECONFIG
+  # is deliberately NOT scrubbed — it is the harness-level wiring pin.
+  out="$(env -u LIVE_E2E_DENY_USERNAME -u LIVE_E2E_DENY_PASSWORD -u LIVE_E2E_DENY_CLIENT_SECRET -u KCTL_CANI -u KCTL_WHOAMI -u KCTL_WHOAMI_OVERRIDE -u KCTL_CFGVIEW -u KCTL_EXPECT_TOKEN "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
   code=$?
   local ok=1
   [[ "$code" -eq "$expected" ]] || ok=0
   [[ "$out" == *"$fragment"* ]] || ok=0
+  if [[ -n "$not_fragment" && "$out" == *"$not_fragment"* ]]; then ok=0; fi
   if [[ -n "$stdin_fragment" ]]; then
     stdin_log_matches "$STDIN_LOG" "$stdin_fragment" || ok=0
   fi
+  RUN_CASE_OK=$ok
   if [[ $ok -eq 1 ]]; then
     PASS=$((PASS+1))
     echo "PASS: $name (exit $code)"
@@ -253,6 +424,9 @@ run_case() {
     FAILED_NAMES+=("$name")
     echo "FAIL: $name — expected exit $expected, got $code"
     echo "  expected fragment: $fragment"
+    if [[ -n "$not_fragment" ]]; then
+      echo "  forbidden fragment (must NOT appear): $not_fragment"
+    fi
     if [[ -n "$stdin_fragment" ]]; then
       echo "  expected stdin fragment: $stdin_fragment"
       echo "  stdin log: $(cat "$STDIN_LOG" 2>/dev/null || echo '<absent>')"
@@ -365,25 +539,27 @@ run_case "legacy slashed group spelling" 1 "no console-remediation-reader group"
 
 # 8. can-i answers yes → the persona must be reader-ONLY; preflight fails.
 run_case "can-i yes (writer leak)" 1 "reader-ONLY" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 9. can-i answers no with exit 1 → the happy refusal; preflight PASSES.
 #    KCTL_EXPECT_TOKEN pins that the can-i probe forwards the exact JWT
 #    the curl stub served (F3).
-run_case "can-i no (refusal)" 0 "reader-only (create refused)" -- \
+run_case "can-i no (refusal)" 0 "reader-only (create refused) — attributed as reader-user" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
-# 10. can-i tool error (garbage stdout, exit 2) → fail-closed.
-run_case "can-i tool error (garbage)" 1 "errored" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=err -- "${ARGS[@]}"
+# 10. can-i tool error (garbage stdout, exit 2) → fail-closed; a non-auth
+#     tool error must NOT claim the OIDC upstream-gap cause (its own
+#     negative assertion).
+run_case "can-i tool error (garbage)" 1 "errored" --not "cannot authenticate the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=err KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 10b. The error branch carries the captured kubectl stderr.
-run_case "can-i tool error surfaces stderr" 1 "stderr: 'connection refused'" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=err -- "${ARGS[@]}"
+run_case "can-i tool error surfaces stderr" 1 "stderr: 'connection refused'" --not "cannot authenticate the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=err KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 11. can-i tool error (empty stdout, exit 2) → fail-closed.
 run_case "can-i tool error (empty)" 1 "errored" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=empty -- "${ARGS[@]}"
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=empty KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 12. Happy path end-to-end: full success chain + stdin transport contract +
 #     the can-i token-forwarding pin (F3). The stdin log must equal the
@@ -437,38 +613,146 @@ run_case "no host in keycloak URL" 1 "carries no host" -- \
 run_case "string-typed groups claim" 1 "no console-remediation-reader group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_STRING_GROUP")" CURL_CODE=200 KCTL_CANI=no -- "${ARGS[@]}"
 
-# 15. Stub self-test (F3/F11): can-i invoked without a non-empty --token must
-# exit 3 from the stub — proving the token-transport pin bites (what would
-# otherwise surface through the script's `*` error branch).
-self_out="$(KUBECONFIG="${KCTL_EXPECT_KUBECONFIG}" kubectl auth can-i create remediationrequests.kubernaut.ai 2>&1)"; self_code=$?
-if [[ "$self_code" -eq 3 && "$self_out" == *"without a non-empty --token"* ]]; then
-  PASS=$((PASS+1)); echo "PASS: stub self-test: can-i without --token exits 3 (exit $self_code)"
+# --- #459 option B: bearer isolation + positive attribution (can-i FIRST,
+# --- whoami only on a "no" — so an unauthenticatable token is answered by
+# --- the can-i branch and the whoami log stays empty).
+
+# 8b. can-i Unauthorized: the option-B upstream-gap message, from the can-i
+#     branch — it fires FIRST; whoami (the attribution step) is never
+#     reached for an unauthenticatable token. The empty whoami log is this
+#     case's own named assertion, not adjacency.
+run_case "can-i unauthorized (upstream gap)" 1 "cannot authenticate the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=unauth KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+if [[ $RUN_CASE_OK -eq 1 && ! -e "$KCTL_WHOAMI_LOG" ]]; then
+  PASS=$((PASS+1)); echo "PASS: can-i unauthorized: whoami never invoked"
 else
-  FAIL=$((FAIL+1)); FAILED_NAMES+=("stub self-test: can-i without --token")
-  echo "FAIL: stub self-test: can-i without --token — expected exit 3, got $self_code"
-  echo "  output: ${self_out//$'\n'/ | }"
+  FAIL=$((FAIL+1)); FAILED_NAMES+=("can-i unauthorized: whoami never invoked")
+  echo "FAIL: can-i unauthorized: whoami never invoked — case ok=${RUN_CASE_OK}, whoami log: $(cat "$KCTL_WHOAMI_LOG" 2>/dev/null)"
 fi
 
-# 16. Stub self-test: --token present but mismatching KCTL_EXPECT_TOKEN exits 3.
-self_out="$(KUBECONFIG="${KCTL_EXPECT_KUBECONFIG}" KCTL_EXPECT_TOKEN="not-the-minted-jwt" kubectl auth can-i create remediationrequests.kubernaut.ai --token="some-other-token" 2>&1)"; self_code=$?
-if [[ "$self_code" -eq 3 && "$self_out" == *"--token mismatch"* ]]; then
-  PASS=$((PASS+1)); echo "PASS: stub self-test: --token mismatch exits 3 (exit $self_code)"
+# 8c. whoami Unauthorized: the SAME option-B message, from the whoami branch
+#     — positively asserted: whoami WAS reached (cell 8b pins the negative).
+run_case "whoami unauthorized (upstream gap)" 1 "cannot authenticate the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=fail KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+if [[ $RUN_CASE_OK -eq 1 && -e "$KCTL_WHOAMI_LOG" ]]; then
+  PASS=$((PASS+1)); echo "PASS: whoami unauthorized: whoami was reached"
 else
-  FAIL=$((FAIL+1)); FAILED_NAMES+=("stub self-test: --token mismatch")
-  echo "FAIL: stub self-test: --token mismatch — expected exit 3, got $self_code"
-  echo "  output: ${self_out//$'\n'/ | }"
+  FAIL=$((FAIL+1)); FAILED_NAMES+=("whoami unauthorized: whoami was reached")
+  echo "FAIL: whoami unauthorized: whoami was reached — case ok=${RUN_CASE_OK}, whoami log absent (the can-i branch fired instead)"
 fi
 
-# 17. Stub self-test: a kubectl call without KUBECONFIG wired to the expected
-# hub kubeconfig exits 3 — the wiring pin bites for the stub invocation.
-self_out="$(env -u KUBECONFIG kubectl auth can-i create remediationrequests.kubernaut.ai --token="wiring-pin-token" 2>&1)"; self_code=$?
-if [[ "$self_code" -eq 3 && "$self_out" == *"KUBECONFIG not wired"* ]]; then
-  PASS=$((PASS+1)); echo "PASS: stub self-test: unwired KUBECONFIG exits 3 (exit $self_code)"
-else
-  FAIL=$((FAIL+1)); FAILED_NAMES+=("stub self-test: unwired KUBECONFIG")
-  echo "FAIL: stub self-test: unwired KUBECONFIG — expected exit 3, got $self_code"
-  echo "  output: ${self_out//$'\n'/ | }"
-fi
+# 8d. whoami tool error (non-auth): fail-closed, and must NOT claim the OIDC
+#     cause (the negative is this case's own assertion).
+run_case "whoami tool error" 1 "whoami attribution probe errored" --not "cannot authenticate the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=err KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8e. whoami kubernetes-admin + X509 credential-id: the cert-shadowing
+#     identity — the refusal is NOT the deny persona's; fail-closed.
+run_case "whoami admin shadow (attribution failure)" 1 "not positively attributable to the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=admin KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8f. whoami someone-else: same attribution failure.
+run_case "whoami wrong user (attribution failure)" 1 "not positively attributable to the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=wronguser KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8g. whoami oidc:<user> and keycloak/<user>: the accepted identity shapes
+#     (single colon / slash prefix, per the ruling's prescribed pattern).
+run_case "whoami prefixed identity accepted" 0 "M-10 will run" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=prefixed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami slashed identity accepted" 0 "M-10 will run" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=slashed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8g2. whoami username "" (present but empty): matches no accepted shape —
+#      fail-closed attribution failure, never a pass.
+run_case "whoami empty username" 1 "not positively attributable to the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=emptyusername KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8g3. Glob metacharacters in the persona name: the quoted case patterns
+#      must match LITERALLY — an unquoted pattern would glob-match
+#      'reader-XYZuser' against 'reader-*user' and wrongly accept.
+run_case "metachar persona name accepted" 0 "M-10 will run" -- \
+  LIVE_E2E_DENY_USERNAME="reader-*user" CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_WHOAMI=ok KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "metachar persona glob-near-miss rejected" 1 "not positively attributable to the deny persona" -- \
+  LIVE_E2E_DENY_USERNAME="reader-*user" KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="reader-XYZuser" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+# The PREFIX-arm near-miss: an unquoted '*:"reader-*user"' would glob-match
+# 'keycloak:reader-XYZuser' and wrongly accept — the quoted case pattern
+# must reject it (the bare-arm cell above does not cover this arm).
+run_case "metachar prefix-arm near-miss rejected" 1 "not positively attributable to the deny persona" -- \
+  LIVE_E2E_DENY_USERNAME="reader-*user" KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="keycloak:reader-XYZuser" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8d2. The whoami branch's Unauthorized gate has its own near-miss:
+#      stderr mentioning the word without kubectl's parenthesized shape
+#      falls to the tool-error branch, NOT the OIDC upstream-gap cause.
+run_case "whoami error mentioning Unauthorized (not auth-shaped)" 1 "whoami attribution probe errored" \
+  --not "cannot authenticate the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no \
+  KCTL_WHOAMI=errcapsword KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8g4. Multi-segment prefixes are REJECTED (owner option-B ruling
+#      2026-12-26: the prefix must carry no further ':' or '/'; the
+#      family's only OIDC wiring emits keycloak:<preferred_username> —
+#      fleet_e2e.go:1202,1531). A serviceaccount-shaped identity whose
+#      final segment equals the persona name must not pass attribution.
+run_case "whoami multi-segment colon prefix rejected" 1 "not positively attributable to the deny persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="system:serviceaccount:kube-system:reader-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami mixed-separator prefix rejected" 1 "not positively attributable to the deny persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="oidc:realm/reader-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8g5. EMPTY prefix segments are rejected (boundary of the option-B
+#      tightening): ':<user>' and '/<user>' carry no prefix at all and
+#      must not pass attribution.
+run_case "whoami empty colon prefix rejected" 1 "not positively attributable to the deny persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE=":reader-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami empty slash prefix rejected" 1 "not positively attributable to the deny persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="/reader-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 8b2. A non-auth tool error whose stderr MENTIONS the word
+#      "Unauthorized" without kubectl's parenthesized shape must fall to
+#      the tool-error branch, NOT the OIDC upstream-gap cause.
+run_case "can-i error mentioning Unauthorized (not auth-shaped)" 1 "can-i writer probe errored" \
+  --not "cannot authenticate the deny persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=errcapsword \
+  KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 9d. jq-stage build failure: config view exits 0 but serves invalid
+#     JSON — the jq half of the pipeline error branch, same message,
+#     with jq's own parse error in the captured stderr.
+run_case "bearer build jq error" 1 "cannot build the bearer-only kubeconfig" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=jqfail \
+  KCTL_CANI=no -- "${ARGS[@]}"
+run_case "bearer build jq error surfaces parse error" 1 "parse error" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=jqfail \
+  KCTL_CANI=no -- "${ARGS[@]}"
+
+# 8h. whoami payload without a username: fail-closed, never assumed.
+run_case "whoami no username" 1 "carries no username" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=no KCTL_WHOAMI=nousername KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 9b. Bearer build pipeline error (config view stderr + exit 1): the two
+#     build-failure causes are distinguished — this one reports the
+#     captured kubectl/jq stderr.
+run_case "bearer build pipeline error" 1 "cannot build the bearer-only kubeconfig" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=fail KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "bearer build pipeline error surfaces stderr" 1 "config view failed (simulated)" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=fail KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+
+# 9c. Bearer build sanity failure: valid JSON, no cluster server, EMPTY
+#     stderr — its own message, distinct from the pipeline error.
+run_case "bearer build no cluster server" 1 "no cluster server" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=nocluster KCTL_CANI=no KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 18. Harness self-test (F2): the stdin-transport assertion compares byte for
 # byte — a stdin log carrying the expected body PLUS trailing garbage fails

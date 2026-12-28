@@ -8,11 +8,8 @@ const meta: Meta<typeof AgentBubble> = {
   decorators: [(Story) => <div className="kn-chat" style={{ maxWidth: 820, padding: 16 }}><Story /></div>],
   args: {
     onExecuteWorkflow: fn(),
-    onApprove: fn(),
-    onDecline: fn(),
     onDismiss: fn(),
     onEscalate: fn(),
-    userName: "operator@redhat.com",
   },
 };
 export default meta;

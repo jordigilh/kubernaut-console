@@ -31,4 +31,12 @@ describe("query-intent", () => {
     ];
     expect(isInvestigationEngaged(messages)).toBe(true);
   });
+
+  it("treats an approval reference marker as engaged even after read-only opener (#406: the marker replaces the retired card as the engaged signal)", () => {
+    const messages: ChatMessage[] = [
+      { id: "1", role: "user", text: "list active alerts", timestamp: 1 },
+      { id: "2", role: "agent", text: "", timestamp: 2, approvalRef: { ref: "rar-1", source: "live-rar" } },
+    ];
+    expect(isInvestigationEngaged(messages)).toBe(true);
+  });
 });

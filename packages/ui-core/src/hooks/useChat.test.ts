@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import { useState } from "react";
-import { useChatWithSession } from "./useChat";
+import { useState, createElement, type ReactNode } from "react";
+import { useChatWithSession, A2A_DISPATCH_FAILED_MESSAGE } from "./useChat";
+import { AuthContext, type AuthLifecycle, type KubernautAuthProvider } from "../providers/auth";
+import { ConfigContext } from "../providers/config";
 import type { RCAData, WorkflowOption } from "./useChat";
 import { createPageChatSession } from "../lib/page-chat-session";
 import { streamA2A } from "../lib/a2a-client";
@@ -2303,7 +2305,7 @@ describe("useChat", () => {
 
   // AC-6: Least Privilege / IR-4: Incident Handling — approval gate for remediation
   describe("AC-6/IR-4: approval_request event handling", () => {
-    it("UT-CONSOLE-CHAT-034: parses approval_request status-update into ChatMessage.approvalRequest", async () => {
+    it("UT-CONSOLE-CHAT-034: approval_request status-update projects ONLY the durable reference marker (#406 — never the approval card)", async () => {
       vi.useRealTimers();
       const { streamA2A: streamFn } = await import("../lib/a2a-client");
       const mockedStream = vi.mocked(streamFn);
@@ -2344,15 +2346,15 @@ describe("useChat", () => {
 
       await waitFor(() => {
         const agentMsg = result.current.messages.find(m => m.role === "agent");
-        expect(agentMsg?.approvalRequest).toBeDefined();
+        expect(agentMsg?.approvalRef).toBeDefined();
       });
 
+      // The transcript carries ONLY the candidate-key marker. The
+      // full payload (confidence, evidence, review_token) is DISCARDED —
+      // card content comes solely from the authoritative approvals read.
       const agentMsg = result.current.messages.find(m => m.role === "agent")!;
-      expect(agentMsg.approvalRequest!.name).toBe("rar-rr-gitops-drift-abc123");
-      expect(agentMsg.approvalRequest!.confidence).toBe(0.72);
-      expect(agentMsg.approvalRequest!.confidenceLevel).toBe("Medium");
-      expect(agentMsg.approvalRequest!.evidenceCollected).toHaveLength(2);
-      expect(agentMsg.approvalRequest!.requiredBy).toBe("2026-06-11T16:00:00Z");
+      expect(agentMsg.approvalRef!.ref).toBe("rar-rr-gitops-drift-abc123");
+      expect(agentMsg.approvalRef!.source).toBe("live-rar");
     });
 
     it("UT-CONSOLE-CHAT-035: parses approval_request_resolved and sets approvalResolution", async () => {
@@ -2419,6 +2421,222 @@ describe("useChat", () => {
       const agentMsg = result.current.messages.find(m => m.role === "agent")!;
       expect(agentMsg.approvalResolution!.decision).toBe("Approved");
       expect(agentMsg.approvalResolution!.decidedBy).toBe("jane.doe@acme.com");
+    });
+
+    it("UT-CONSOLE-406-040: a repeated approval_request for the SAME RAR converges — exactly one marker (review finding 2, console#115 either-order race)", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      const artifact = () => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+            name: "rar-dup",
+            confidence: 0.9,
+            confidenceLevel: "High",
+            reason: "Same RAR delivered twice",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          }) }] },
+        },
+        metadata: { type: "approval_request" },
+      });
+
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        opts.onEvent?.(artifact());
+        opts.onEvent?.(artifact());
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        expect(result.current.messages.filter(m => m.approvalRef?.ref === "rar-dup")).toHaveLength(1);
+      });
+    });
+
+    it("UT-CONSOLE-406-041: approval_request_resolved converges onto the MARKER message, not the active turn (review finding 3 — the fetch-appended marker corner)", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+      let sendCount = 0;
+
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        sendCount += 1;
+        if (sendCount === 1) {
+          // Turn 1: the approval marker lands on turn 1's agent message.
+          opts.onEvent?.({
+            kind: "status-update",
+            taskId: "t1",
+            contextId: "ctx-1",
+            status: {
+              state: "working",
+              message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+                name: "rar-converge",
+                confidence: 0.9,
+                confidenceLevel: "High",
+                reason: "Marker on turn 1",
+                requiredBy: new Date(Date.now() + 300_000).toISOString(),
+              }) }] },
+            },
+            metadata: { type: "approval_request" },
+          });
+          opts.onComplete?.();
+          return;
+        }
+        // Turn 2: the resolution arrives while turn 2 is the active agent
+        // message — it must land on TURN 1's marker message, so the
+        // transcript marker and the side card both show it.
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "t2",
+          contextId: "ctx-1",
+          status: {
+            state: "working",
+            message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+              name: "rar-converge",
+              decision: "Rejected",
+              decidedBy: "reviewer@acme.com",
+            }) }] },
+          },
+          metadata: { type: "approval_request_resolved" },
+        });
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("first"); });
+      await waitFor(() => {
+        expect(result.current.messages.some(m => m.approvalRef?.ref === "rar-converge")).toBe(true);
+      });
+      // The send-lock settle window (same as UT-CONSOLE-CHAT-047's
+      // follow-up-turn pattern).
+      await new Promise((r) => setTimeout(r, 600));
+      await act(async () => { await result.current.sendMessage("second"); });
+      await waitFor(() => {
+        const markerMsg = result.current.messages.find(m => m.approvalRef?.ref === "rar-converge")!;
+        expect(markerMsg.approvalResolution?.decision).toBe("Rejected");
+      });
+      // The active turn-2 agent message stays resolution-free (the marker
+      // message owns the resolution).
+      const lastAgent = result.current.messages.filter(m => m.role === "agent").at(-1)!;
+      expect(lastAgent.approvalRef).toBeUndefined();
+      expect(lastAgent.approvalResolution).toBeUndefined();
+    });
+
+    it("UT-CONSOLE-406-042: resolution arriving BEFORE any marker (console#115 either-order race) stamps the marker together with it — the resolution is never orphaned", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx-1",
+          status: {
+            state: "working",
+            message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+              name: "rar-early",
+              decision: "Approved",
+              decidedBy: "jane.doe@acme.com",
+            }) }] },
+          },
+          metadata: { type: "approval_request_resolved" },
+        });
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      await waitFor(() => {
+        const markerMsg = result.current.messages.find(m => m.approvalRef?.ref === "rar-early")!;
+        expect(markerMsg.approvalResolution?.decision).toBe("Approved");
+      });
+    });
+
+    it("UT-CONSOLE-406-043: a re-armed same-name RAR gets a FRESH marker on the current turn — the earlier turn's marker never suppresses it (#406 re-armed RAR)", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+      let sendCount = 0;
+
+      const approvalArtifact = () => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+            name: "rar-rearm",
+            confidence: 0.9,
+            confidenceLevel: "High",
+            reason: "Re-armed same-name RAR",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          }) }] },
+        },
+        metadata: { type: "approval_request" },
+      });
+
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        sendCount += 1;
+        if (sendCount === 1) {
+          // Turn 1: the RAR is requested and DECIDED on this turn.
+          opts.onEvent?.(approvalArtifact());
+          opts.onEvent?.({
+            kind: "status-update",
+            taskId: "t1",
+            contextId: "ctx-1",
+            status: {
+              state: "working",
+              message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+                name: "rar-rearm",
+                decision: "Approved",
+                decidedBy: "reviewer@acme.com",
+              }) }] },
+            },
+            metadata: { type: "approval_request_resolved" },
+          });
+          opts.onComplete?.();
+          return;
+        }
+        // Turn 2: the SAME RAR re-arms — a fresh approval_request on a new turn.
+        opts.onEvent?.(approvalArtifact());
+        opts.onComplete?.();
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("first"); });
+      await waitFor(() => {
+        expect(result.current.messages.some(m => m.approvalRef?.ref === "rar-rearm" && m.approvalResolution?.decision === "Approved")).toBe(true);
+      });
+      // The send-lock settle window (same as UT-CONSOLE-406-041's pattern).
+      await new Promise((r) => setTimeout(r, 600));
+      await act(async () => { await result.current.sendMessage("second"); });
+
+      const lastAgent = result.current.messages.filter(m => m.role === "agent").at(-1)!;
+      // The current turn's agent message carries a FRESH pending marker for
+      // the re-armed RAR (the earlier turn's marker must not suppress it).
+      expect(lastAgent.approvalRef?.ref).toBe("rar-rearm");
+      // Turn 1's decision never crosses the re-arm: the fresh marker is PENDING.
+      expect(lastAgent.approvalResolution).toBeUndefined();
     });
   });
 
@@ -2513,7 +2731,7 @@ describe("useChat", () => {
       expect(agentMsg?.phase).toBe("decision");
     });
 
-    it("UT-CONSOLE-CHAT-062: approval_request with wrong shape (JSON-valid) sets error, not approvalRequest", async () => {
+    it("UT-CONSOLE-CHAT-062: approval_request with wrong shape (JSON-valid) sets error, not a marker", async () => {
       vi.useRealTimers();
       const { streamA2A: streamFn } = await import("../lib/a2a-client");
       const mockedStream = vi.mocked(streamFn);
@@ -2540,7 +2758,7 @@ describe("useChat", () => {
       });
 
       const agentMsg = result.current.messages.find(m => m.role === "agent");
-      expect(agentMsg?.approvalRequest).toBeUndefined();
+      expect(agentMsg?.approvalRef).toBeUndefined();
     });
 
     it("UT-CONSOLE-CHAT-063: approval_request_resolved with invalid decision value sets error, not approvalResolution", async () => {
@@ -3143,6 +3361,380 @@ describe("useChat", () => {
       expect(agentMsg!.alignmentVerdict!.findings).toHaveLength(1);
     });
   });
+  // single-source dispatch-failure surfacing. The hook owns its
+  // stream-failure errors; a stream rejection can never overwrite a more
+  // specific error its own callbacks already surfaced (the container's
+  // generic dispatch fallback stays last-resort only).
+  // Control objective: SOC2 CC6.1 — the failure path logs before surfacing
+  // (diagnosability), and the surfaced message is the specific one.
+  describe("#418: single-source dispatch-failure surfacing", () => {
+    it("UT-CONSOLE-418-001: a stream rejection AFTER onError keeps the specific error — never the generic overwrite — and settles streaming", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onError?: (err: Error) => void;
+      }) => {
+        // The stream surfaces its own specific transport error (an
+        // un-mapped message friendlyError passes through VERBATIM, so the
+        // pin is the specific text, not a shared 5xx mapping), then the
+        // call rejects anyway (the onError-then-throw class).
+        options.onError?.(new Error("kubernaut backend exploded mid-stream"));
+        throw new Error("boom after onError");
+      });
+      const { result } = renderHook(() => useTestChat());
+      // Pre-fix (RED): the rejection escapes sendMessage; the container's
+      // catch would overwrite the honest message with the generic one.
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The SPECIFIC error stands verbatim (ensemble run1 assertion-strength:
+      // an un-mapped message, never friendlyError's generic 5xx text), and
+      // the generic fallback never appears.
+      expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
+      expect(result.current.error).not.toBe(A2A_DISPATCH_FAILED_MESSAGE);
+      expect(result.current.isStreaming).toBe(false);
+    });
+
+    it("UT-CONSOLE-418-002: a stream rejection with NOTHING surfaced surfaces the friendly error in the hook — and never restores a draft over the published bubble", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async () => {
+        throw new Error("HTTP 500: kaboom");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      expect(result.current.error).toBe("The server encountered an error. Please try again in a moment.");
+      expect(result.current.isStreaming).toBe(false);
+      // The user bubble IS the record of a dispatched send — the question is
+      // published exactly once.
+      expect(result.current.messages.filter((m) => m.role === "user" && m.text === "investigate")).toHaveLength(1);
+      // The placeholder settles — never left as a stuck streaming bubble
+      // (a contentless placeholder
+      // carries the honest not-delivered note).
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+      expect(agent?.text).toBe("The message was not delivered.");
+    });
+
+    it("UT-CONSOLE-418-006: a degraded connection indication survives the unexpected-rejection settle (A1.4)", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onConnectionLost?: () => void;
+        onError?: (err: Error) => void;
+      }) => {
+        // The stream reports a degraded status, then surfaces its own
+        // specific error (onError's settle must respect the degraded flag —
+        // ensemble-8 MED 2/4), then rejects with the flag set.
+        options.onConnectionLost?.();
+        options.onError?.(new Error("kubernaut backend exploded mid-stream"));
+        throw new Error("boom after lost");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The SPECIFIC error stands.
+      expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
+      expect(result.current.isStreaming).toBe(false);
+      // The "lost" indication the stream surfaced SURVIVES both the onError
+      // settle and the catch's settle — never reset to "idle" (A1.4).
+      expect(result.current.connectionStatus).toBe("lost");
+    });
+
+    it("UT-CONSOLE-418-007: an interrupted stream's rejection never writes the not-delivered note — the banner is that state's single surface", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onStreamInterrupted?: () => void;
+      }) => {
+        options.onStreamInterrupted?.();
+        throw new Error("boom after interrupted");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The interrupted banner stands (never the generic overwrite).
+      expect(result.current.error).toContain("Connection to the investigation was lost");
+      expect(result.current.isStreaming).toBe(false);
+      expect(result.current.connectionStatus).toBe("interrupted");
+      // The placeholder settles CONTENTLESS — the not-delivered note is for
+      // definite failures only; it would contradict the banner.
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+      expect(agent?.text ?? "").toBe("");
+    });
+
+    it("UT-CONSOLE-418-008: a live-observed rr_update is delivered — a later stream failure never claims non-delivery (CodeRabbit PR #477 review comment)", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onEvent?: (event: unknown) => void;
+        onError?: (err: Error) => void;
+      }) => {
+        // A valid rr_update ACCEPTS the request (rrId/phase set, no text)...
+        options.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx",
+          status: { state: "working", message: { role: "agent", parts: [] } },
+          metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping" },
+        });
+        // ...then the stream fails (malformed-envelope class).
+        options.onError?.(new Error("kubernaut backend exploded mid-stream"));
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The failure IS reported (specific error, settled streaming)...
+      expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
+      expect(result.current.isStreaming).toBe(false);
+      // ...but the DELIVERED request keeps its rrId/phase — the empty text
+      // field is never read as non-delivery.
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.rrId).toBe("rr-test-001");
+      expect(agent?.text ?? "").toBe("");
+    });
+
+    it("UT-CONSOLE-418-009: a delivered event WITHOUT rr_id also suppresses the note (the divergent pin — an rrId gate or a surfaced-flag gate would still write it)", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onEvent?: (event: unknown) => void;
+      }) => {
+        // A reasoning event carries no rr_id and writes no text — but it
+        // PROVES the stream is delivering...
+        options.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx",
+          status: { state: "working", message: { role: "agent", parts: [] } },
+          metadata: { type: "reasoning" },
+        });
+        // ...then the stream rejects with nothing else surfaced.
+        throw new Error("kubernaut backend exploded mid-stream");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The failure IS reported (the thrown message, verbatim)...
+      expect(result.current.error).toBe("kubernaut backend exploded mid-stream");
+      expect(result.current.isStreaming).toBe(false);
+      // ...but the DELIVERED request is never labeled not-delivered: the
+      // placeholder stays contentless (this fails under an !m.rrId gate and
+      // under an !streamErrorSurfaced gate — only delivery evidence passes).
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.text ?? "").toBe("");
+    });
+
+    it("UT-CONSOLE-418-005 (OCR round-1 HIGH 2f834618290448e0): a malformed-payload error followed by a stream rejection settles streaming — never a stuck streaming bubble", async () => {
+      vi.useRealTimers();
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onEvent?: (event: unknown) => void;
+      }) => {
+        // A malformed approval_request surfaces its specific error mid-stream
+        // (sets the surfaced flag WITHOUT settling streaming)...
+        options.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx",
+          status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "{\"bogus\":1}" }] } },
+          metadata: { type: "approval_request", rr_id: "rr-test-001" },
+        });
+        // ...then the stream rejects.
+        throw new Error("boom after malformed");
+      });
+      const { result } = renderHook(() => useTestChat());
+      let dispatched: boolean | undefined;
+      await act(async () => { dispatched = await result.current.sendMessage("investigate"); });
+      expect(dispatched).toBe(true);
+      // The SPECIFIC malformed-approval error stands — no generic overwrite.
+      expect(result.current.error).toBe("Received a malformed approval request from the server. Please check the RemediationRequest directly before approving.");
+      // The settle: streaming state can never be left latched by the
+      // surfaced-flag early return.
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+    });
+  });
+
+  // Dispatch-failure settle residuals. Control objectives: AC-12
+  // (session-termination honesty — a retired send settles, never strands),
+  // SOC2 CC6.1 (log-then-surface; the retirement settle logs before settling).
+  describe("#478: dispatch-failure settle residuals", () => {
+    /** The retirement harness: a lifecycle that retires mid-flight. */
+    const renderRetirableChat = () => {
+      let current = true;
+      const lifecycle: AuthLifecycle = { generation: 1, isCurrent: () => current, invalidate: () => { current = false; } };
+      const provider: KubernautAuthProvider = {
+        getToken: async () => "tok-123",
+        getUser: async () => ({ name: "op", email: "op@example", initials: "OP", principalKey: "op" }),
+      };
+      const wrapper = ({ children }: { children: ReactNode }) => createElement(
+        AuthContext.Provider,
+        { value: { provider, user: null, isLoading: false, error: null, lifecycle } },
+        createElement(ConfigContext.Provider, { value: { backendUrl: "https://backend.example" } }, children),
+      );
+      const rendered = renderHook(() => useTestChat(), { wrapper });
+      return { ...rendered, retire: () => { current = false; } };
+    };
+
+    /** Shared held-stream harness: retire mid-flight, then reject/resolve. */
+    const holdStream = (events?: (opts: { onEvent?: (e: unknown) => void; onStreamInterrupted?: () => void }) => void) => {
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      let rejectOrResolve!: (err?: Error) => void;
+      const held = new Promise<void>((resolve, reject) => {
+        rejectOrResolve = (err?: Error) => { if (err) reject(err); else resolve(); };
+      });
+      vi.mocked(streamA2A).mockImplementationOnce(async (_request: unknown, options: {
+        onEvent?: (event: unknown) => void;
+        onStreamInterrupted?: () => void;
+      }) => {
+        events?.(options);
+        return held;
+      });
+      const rendered = renderRetirableChat();
+      let dispatched!: Promise<boolean>;
+      act(() => { dispatched = rendered.result.current.sendMessage("investigate"); });
+      return { ...rendered, dispatched, settleStream: rejectOrResolve, consoleErrorSpy };
+    };
+
+    it("UT-CONSOLE-478-002: a lifecycle-retired send's stream rejection settles the placeholder and hook flags — never strands", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream, consoleErrorSpy } = holdStream();
+      await act(async () => { await Promise.resolve(); });
+      retire();
+      await act(async () => {
+        settleStream(new Error("kubernaut backend exploded mid-flight"));
+        await dispatched;
+      });
+      // The settle: streaming never strands (RED pre-fix: isStreaming stays
+      // true), and the placeholder settles with the not-delivered note
+      // (nothing proved delivery — no events were processed).
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent).toBeDefined();
+      expect(agent!.isStreaming).toBe(false);
+      expect(agent!.text).toBe("The message was not delivered.");
+      // No banner on the retirement settle — the note + console.error carry
+      // the failure (log-then-surface; the banner would imply a live
+      // composer error in a fenced UI).
+      expect(result.current.error).toBeNull();
+      // CC6.1 pin: the settle LOGS before it surfaces — a mutant dropping
+      // the catch's console.error fails this (the exact label + payload).
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        "a2a stream dispatch failed",
+        expect.objectContaining({ message: "kubernaut backend exploded mid-flight" }),
+      );
+    });
+
+    it("UT-CONSOLE-478-005: the PRODUCTION retirement shape — the stream RESOLVES (never rejects) after retirement and the settle still runs", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream } = holdStream();
+      await act(async () => { await Promise.resolve(); });
+      // The production client resolves retired sends without throwing (all
+      // wire errors are swallowed; isCurrent checkpoints return early) — the
+      // resolve path is where the strand lived.
+      retire();
+      await act(async () => {
+        settleStream();
+        await dispatched;
+      });
+      expect(await dispatched).toBe(true);
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      // Non-vacuous: the placeholder EXISTS, then its observable state.
+      expect(agent).toBeDefined();
+      expect(agent!.isStreaming).toBe(false);
+      // NO note on the resolve path — a normally-resolved stream failed at
+      // nothing; the not-delivered claim would be false (AC-12: the session
+      // fence's untouched-placeholder contract). The strand that dies here
+      // is the streaming FLAG and the stuck status, nothing else.
+      expect(agent?.text ?? "").toBe("");
+      expect(result.current.connectionStatus).toBe("idle");
+      expect(result.current.error).toBeNull();
+    });
+
+    it("UT-CONSOLE-478-006: delivered TEXT stands — retirement never overwrites a written answer with the note", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream } = holdStream((opts) => {
+        // Delivery WITH text: a streamed artifact part lands in the bubble...
+        opts.onEvent?.({
+          kind: "artifact-update",
+          taskId: "t1",
+          contextId: "ctx",
+          artifact: {
+            artifactId: "partial",
+            parts: [{ kind: "text", text: "Partial answer before the cutoff" }],
+            append: false,
+          },
+          lastChunk: false,
+        });
+      });
+      await act(async () => { await Promise.resolve(); });
+      retire();
+      await act(async () => {
+        settleStream(new Error("kubernaut backend exploded mid-flight"));
+        await dispatched;
+      });
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+      // The written text STANDS — the note never lands on delivered content.
+      // (The discriminating leg here is !streamDelivered: the artifact event
+      // proves delivery and suppresses the note; !m.text is defense-in-depth
+      // implied by the same flag — text only arrives via handleEvent.)
+      expect(agent?.text).toBe("Partial answer before the cutoff");
+    });
+
+    it("UT-CONSOLE-478-003: retire AFTER delivery evidence — the note never lands on a delivered request", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream } = holdStream((opts) => {
+        // Delivery evidence first (a reasoning event, no text, no rr_id)...
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "t1",
+          contextId: "ctx",
+          status: { state: "working", message: { role: "agent", parts: [] } },
+          metadata: { type: "reasoning" },
+        });
+      });
+      await act(async () => { await Promise.resolve(); });
+      retire();
+      await act(async () => {
+        settleStream(new Error("kubernaut backend exploded mid-flight"));
+        await dispatched;
+      });
+      expect(result.current.isStreaming).toBe(false);
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      expect(agent?.isStreaming).toBe(false);
+      // Delivered: the placeholder settles CONTENTLESS — never the note.
+      expect(agent?.text ?? "").toBe("");
+    });
+
+    it("UT-CONSOLE-478-004: retire AFTER interruption — the interrupted banner stays that state's single surface", async () => {
+      vi.useRealTimers();
+      const { result, retire, dispatched, settleStream } = holdStream((opts) => {
+        opts.onStreamInterrupted?.();
+      });
+      await act(async () => { await Promise.resolve(); });
+      retire();
+      await act(async () => {
+        settleStream(new Error("kubernaut backend exploded mid-flight"));
+        await dispatched;
+      });
+      expect(result.current.isStreaming).toBe(false);
+      // The interrupted status SURVIVES the retirement settle (degraded
+      // guard) — its banner stays the single surface, no note on the bubble.
+      expect(result.current.connectionStatus).toBe("interrupted");
+      expect(result.current.error).toContain("Connection to the investigation was lost");
+      const agent = result.current.messages.find((m) => m.role === "agent");
+      // Non-vacuous: the placeholder EXISTS, then its observable state.
+      expect(agent).toBeDefined();
+      expect(agent!.isStreaming).toBe(false);
+      expect(agent!.text ?? "").toBe("");
+    });
+  });
+
 });
 
 describe("useChat #402 keyed merge (D4)", () => {

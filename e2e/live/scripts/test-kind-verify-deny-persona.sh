@@ -35,13 +35,26 @@ printf '%s\n{"access_token":"${ACCESS_TOKEN}"}\n200' ''
 exit 0
 EOF
 
-# kubectl stub: can-i answers from the answer file the test prepares,
-# mimicking the real contract — stdout "yes"/exit 0, stdout "no"/exit 1
-# (the script reads stdout, not the exit code, but the stub must not mask
-# a regression to exit-code-dependent parsing), error → stderr + exit 1.
+# kubectl stub: serves the build (config view: hub admin kubeconfig JSON
+# with cert data — the credential the script must strip), the whoami
+# attribution (persona JSON), and the can-i tri-state from the answer
+# file, mimicking the real contract — stdout "yes"/exit 0, stdout
+# "no"/exit 1 (the script reads stdout, not the exit code, but the stub
+# must not mask a regression to exit-code-dependent parsing), error →
+# stderr + exit 1. Full isolation/attribution pins live in the sibling
+# suite (kind-verify-deny-persona.test.sh); this smoke harness only
+# keeps the main flow green.
 cat >"${WORK}/bin/kubectl" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "\$*" >"${WORK}/kubectl-argv.txt"
+printf '%s\n' "\$*" >>"${WORK}/kubectl-argv.txt"
+if [[ "\$*" == *"config view"* ]]; then
+  printf '%s\n' '{"apiVersion":"v1","kind":"Config","clusters":[{"name":"hub","cluster":{"server":"https://127.0.0.1:6443","certificate-authority-data":"WFla"}}],"contexts":[{"name":"hub","context":{"cluster":"hub","user":"kubernetes-admin"}}],"current-context":"hub","users":[{"name":"kubernetes-admin","user":{"client-certificate-data":"WFla","client-key-data":"WFla"}}]}'
+  exit 0
+fi
+if [[ "\$*" == *"auth whoami"* ]]; then
+  printf '%s\n' '{"status":{"userInfo":{"username":"reader user+&","groups":["system:authenticated","console-remediation-reader"]}}}'
+  exit 0
+fi
 if [[ -f "${WORK}/can-i-answer.txt" ]]; then
   answer="\$(cat "${WORK}/can-i-answer.txt")"
   printf '%s\n' "\$answer"
@@ -92,7 +105,7 @@ grep -q 'password=pass%20word%2B%26' <<<"$BODY" || fail "password not URL-encode
 # refusal ("no") ends the preflight successfully.
 KUBECTL_ARGV="$(cat "${WORK}/kubectl-argv.txt")"
 grep -q 'auth can-i create remediationrequests.kubernaut.ai' <<<"$KUBECTL_ARGV" || fail "can-i probe is not the writer check: ${KUBECTL_ARGV}"
-grep -q 'deny persona is reader-only' "${WORK}/stdout.txt" || fail "happy path did not reach the reader-only verdict"
+grep -q "reader-only (create refused) — attributed as reader user+&" "${WORK}/stdout.txt" || fail "happy path did not reach the attributed reader-only verdict"
 
 echo "==> writer leak: can-i answers yes -> preflight fails"
 echo yes >"${WORK}/can-i-answer.txt"
