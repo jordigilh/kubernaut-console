@@ -58,7 +58,7 @@ decidable; the defect is client-side only.
   `dispatchApprovalDecision` (:1591 missing-binding, :1659 post-denial)
   return without dispatching; every path reaching the `kubernaut_approve`
   call got there with a cached token and no refresh in the same invocation
-  (adversarial review F1).
+ .
 - R3: The success handlers' stamping is round-guarded:
   - Round UNCHANGED since dispatch (no fresh read landed in the window):
     current behavior — stamp every matching marker (the
@@ -75,8 +75,7 @@ decidable; the defect is client-side only.
   `approvalData.name` at both freeze sites, the card's name at capture
   (they coincide: the card IS the read's payload). `matchesRarName` never
   touches the map: a bare/qualified spelling pair would fork one RAR into
-  two round sequences and silently break the discriminator (adversarial
-  review F4).
+  two round sequences and silently break the discriminator .
 - R5: `handleDecline`'s local phase flip (`setCurrentPhase("failed")`) is
   round-guarded the same way: a stale round's decline must not fail the
   round-2 conversation. (The stamping sibling named in the issue: the flip
@@ -84,13 +83,13 @@ decidable; the defect is client-side only.
   so the existing fence does not cover it.)
 - R6: `clearConversation` resets the per-RAR round map (a new conversation
   owes no rounds), alongside the existing approval ref resets.
-- R7 (amended, ensemble round): the recovery-notice clear is round-guarded
+- R7: the recovery-notice clear is round-guarded
   — a stale round's success must not clear a notice the fresh round's
   failed dispatch set (the notice ref is RAR-keyed, shared across
   same-name rounds). BOTH directions: it protects the new round's notice,
   and it sacrifices the old round's notice-clear when its own retry
   succeeds stale (symmetric to the pre-existing drift residual).
-- R8 (fan-out, identity review): the ACCEPTANCE signal is round-guarded —
+- R8: the ACCEPTANCE signal is round-guarded —
   `handleApprove`/`handleDecline` return the stamp helper's call-time
   `roundCurrent` instead of `true`, so a stale round's success returns
   `false` and releases the card instance's `submitted` latch. Without this,
@@ -120,7 +119,7 @@ window).
   Approve response resolves after the re-arm's fresh Pending read → the
   round-2 card stays decidable; no resolution is stamped on the shared
   marker; a subsequent round-2 Approve dispatches with the `v2` token and
-  its own response closes the card. SEQUENCING (review F2, mandatory — the
+  its own response closes the card. SEQUENCING (mandatory — the
   in-flight guard disables both buttons while round 1's dispatch is held,
   pre-fix AND post-fix): re-arm read lands → resolve the round-1 deferred →
   await guard settlement (`pendingApprovalDecisionRars` released) → THEN
@@ -141,7 +140,7 @@ window).
   stamp-then-read ordering, and fresh-decided-read rendering are
   untouched in behavior. 047 was later edited ONLY for behavior-preserving
   reuse (the shared `pendingBindingRead` builder and the
-  `sendFromComposer` driver, per OCR round-8/round-9 findings); no
+  `sendFromComposer` driver); no
   assertion changed.
 
 ## Probes
@@ -166,119 +165,101 @@ CONSECUTIVE rounds with findings_new == 0.
 
 ## Residuals
 
-- Same-turn re-arm skip-stamp (review F3): round 1's CONFIRMED SUCCESS never
-  reaches the transcript — the shared marker gets no resolution for round 1,
-  and if the operator never decides round 2 the marker shows nothing for
-  the episode. Server-side is authoritative and the card is the live
-  surface; accepted by design.
-- Server-push marker + unchanged-round response (post-implementation review
-  finding 1): a round-2 marker minted by useChat's SSE `approval_request`
-  artifact BEFORE any round-2 read lands is stamped by a round-1 response
-  (round unchanged — no read yet). The blocking symptom does not recur: the
-  subsequent Pending read freezes the stamped resolution, the identity
-  matches, and fresh-read precedence keeps the card decidable.
-- A fresh same-RAR read landing between dispatch and response of a decision
-  for the SAME server-side round is nearly unreachable (review F5): while a
+- Same-turn re-arm skip-stamp: round 1's CONFIRMED SUCCESS never reaches the
+  transcript — the shared marker gets no resolution for round 1, and if the
+  operator never decides round 2 the marker shows nothing for the episode.
+  Server-side is authoritative and the card is the live surface; accepted
+  by design.
+- Server-push marker + unchanged-round response: a round-2 marker minted by
+  useChat's SSE `approval_request` artifact BEFORE any round-2 read lands
+  is stamped by a round-1 response (round unchanged — no read yet). The
+  blocking symptom does not recur: the subsequent Pending read freezes the
+  stamped resolution, the identity matches, and fresh-read precedence keeps
+  the card decidable.
+- Same-server-round read racing the response: nearly unreachable — while a
   card is rendered the pickup watchdog is disarmed and the fetch latch
-  (`approvalFetchedRef`) holds across the in-flight window — a mid-window
-  same-RAR read is almost exclusively the re-arm itself. In that corner the
-  stamp is skipped; the server-side record is correct and the re-issued
-  token means the in-flight decision's binding is stale and normally errors
-  out server-side first.
+  holds across the in-flight window, so a mid-window same-RAR read is
+  almost exclusively the re-arm itself. In that corner the stamp is
+  skipped; the server-side record is correct and the re-issued token means
+  the in-flight decision's binding is stale and normally errors out
+  server-side first.
 - The `useChat` `approval_request_resolved` name-only keying stays under
   kubernaut#2953 (see sibling sweep); it bites only the cross-round window —
   the local-dispatch and server-push stamps converge on the same decision
   value in the common case.
-- Deferred-updater window (OCR round-5 HIGH, 2026-12-27): the stamp's
-  `setMessages` updater is deferred to render; a fresh same-RAR read whose
-  freeze lands in that window still governs the STAMP (the updater
-  re-derives the round from the ref — read-only, StrictMode-idempotent).
-  Supersession receipts: round-2's updater-purity hoist demand is
-  SUPERSEDED for the stamp arm (admissible read-only ref access inside the
-  updater; mutations remain forbidden); round-4's one-shared-derivation
-  demand is SUPERSEDED (two derivations exist because the deferred window
-  demands it). The FLIP (handleDecline's phase flip) keeps the call-time
-  derivation — the freshest value available to its synchronous consumption.
-  Residual directions: in the freeze-FIRST ordering the stale flip
-  persists through round 2's whole decision window (the re-arm already
-  re-entered AwaitingApproval — no further phase change until round 2
-  resolves) and enters `persistSnapshot`; in the deferred-window ordering
-  the read's own `setCurrentPhase("decision")` clobbers the flip in the
-  same flush (fixture probe 2 — the user never sees "Failed"). UI-only
-  either way: the watchdog keys on `statusPhase`, not `currentPhase`, so
-  round 2 stays decidable.
-- Distinct-marker deferred window (fixture pass 2026-12-27, pinned by
-  UT-CONSOLE-475-101): when a later-turn re-arm's round-2 marker MINT is
-  itself a deferred updater queued BEHIND the stamp's updater, the stamp's
-  newest-check runs against the pre-mint transcript and takes the
-  same-turn skip branch — round 1's OWN marker never receives its
-  resolution. The earlier "covered by the same updater re-derivation (one
-  code path)" claim was EMPIRICALLY FALSE. The skip branch is load-bearing
-  for the same-turn case (unconditional stamping would re-fire the #475
-  defect — plan-review verified), so this interleaving is an ACCEPTED
-  RESIDUAL: round 1's transcript record is timing-dependent; the
-  server-side record is authoritative. No wrong-state risk (round 2 stays
-  decidable, no cross-round leak).
-- Same-token re-arm + deferred window (fan-out, identity review): the
-  acceptance guard (R8) uses the call-time derivation — a read freezing
-  between the handler's resume and the updater's run leaves
-  `roundCurrentAtCall` true while the stamp correctly skips, so the
-  surviving same-token instance's latch stays held in that narrowed
-  window. Sub-case of the #2953 same-token class; unreachable in cells
-  (requires the freeze inside one scheduler tick).
-- Round-map key fallback forking (fan-out, store + identity reviews): the
-  map keys on the read payload's canonical name, whose DTO fallback is the
-  per-call-site requested name — a server payload that omits
-  `metadata.name`/`name` on one read and includes it on another forks one
-  RAR into two round sequences and silently degrades to round-unchanged
-  stamping. Same class as R4's bare/qualified pair; the exact-ref filter
-  still applies (no wrong-marker stamp). Requires server payload-shape
-  inconsistency across rounds for the same RAR.
-- Cross-conversation round/id aliasing (fan-out, async review): the
-  deferred updater is round-fenced, not generation-fenced — a stale
-  response whose updater runs after `clearConversation` + a same-name
-  re-entry + a completed read inside one render tick could alias the reset
-  map's round number (`?? 0` on both sides also conflates "absent" with
-  round 0). Theoretical (the generation fence at the dispatch discards the
-  response before the handler in every reachable path); the deferred-updater
-  re-derivation is belt-and-suspenders, not load-bearing.
-- Notice-SET parity (ensemble, declined 2026-12-27 per the in-loop option
-  selection): the recovery-notice SET and the error banners inside
+- Deferred-updater window: the stamp's `setMessages` updater is deferred to
+  render; a fresh same-RAR read whose freeze lands in that window still
+  governs the STAMP (the updater re-derives the round from the ref —
+  read-only, StrictMode-idempotent; ref reads inside an updater are
+  admissible, mutations are not; two derivations exist by design — one for
+  the stamp at render time, one for the synchronous acceptance signal). The
+  FLIP (handleDecline's phase flip) keeps the call-time derivation — the
+  freshest value available to its synchronous consumption. Residual
+  directions: in the freeze-FIRST ordering the stale flip persists through
+  round 2's whole decision window and enters `persistSnapshot`; in the
+  deferred-window ordering the read's own `setCurrentPhase("decision")`
+  clobbers the flip in the same flush. UI-only either way: the watchdog
+  keys on `statusPhase`, not `currentPhase`, so round 2 stays decidable.
+- Distinct-marker deferred window (pinned by UT-CONSOLE-475-101): when a
+  later-turn re-arm's round-2 marker MINT is itself a deferred updater
+  queued BEHIND the stamp's updater, the stamp's newest-check runs against
+  the pre-mint transcript and takes the same-turn skip branch — round 1's
+  OWN marker never receives its resolution. The skip branch is load-bearing
+  for the same-turn case (unconditional stamping would resolve the shared
+  marker after the fresh read froze it unstamped — re-firing the defect),
+  so this interleaving is an ACCEPTED RESIDUAL: round 1's transcript record
+  is timing-dependent; the server-side record is authoritative. No
+  wrong-state risk (round 2 stays decidable, no cross-round leak).
+- Same-token re-arm + deferred window: the acceptance guard uses the
+  call-time derivation — a read freezing between the handler's resume and
+  the updater's run leaves the signal stale while the stamp correctly
+  skips, so the surviving same-token instance's latch stays held in that
+  narrowed window. Sub-case of the #2953 same-token class; unreachable in
+  cells (requires the freeze inside one scheduler tick).
+- Round-map key fallback forking: the map keys on the read payload's
+  canonical name, whose DTO fallback is the per-call-site requested name —
+  a server payload that omits `metadata.name`/`name` on one read and
+  includes it on another forks one RAR into two round sequences and
+  silently degrades to round-unchanged stamping. Same class as R4's
+  bare/qualified pair; the exact-ref filter still applies (no wrong-marker
+  stamp). Requires server payload-shape inconsistency across rounds for
+  the same RAR.
+- Cross-conversation round/id aliasing: the deferred updater is
+  round-fenced, not generation-fenced — a stale response whose updater runs
+  after `clearConversation` + a same-name re-entry + a completed read
+  inside one render tick could alias the reset map's round number (`?? 0`
+  on both sides also conflates "absent" with round 0). Theoretical (the
+  generation fence at the dispatch discards the response before the
+  handler in every reachable path); the deferred-updater re-derivation is
+  belt-and-suspenders, not load-bearing.
+- Notice-SET parity: the recovery-notice SET and the error banners inside
   `dispatchApprovalDecision` are NOT round-guarded (the handlers' CLEAR
   is), so a stale round's error can overwrite a fresh round's notice. The
-  direct fix was implemented and REVERTED: the denial paths' own
-  `refreshApprovalBinding` bumps the round (it is a read), so a
-  round-currency gate suppresses the LEGITIMATE denial banners
-  (IT-CONSOLE-CHAT-2783-002 / UT-CONSOLE-406-059 fail — suite-verified).
-  A correct fix must distinguish the dispatch's own refresh bump from a
-  superseding round; deferred to a follow-up. Narrow: requires a failed
-  dispatch in one round plus a failed dispatch in the next, same name,
-  same investigation.
-- Re-land sub-case (ensemble): a retry read that re-lands on the EXISTING
-  marker (no new marker minted) bumps the round and freezes the
-  PRE-decision resolution — a confirmed success arriving after it takes
-  the skip branch with no later read to self-heal. The operator sees a
-  decidable card for an already-decided round; the next dispatch's
-  server-side binding check rejects the stale binding. Accepted residual
-  (the re-issued token path); same class as the documented same-round
-  residual.
-- Cell 004's microtask drain count (OCR round-8, owner-approved 2026-12-27
-  — "approve the residual in a document so that it's part of the corpus of
-  data"): the count stays hard-coded with the hop-map comment. Basis: the
-  finding's count-independence arm is unimplementable inside a single act
-  block (React does not render mid-act — no DOM observable of the stamp;
-  DOM-probe receipt), and the fail-fast arm's debug probe would mint
-  production surface for a test concern; the sentinel variant relocates the
-  same count while adding a registration-order fragility and a silent
-  chain-deepening degradation. ACCEPTED RESIDUAL: a future handler-chain
-  change (adding an await) can silently hollow cell 004's premise while
-  the cell stays green. Mitigations: the hop-map comment names the exact
-  chain; the production fix is order-robust (updater re-derivation at
-  render) so the cell is a regression probe, not the fix's correctness
-  proof; the RED receipt at 30562888 pins what the cell discriminated when
-  written.
-- Held-read harness fault branch (ensemble, cluster 7): when a second read
-  arrives while one is held, the mock records the fault AND still returns a
-  fabricated valid Pending read — accepted because every accessor rethrows
-  the fault, so the test fails loudly at its next harness touch before any
-  assertion can observe the corrupted flow.
+  direct round-currency gate is WRONG for these paths: the denial flow's
+  own `refreshApprovalBinding` bumps the round (it is a read), so the gate
+  suppresses the LEGITIMATE denial banners. A correct fix must distinguish
+  the dispatch's own refresh bump from a superseding round; deferred to a
+  follow-up. Narrow: requires a failed dispatch in one round plus a failed
+  dispatch in the next, same name, same investigation.
+- Re-land sub-case: a retry read that re-lands on the EXISTING marker (no
+  new marker minted) bumps the round and freezes the PRE-decision
+  resolution — a confirmed success arriving after it takes the skip branch
+  with no later read to self-heal. The operator sees a decidable card for
+  an already-decided round; the next dispatch's server-side binding check
+  rejects the stale binding. Accepted (the re-issued-token path); same
+  class as the same-server-round residual.
+- Cell 004's microtask drain count (owner-approved residual — "approve the
+  residual in a document so that it's part of the corpus of data"): the
+  count stays hard-coded with the hop-map comment. The count-independence
+  arm is unimplementable inside a single act block (React does not render
+  mid-act — no DOM observable of the stamp); the fail-fast arm's debug
+  probe would mint production surface for a test concern. ACCEPTED
+  RESIDUAL: a future handler-chain change can silently hollow cell 004's
+  premise while the cell stays green. Mitigations: the hop-map comment
+  names the exact chain; the production fix is order-robust so the cell is
+  a regression probe, not the fix's correctness proof.
+- Held-read harness fault branch: when a second read arrives while one is
+  held, the mock records the fault AND still returns a fabricated valid
+  Pending read — accepted because every accessor rethrows the fault, so
+  the test fails loudly at its next harness touch before any assertion can
+  observe the corrupted flow.

@@ -2319,9 +2319,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Re-query inside waitFor: the accessor is pure — a
     // captured snapshot would freeze before the re-armed-round dispatch lands.
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
-    // Pin BOTH dispatches' full wire shapes (the ensemble's medium): the
-    // prior round's args, and the re-armed round's decision value — a wrong
-    // decision or token must fail, not just the count.
+    // Pin BOTH dispatches' full wire shapes: the prior round's args and the
+    // re-armed round's decision value — a wrong decision or token must fail,
+    // not just the count.
     expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
     expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v2:${"aa".repeat(32)}` });
     // The re-armed round's marker resolution is the success handler's OWN product —
@@ -2455,10 +2455,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
-    // Pin the DIRECTION by DOM order (the ensemble's medium: the count and
-    // text alone cannot distinguish direction — both markers share the
-    // testid/strings). The turn-1 marker renders FIRST: it must be the
-    // resolved one; the turn-2 marker (later in the DOM) stays pending.
+    // Pin the DIRECTION by DOM order: count and text alone cannot
+    // distinguish direction — both markers share the testid/strings. The
+    // turn-1 marker renders FIRST: it must be the resolved one; the
+    // turn-2 marker (later in the DOM) stays pending.
     const resolved = screen.getByTestId("approval-ref-resolution");
     expect(resolved.textContent).toContain("Approved");
     const pending = screen.getByText("Approval requested");
@@ -2604,11 +2604,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // newest matching marker and the guard takes the "captured marker is
   // still newest" SKIP branch — the prior round's OWN marker never receives its
   // resolution. The skip branch is LOAD-BEARING for the same-turn case
-  // (stamping there would re-fire the approval-round defect — verified by
-  // the plan review), so this interleaving is an ACCEPTED RESIDUAL (DD
-  // residuals: "distinct-marker deferred window"): the transcript RECORD
-  // for the prior round
-  // is timing-dependent; the server-side record is authoritative. These
+  // (stamping there would resolve the shared marker AFTER the fresh read
+  // froze it unstamped — re-firing the approval-round defect), so this
+  // interleaving is an ACCEPTED RESIDUAL (the DD's "distinct-marker
+  // deferred window" row): the prior round's transcript RECORD is
+  // timing-dependent; the server-side record is authoritative. These
   // assertions PIN the residual behavior so any change to it surfaces.
   it("UT-CONSOLE-475-101: the distinct-marker deferred window drops round 1's transcript record (pinned residual)", async () => {
     const h = wireRoundDiscriminatorHarness();

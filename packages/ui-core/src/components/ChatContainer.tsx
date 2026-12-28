@@ -1796,8 +1796,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // notice ("No decision was sent/recorded…") is displayed clears its own
   // notice — the prefix-gated functional update preserves unrelated and
   // newer errors, and the sameInvestigation + RAR gates keep an older
-  // approval from clearing a newer investigation's error. 
-  // the CALLERS additionally round-guard the clear (same-name rounds share
+  // approval from clearing a newer investigation's error; the CALLERS
+  // additionally round-guard the clear (same-name rounds share
   // the RAR-keyed notice ref — a stale round's success must not clear the
   // fresh round's notice). Known residuals (deliberate): a notice set
   // pre-drift whose RAR succeeds post-drift is NOT cleared ("older approval
