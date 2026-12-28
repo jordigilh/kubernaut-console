@@ -788,18 +788,30 @@ describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser 
 // boundary arms the round-3/round-4 pair oscillated over, pinned together —
 // "" is a preserved record anomaly; null/undefined stay honestly absent.
 // Control objectives: FedRAMP AU-2/AU-3, SI-10; OWASP ASVS V5.1.
-describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved, null absent", () => {
+describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved, null/undefined absent", () => {
   it("maps a followup row with question \"\", answer null, context_as_of \"\" onto preserved-\"\"/absent-null fields", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
-      events: [{
-        ...apiEvent,
-        id: "evt-fu-blank",
-        type: "apifrontend.followup.answer_delivered",
-        question: "",
-        answer: null,
-        context_as_of: "",
-        mcp_session_id: "sess-fu-1",
-      }],
+      events: [
+        {
+          ...apiEvent,
+          id: "evt-fu-blank",
+          type: "apifrontend.followup.answer_delivered",
+          question: "",
+          answer: null,
+          context_as_of: "",
+          mcp_session_id: "sess-fu-1",
+        },
+        // The undefined arm (gate round: the comment claimed null/undefined
+        // and only null was probed): a row OMITTING the content keys maps
+        // them to undefined — an honestly unset column, same absent shape
+        // as null.
+        {
+          ...apiEvent,
+          id: "evt-fu-omitted",
+          type: "apifrontend.followup.answer_delivered",
+          question: "",
+        },
+      ],
     })));
     const read = await adapterWith(fetchImpl).read("corr-1");
     expect(read.status).toBe("ready");
@@ -808,8 +820,11 @@ describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved,
       contextAsOf: "",
       mcpSessionId: "sess-fu-1",
     });
-    // The absent arm: null is an honestly unset column, never "" — only
-    // the exact empty string is the preserved anomaly.
+    // The absent arms: null AND key-omitted are honestly unset columns,
+    // never "" — only the exact empty string is the preserved anomaly.
     expect(read.lifecycle?.events[0].answer).toBeUndefined();
+    expect(read.lifecycle?.events[1]).toMatchObject({ id: "evt-fu-omitted", question: "" });
+    expect(read.lifecycle?.events[1].answer).toBeUndefined();
+    expect(read.lifecycle?.events[1].contextAsOf).toBeUndefined();
   });
 });

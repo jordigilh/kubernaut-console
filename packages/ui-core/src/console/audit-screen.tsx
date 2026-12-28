@@ -335,7 +335,7 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
       // answerEmptyOnRecord mirrored); the ladder consumes the typed flag
       // (flag ⟺ refusalReason === "" on the exchange), never re-deriving
       // emptiness from the string.
-      if (exchange.refusalReasonEmptyOnRecord === true) {
+      if (exchange.refusalReasonEmptyOnRecord) {
         return <p role="alert">Refused: the refusal reason is empty on the record.</p>;
       }
       if (exchange.refusalReason !== undefined) {

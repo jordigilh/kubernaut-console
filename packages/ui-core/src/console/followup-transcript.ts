@@ -664,7 +664,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // (outcome without its own question text, paired by the round-2
   // chronological-precedence rule) does not count toward a text group's
   // demand — its pairing is itself the guess the flag exists to disclose;
-  // counting it would bake the guess in and suppress the flag. Round-13:
+  // counting it would bake the guess in and suppress the flag. (#415
+  // extends the non-demand class to ""-question consumers of
+  // different-text groups — the full rule lives at the demand condition
+  // below.) Round-13:
   // its exchange flags only when more than one group attempt precedes it
   // (per-exchange rule; P15's single-attempt textless consumer is
   // temporally forced and stays unflagged).
