@@ -546,13 +546,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       return { query, pairedById: query !== undefined };
     }
     // An outcome's "" question is the PRESERVED record anomaly, never
-    // carried text — the
-    // exact-match arm gated on "" refused the query's real text and
-    // fabricated a phantom answerNotRecorded while the answer sat
-    // orphaned. "" pairs by the chronological rule, exactly like an
-    // absent question; only a NONEMPTY question keeps the text-match arm
-    // (whitespace-only stays server-owned text, the r6490775600
-    // exchange-id precedent).
+    // carried text — the exact-match arm gated on "" refused the query's
+    // real text and fabricated a phantom answerNotRecorded while the
+    // answer sat orphaned. "" pairs by the chronological rule, exactly
+    // like an absent question; only a NONEMPTY question keeps the
+    // text-match arm (whitespace-only stays server-owned text, the
+    // r6490775600 exchange-id precedent).
     const carriedQuestionText = event.question !== undefined && event.question !== "" ? event.question : undefined;
     return {
       query: carriedQuestionText !== undefined ? takeQuery(event, carriedQuestionText) : takeQuery(event),
