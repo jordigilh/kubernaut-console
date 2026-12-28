@@ -127,6 +127,22 @@ jobs:
         # that gap). Requires real jq (preinstalled on ubuntu-latest).
         run: bash e2e/live/scripts/kind-verify-deny-persona.test.sh
 
+      - name: Regression-test sre-persona preflight grant + tool loop
+        # #489: the sre preflight must password-grant as the realm's
+        # direct-grant client (kubernaut-apifrontend) with the secret in
+        # the #437 stdin body, probe every consumed tool via the
+        # resourceName-scoped can-i form, report the complete denied set,
+        # and stay fail-closed on every tool error — regress cluster-free
+        # against stubbed curl/kubectl.
+        run: bash e2e/live/scripts/test-kind-verify-sre-persona.sh
+
+      - name: Regression-test sre-persona preflight probe
+        # #489: the sre preflight's full failure taxonomy (usage/env,
+        # URL shapes, JWT decode variants, per-tool denial + loop
+        # continuation, Unauthorized ordering, attribution shapes,
+        # bearer isolation), cluster-free. Requires real jq.
+        run: bash e2e/live/scripts/kind-verify-sre-persona.test.sh
+
       - name: Self-test the artifact credential scanner
         # The scanner is an upload gate: verify it still catches real
         # same-line credential assignments while ignoring YAML schema
