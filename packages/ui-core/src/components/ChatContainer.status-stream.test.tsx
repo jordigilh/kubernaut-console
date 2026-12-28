@@ -2740,7 +2740,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
     });
     // Pin BOTH dispatches' wire shapes (the sibling cells' discipline): the
-    // round-2 call must carry the CURRENT round's v2 token — a stale v1
+    // successor call must carry the CURRENT round's v2 token — a stale
     // binding regression fails here, not just at the count.
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
     expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });

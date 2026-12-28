@@ -93,9 +93,9 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   // unknown-outcome transport failure) keeps the latch. A handler REJECTION
   // releases deliberately: the real owner cannot throw from the dispatch
   // itself (McpClient converts every failure — including malformed
-  // post-dispatch envelopes, CodeRabbit 4981715904 — into a result), so a
-  // rejection here is a wiring bug — a re-enabled card surfaces it via the
-  // owner's guards instead of dead-ending behind a stuck latch.
+  // post-dispatch envelopes — into a result), so a rejection here is a
+  // wiring bug — a re-enabled card surfaces it via the owner's guards
+  // instead of dead-ending behind a stuck latch.
   const submitDecision = (dispatch: (reason: string) => ApprovalAcceptance) => {
     if (decisionPending) return;
     setSubmitted(true);
