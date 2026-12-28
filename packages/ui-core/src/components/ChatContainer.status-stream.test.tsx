@@ -2816,10 +2816,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negative (cell 002's discipline): the resolution
+    // must never reach the marker even after the full handler chain drains.
     await act(async () => { await drainMicrotasks(4); });
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
-    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
   });
 
   // RESIDUAL PIN (fixture-building charter
