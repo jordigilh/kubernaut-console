@@ -1728,13 +1728,13 @@ describe("UT-CONSOLE-415-019: the ambiguity check stays linear on the pathologic
   });
 
   it("the scan-bound 3-way hostile split stays within the 442 pathological bound (the O(n*m) fail path is set-lookups)", () => {
-    // The demand gate's fail path scans the full attempt list per
-    // unmatched outcome; at the #397 scan bound (100 pages x 200) a
-    // 3-way split maximizes unmatched outcomes against group attempts.
-    // Probe receipt at n=6,000 (18,000 events): the projection held the
-    // 1,500 ms bound (~17x headroom over the merge base's ~80-90 ms
-    // baseline class) — the O(1) determinate-check-first conjunct order
-    // keeps the scan cheap; a slow regression here flips this RED.
+    // The demand gate's fail path: a per-group claimable flag (O(1)
+    // rejection when every attempt is determinately claimed) plus the
+    // time-sorted break (the pairing loop's own receipt: ineligibility
+    // propagates through the sorted order) bound each scan. Probe
+    // receipts at n=6,000 (18,000 events): 46.3 ms post-fix vs
+    // 831.4 ms pre-fix — the quadratic is gone; a slow regression
+    // here flips this RED.
     const n = 6_000;
     const events: AuditEventRecord[] = [];
     for (let i = 0; i < n; i += 1) {

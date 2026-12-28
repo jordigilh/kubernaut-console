@@ -822,8 +822,9 @@ describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved,
     });
     // The absent arms: null AND key-omitted are honestly unset columns,
     // never "" — on the content columns only the exact empty string is
-    // the preserved anomaly (followup_exchange_id keeps its own
-    // documented "" no-link encoding, mapped to absent).
+    // the preserved anomaly (the exchange-id "" no-link encoding is a
+    // DIFFERENT, already-ruled convention, pinned by its own cells in
+    // this suite — not by this describe).
     expect(read.lifecycle?.events[0].answer).toBeUndefined();
     expect(read.lifecycle?.events[1]).toMatchObject({ id: "evt-fu-omitted", question: "" });
     // Every column the omitted row drops is asserted absent — the row

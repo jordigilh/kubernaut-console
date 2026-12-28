@@ -775,7 +775,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // group demand (counting it would suppress the flag for the remaining
       // genuinely ambiguous attempts). A FIFO pairing is determinate only
       // under text equality (a blank's or textless guess is the
-      // disclosure's subject, never determinate).
+      // disclosure's subject, never determinate). The "" === "" corner is
+      // confined to the "" group (P13's pinned class): an unmatched
+      // text-bearing outcome never reaches it — its group's attempts
+      // carry its own nonempty text.
       const determinate = pairedById || (query.question !== undefined && outcome.question === query.question);
       if (determinate) determinateClaims.add(queryId);
       // Defect 2 composed with the empty-string rule: demand requires
@@ -810,13 +813,29 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // attempts already determinately matched adds no pressure;
     // independent eligibility is not additional matching capacity).
     // The scope keeps CONSUMED attempts available — blank-consumed
-    // attempts stay valid evidence. The O(1) determinate check leads the
-    // conjunct order: the all-determinate fail path stays cheap.
+    // attempts stay valid evidence. The O(1) group flag short-circuits
+    // the all-determinate fail path; the time-sorted break bounds each
+    // scan to the outcome's temporal prefix (the pairing loop's own
+    // receipt: ineligibility propagates through the sorted order).
+    const groupHasClaimable = new Map<string, boolean>();
+    for (const [key, attempts] of attemptsByKey) {
+      groupHasClaimable.set(key, attempts.some((attempt) => !determinateClaims.has(attempt.id)));
+    }
     for (const { event } of unmatchedTextOutcomes) {
-      const attempts = attemptsByKey.get(groupKey(event));
+      const key = groupKey(event);
+      if (groupHasClaimable.get(key) !== true) continue;
+      const attempts = attemptsByKey.get(key);
       if (attempts === undefined) continue;
-      if (!attempts.some((attempt) => !determinateClaims.has(attempt.id) && sessionEligible(event, attempt) && notAfter(attempt, event))) continue;
-      push(consumersByKey, groupKey(event), event);
+      let admitted = false;
+      for (const attempt of attempts) {
+        if (!notAfter(attempt, event)) break;
+        if (!determinateClaims.has(attempt.id) && sessionEligible(event, attempt)) {
+          admitted = true;
+          break;
+        }
+      }
+      if (!admitted) continue;
+      push(consumersByKey, key, event);
     }
     for (const [key, attempts] of attemptsByKey) {
       const consumers = consumersByKey.get(key) ?? [];
