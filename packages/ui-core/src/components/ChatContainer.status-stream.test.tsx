@@ -2389,9 +2389,13 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle the full handler chain before the negatives: a synchronous
+    // absence check taken at button-enable time passes vacuously if the
+    // stale flip/stamp lands one render later.
+    await act(async () => { await drainMicrotasks(4); });
     expect(screen.queryByText("Failed")).not.toBeInTheDocument();
-    // The decline stamping carries the same round guard as Approve: round
-    // 1's resolution never reached the shared marker.
+    // The decline stamping carries the same round guard as Approve: the
+    // prior round's resolution never reached the shared marker.
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
     // The re-armed round decides on the fresh binding via DECLINE: the
@@ -2610,7 +2614,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
-  // A same-token re-arm whose round-1 success settles BEFORE the fresh read
+  // A same-token re-arm whose prior-round success settles BEFORE the fresh read
   // lands: the acceptance correctly returned `true` (the round was current
   // at settle), so nothing released the surviving card instance's
   // `submitted` latch. The fresh-round read must reset it — the card offers
@@ -2660,6 +2664,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
     expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
+    // The successor round's resolution is the success handler's OWN product
+    // (the disabled state alone is also satisfied by the in-flight latch).
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
@@ -2726,7 +2734,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   });
 
   // The surviving same-token card's expiry must follow the CURRENT
-  // request's deadline: a near-expiry round-1 request followed by a
+  // request's deadline: a near-expiry prior-round request followed by a
   // far-deadline successor must never show expired controls after the
   // latch releases.
   it("UT-CONSOLE-475-008: the surviving card's countdown follows the successor round's deadline", async () => {
@@ -2753,7 +2761,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(h.readSeq()).toBe(2));
 
-    // The stale round-1 success settles AFTER the successor read: the
+    // The stale prior-round success settles AFTER the successor read: the
     // latch releases; the countdown must compute from the successor's
     // deadline (pre-fix: releaseLatch read the click-render's near-expiry
     // requiredBy → the successor's controls disabled as expired).
@@ -2761,6 +2769,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       h.resolveRound1("approved");
       await Promise.resolve();
       await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+
+    // Discriminate the deadline: advance past the prior round's 2s
+    // near-expiry window — with the successor's far deadline the controls
+    // stay enabled (pre-fix: the stale closure's expired deadline disabled
+    // them by now, and a hypothetical required_by-ignoring implementation
+    // is excluded by the expiry path still being live on other cells).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());

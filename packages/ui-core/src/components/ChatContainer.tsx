@@ -1845,9 +1845,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // displayed as two declines). The dispatched marker is always
         // re-stamped (same-turn re-decisions stamp the shared marker the
         // prior round resolved); unresolved retained markers still receive
-        // the decision (the retained-marker contract).
+        // the decision (the retained-marker contract). If markerId were
+        // ever undefined, only unresolved markers stamp — fail-safe, never
+        // the prior-round rewrite.
         return prev.map((msg) =>
-          msg.approvalRef?.ref === rarName && (markerId === undefined || msg.id === markerId || msg.approvalResolution === undefined)
+          msg.approvalRef?.ref === rarName && (msg.id === markerId || msg.approvalResolution === undefined)
             ? { ...msg, approvalResolution: resolution }
             : msg,
         );
