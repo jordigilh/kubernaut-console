@@ -2320,8 +2320,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // captured snapshot would freeze before the re-armed-round dispatch lands.
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
     // Pin BOTH dispatches' full wire shapes (the ensemble's medium): the
-    // round-1 args right after its click, and the re-armed round's decision
-    // value — a wrong decision or token must fail, not just the count.
+    // prior round's args, and the re-armed round's decision value — a wrong
+    // decision or token must fail, not just the count.
     expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
     expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v2:${"aa".repeat(32)}` });
     // The re-armed round's marker resolution is the success handler's OWN product —
