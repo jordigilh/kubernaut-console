@@ -720,6 +720,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
             delete approvalReviewTokensRef.current[sideCardApproval.name];
             setSideCardApproval(null);
+            setSideCardApprovalRound({ name: "", round: 0 });
             setApprovalAccessRevoked(sideCardApproval.name);
           }
         } else {
@@ -1502,6 +1503,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
             delete approvalReviewTokensRef.current[sideCardApproval.name];
             setSideCardApproval(null);
+            setSideCardApprovalRound({ name: "", round: 0 });
             setApprovalAccessRevoked(sideCardApproval.name);
           }
           return "denied" as const;
