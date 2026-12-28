@@ -65,29 +65,29 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
     return new Date(request.requiredBy).getTime() - Date.now();
   });
   const [submitted, setSubmitted] = useState(false);
-  // The CURRENT request by ref: releaseLatch and the fresh-round reset run
-  // from a settled promise continuation — the click-render's `request` prop
-  // is a STALE closure when a same-token re-arm read lands before the
-  // response settles (the fresh deadline must win, never the old one).
-  // Effect-written (render-time ref writes are forbidden).
+  // The CURRENT request by ref: releaseLatch runs from a settled promise
+  // continuation — the click-render's `request` prop is a STALE closure
+  // when a same-token re-arm read lands before the response settles.
+  // Effect-written (render-time ref writes are forbidden), so a microtask
+  // settling between commit and the passive flush still reads the prior
+  // value — the fresh-round reset below backstops it within the same
+  // flush; the ref narrows the transient, it is not an absolute guarantee.
   const requestRef = useRef(request);
   useEffect(() => { requestRef.current = request; }, [request]);
   // The last request object this card's latch was aligned to: a fresh read
   // landing a NEW object (every read constructs one) means a new round —
   // reset the latch and the countdown so the surviving same-token instance
   // offers the successor round's controls without a remount. Gated on
-  // !decisionPending: a read landing mid-decision (the missing-binding
-  // refresh) must not churn the latch; the reset RETRIES when the pending
-  // guard clears (a fresh Pending read is server evidence the round is
-  // decidable; the next dispatch forwards the current token regardless).
+  // !decisionPending (a read landing mid-decision — the missing-binding
+  // refresh — must not churn the latch; the reset RETRIES when the pending
+  // guard clears) and on a card-local dispatch marker (the click-to-dispatch
+  // microtask window: submitted is already latched synchronously while the
+  // owner's pending set has not flipped yet) and on the read reporting
+  // Pending (a DECIDED fresh read is not server evidence the round is
+  // decidable — the resolution path governs those; the gate does not
+  // consume the alignment so a later Pending round still resets).
   const lastSeenRequestRef = useRef(request);
-  useEffect(() => {
-    if (request === lastSeenRequestRef.current) return;
-    if (decisionPending) return;
-    lastSeenRequestRef.current = request;
-    setTimeRemaining(new Date(request.requiredBy).getTime() - Date.now());
-    setSubmitted(false);
-  }, [request, decisionPending]);
+  const dispatchInFlightRef = useRef(false);
   // Decision-neutral default: this single field feeds *either* onApprove or
   // onDecline (whichever button gets clicked), so it must never presuppose
   // which one that'll be. A prior version defaulted to `Approved by
@@ -97,6 +97,19 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   // "Rejected by X: Approved by X"). Confirmed live against a real cluster,
   // 2026-08-10 (kubernaut #2061/#2064 decline-path re-validation).
   const [reason, setReason] = useState(() => `Reviewed by ${userName || "operator"}`);
+  useEffect(() => {
+    if (request === lastSeenRequestRef.current) return;
+    if (decisionPending || dispatchInFlightRef.current) return;
+    if (request.decision !== undefined && request.decision !== "Pending") return;
+    lastSeenRequestRef.current = request;
+    setTimeRemaining(new Date(request.requiredBy).getTime() - Date.now());
+    setSubmitted(false);
+    // Parity with the remount path: a new-token round resets the reason
+    // (the card key changes); a same-token round surviving this instance
+    // must not carry the operator's prior-round text into the successor
+    // round's audit trail.
+    setReason(`Reviewed by ${userName || "operator"}`);
+  }, [request, decisionPending, userName]);
 
   // Follow-up to CodeRabbit 4973276697 (approval sibling): latch
   // optimistically (double-submit guard alongside the owner-held
@@ -115,11 +128,13 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   const submitDecision = (dispatch: (reason: string) => ApprovalAcceptance) => {
     if (decisionPending) return;
     setSubmitted(true);
+    dispatchInFlightRef.current = true;
     // 4982606515: releasing the latch must recalculate the deadline FIRST
     // — while submitted, the countdown interval is paused, so timeRemaining
     // holds a stale positive value and an EXPIRED request would briefly
     // re-enable both buttons until the next tick.
     const releaseLatch = () => {
+      dispatchInFlightRef.current = false;
       setTimeRemaining(new Date(requestRef.current.requiredBy).getTime() - Date.now());
       setSubmitted(false);
     };
@@ -128,7 +143,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
     // handler instead of propagating out of the click and stranding the
     // latch (round-5 review).
     Promise.resolve().then(() => dispatch(reason)).then(
-      (accepted) => { if (accepted === false) releaseLatch(); },
+      (accepted) => { if (accepted === false) releaseLatch(); else dispatchInFlightRef.current = false; },
       () => releaseLatch(),
     );
   };

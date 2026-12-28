@@ -2163,7 +2163,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // requiredByMs overrides the deadline per call (the expiry-window cell).
   // Flat wire shape (the pinned kubernaut_get_approval_request DTO): the
   // request's decision state travels in the top-level `decision` field.
-  const requiredByFrozenRef = { value: new Date(Date.now() + 300_000).toISOString() };
+  const requiredByFrozenRef = { value: undefined as string | undefined };
   const pendingBindingRead = (token: string, requiredByMs?: number) => ({
     result: {
       content: [{ type: "text", text: JSON.stringify({
@@ -2175,7 +2175,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         confidence_level: "High",
         required_by: requiredByMs !== undefined
           ? new Date(Date.now() + requiredByMs).toISOString()
-          : requiredByFrozenRef.value,
+          : (requiredByFrozenRef.value ??= new Date(Date.now() + 300_000).toISOString()),
         decision: "Pending",
         decided_by: "",
       }) }],
