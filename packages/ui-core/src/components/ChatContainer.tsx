@@ -1816,13 +1816,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // (the 4962342051 RAR-scoped retained-marker contract). Round CHANGED (a
   // fresh same-RAR read landed inside the response's latency window):
   // stamp ONLY the dispatch-time marker, and only when it is no longer the
-  // newest matching marker (a later-turn re-arm minted a round-2 marker —
-  // round 1's marker keeps its own resolution). When the captured marker
+  // newest matching marker (a later-turn re-arm minted a fresh-round marker —
+  // the prior round's marker keeps its own resolution). When the captured marker
   // IS still the newest (same-turn re-arm converged onto the shared
   // marker), skip entirely — a fresh READ defines a new round, so an older
   // round's response never resolves the newer round's marker. Residual: a
-  // round-2 marker minted by the SERVER-PUSH path (useChat's
-  // approval_request artifact) before any round-2 read lands is still
+  // fresh-round marker minted by the SERVER-PUSH path (useChat's
+  // approval_request artifact) before any fresh-round read lands is still
   // stamped by an unchanged-round response; the card self-heals via
   // fresh-read precedence when the read freezes the stamped resolution.
   const stampRoundGuardedResolution = useCallback((rarName: string, round: number, markerId: string | undefined, resolution: ApprovalResolution): boolean => {
@@ -1845,12 +1845,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
       // markerId is always defined at dispatch (a dispatch requires a
       // rendered card, whose read wrote the marker); the guard keeps the
-      // no-op intentional and allocation-free.
+      // no-op intentional and allocation-free. The id-keyed stamp also
+      // re-checks the ref: a different RAR's read can REWRITE the captured
+      // message's approvalRef (the CR#6 different-RAR marker rewrite), and
+      // this RAR's resolution must never land on that message.
       if (markerId === undefined) return prev;
       const newestIdx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
       if (newestIdx === -1 || prev[newestIdx].id === markerId) return prev;
       return prev.map((msg) =>
-        msg.id === markerId
+        msg.id === markerId && msg.approvalRef?.ref === rarName
           ? { ...msg, approvalResolution: resolution }
           : msg,
       );
@@ -1883,10 +1886,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // The ACCEPTANCE signal is
       // round-guarded too — `false` releases the card's `submitted` latch,
       // and a stale round's success must release it: a same-token re-arm
-      // (ApprovalCard's key name:reviewToken unchanged) keeps the round-1
-      // instance alive into round 2, where a held latch would block the
-      // fresh round with no healing path. The decision DID record
-      // server-side; the latch, not the record, is what false releases.
+      // (the ApprovalCard key name:reviewToken is unchanged) keeps the
+      // prior-round instance alive into the re-arm, where a held latch
+      // would block the fresh round with no healing path. The decision DID
+      // record server-side; the latch, not the record, is what false
+      // releases.
       // Like the decline flip, this acceptance signal uses the CALL-TIME
       // derivation while the stamp re-derives inside the deferred updater —
       // the two can diverge in the deferred window (the DD's named

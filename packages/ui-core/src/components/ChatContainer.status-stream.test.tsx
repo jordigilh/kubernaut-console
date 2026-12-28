@@ -2191,7 +2191,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     let holdingReads = false;
     let heldResolve: ((v: ReturnType<typeof pendingBindingRead>) => void) | undefined;
     let heldFault: Error | undefined;
-    mockCallMcpTool.mockImplementation((toolName: string) => {
+    mockCallMcpTool.mockImplementation((toolName: string, args?: { decision?: string }) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
         if (holdingReads) {
@@ -2206,7 +2206,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (toolName === "kubernaut_approve") {
         approveSeq += 1;
         if (approveSeq === 1) return new Promise((resolve) => { resolveRound1 = resolve; });
-        return Promise.resolve({ result: { status: "approved" } });
+        // Echo the decision (realistic wire shape for both branches).
+        return Promise.resolve({ result: { status: args?.decision === "Rejected" ? "rejected" : "approved" } });
       }
       return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
     });
@@ -2265,9 +2266,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   }
 
   // Approval-round discriminator. The re-arm's fresh Pending read
-  // lands INSIDE the round-1 decision's latency window; the late round-1
-  // response must never resolve the re-armed round-2 card (the stamping is
-  // guarded on the round the decision was dispatched for).
+  // lands INSIDE the prior round's decision latency window; the late
+  // prior-round response must never resolve the re-armed round's card (the
+  // stamping is guarded on the round the decision was dispatched for).
   it("UT-CONSOLE-475-001: a late round-1 Approve response never resolves the re-armed round-2 card", async () => {
     // Control objectives: AC-12 (the approval journey stays completable),
     // SOC2 CC6.1.
@@ -2319,7 +2320,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // captured snapshot would freeze before the re-armed-round dispatch lands.
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
     expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
-    // The round-2 marker's resolution is the success handler's OWN product —
+    // The re-armed round's marker resolution is the success handler's OWN product —
     // the buttons-disabled state alone is also satisfied by the in-flight
     // latch.
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
@@ -2329,7 +2330,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
   // Decline sibling: the decline success handler carries the same round guard,
   // and its LOCAL phase flip (setCurrentPhase("failed")) must not fail the
-  // round-2 conversation — a same-name re-arm is the SAME investigation, so
+  // re-armed round's conversation — a same-name re-arm is the SAME investigation, so
   // the sameInvestigation fence does not cover it. The re-armed round's OWN decline
   // (the fresh, round-current flip) fires legitimately at the tail.
   it("UT-CONSOLE-475-002: a late round-1 Decline response keeps the round-2 card decidable and never fails round 2", async () => {
@@ -2384,20 +2385,20 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // captured snapshot would freeze before the re-armed-round dispatch lands.
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
     expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v2:${"aa".repeat(32)}` });
-    // The round-2 marker's resolution is the success handler's OWN product.
+    // The re-armed round's marker resolution is the success handler's OWN product.
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected");
-    // The FRESH round-2 decline's own phase flip FIRES — pin the positive,
+    // The FRESH re-arm decline's own phase flip FIRES — pin the positive,
     // not just the stale-flip suppression.
     await waitFor(() => expect(screen.getByText("Failed")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled());
   });
 
   // Changed-round marker split: a LATER-TURN re-arm mints a
-  // round-2 marker on the new turn's message. The late round-1 response
-  // stamps ONLY the round-1 marker (it keeps its own resolution); the
-  // round-2 marker stays unstamped so the card pairs with a Pending
-  // marker and stays decidable.
+  // fresh-round marker on the new turn's message. The late prior-round
+  // response stamps ONLY the prior-round marker (it keeps its own
+  // resolution); the fresh-round marker stays unstamped so the card pairs
+  // with a Pending marker and stays decidable.
   it("UT-CONSOLE-475-003: a late round-1 response stamps only its own marker when the re-arm minted a round-2 marker", async () => {
     // Control objectives: AC-12.
     const h = wireRoundDiscriminatorHarness();
@@ -2521,11 +2522,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   });
 
   // A SAME-TOKEN re-arm — the card's
-  // name:reviewToken key is unchanged, so the round-1 card INSTANCE
-  // survives into round 2. The stale round's success must RELEASE the
+  // name:reviewToken key is unchanged, so the prior-round card INSTANCE
+  // survives into the re-arm. The stale round's success must RELEASE the
   // surviving instance's submitted latch (the round-guarded acceptance
-  // signal); a `true` acceptance would hold it and block round 2 with no
-  // healing path (the adjudicated same-token window).
+  // signal); a `true` acceptance would hold it and block the fresh round
+  // with no healing path (the adjudicated same-token window).
   it("UT-CONSOLE-475-005: a same-token re-arm's late round-1 success releases the surviving card instance's latch", async () => {
     // Control objectives: AC-12 (the approval journey stays completable),
     // SOC2 CC6.1.
@@ -2585,16 +2586,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // deferred window. The DD previously claimed this shape is "covered by
   // the same updater re-derivation (one code path)" — EMPIRICALLY FALSE.
   //
-  // MECHANISM: at stamp-updater run time the round-2 marker has NOT been
+  // MECHANISM: at stamp-updater run time the fresh-round marker has NOT been
   // minted yet (the read's mint is itself a DEFERRED updater queued BEHIND
-  // the stamp), so the transcript still shows the round-1 marker as the
+  // the stamp), so the transcript still shows the prior-round marker as the
   // newest matching marker and the guard takes the "captured marker is
-  // still newest" SKIP branch — round 1's OWN marker never receives its
+  // still newest" SKIP branch — the prior round's OWN marker never receives its
   // resolution. The skip branch is LOAD-BEARING for the same-turn case
   // (stamping there would re-fire the approval-round defect — verified by
   // the plan review), so this interleaving is an ACCEPTED RESIDUAL (DD
   // residuals: "distinct-marker deferred window"): the transcript RECORD
-  // for round 1
+  // for the prior round
   // is timing-dependent; the server-side record is authoritative. These
   // assertions PIN the residual behavior so any change to it surfaces.
   it("UT-CONSOLE-475-101: the distinct-marker deferred window drops round 1's transcript record (pinned residual)", async () => {
@@ -2610,7 +2611,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
     });
 
-    // A LATER TURN mints a fresh round-2 marker on the turn-2 message.
+    // A LATER TURN mints a fresh-round marker on the turn-2 message.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(600);
     });
