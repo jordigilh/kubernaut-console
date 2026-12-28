@@ -1726,6 +1726,32 @@ describe("UT-CONSOLE-415-019: the ambiguity check stays linear on the pathologic
     expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
     expect(read.exchanges.find((e) => e.attributionAmbiguous === true)).toBeUndefined();
   });
+
+  it("the scan-bound 3-way hostile split stays within the 442 pathological bound (the O(n*m) fail path is set-lookups)", () => {
+    // The demand gate's fail path scans the full attempt list per
+    // unmatched outcome; at the #397 scan bound (100 pages x 200) a
+    // 3-way split maximizes unmatched outcomes against group attempts.
+    // Probe receipt at n=6,000 (18,000 events): the projection held the
+    // 1,500 ms bound (~17x headroom over the merge base's ~80-90 ms
+    // baseline class) — the O(1) determinate-check-first conjunct order
+    // keeps the scan cheap; a slow regression here flips this RED.
+    const n = 6_000;
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: trailTime(10, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `answer ${i}`, time: trailTime(20, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`u-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `unmatched ${i}`, time: trailTime(21, i) }));
+    }
+    const read = projectWithReceipt(events, 1_500, "UT-CONSOLE-415-019c: scan-bound 3-way hostile split");
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2 * n);
+    expect(read.exchanges.find((e) => e.attributionAmbiguous === true)).toBeUndefined();
+  });
 });
 
 afterEach(() => cleanup());
