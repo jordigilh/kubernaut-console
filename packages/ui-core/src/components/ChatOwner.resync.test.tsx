@@ -682,9 +682,14 @@ it("IT-CONSOLE-425-007: the incomplete note survives remounts — a truncated me
   // Mount 2: the floor advanced past the cut; the read returns ONLY the
   // already-known event as COMPLETE — the honest zero-delta "applied"
   // outcome — yet the note STILL renders from the persisted marker.
+  // Mount 1's fetches are cleared first: mount 1 issues TWO reads of its
+  // own under the backward walk (the truncated page walks once, the stub
+  // re-serves it, the no-progress guard fails the walk), so the REMOUNT's
+  // read is pinned by a RELATIVE count, not the accumulated total.
+  fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "complete", events: [apiEvent({ message_id: "mid-gap", text: "genuinely new turn" })] }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   expect(screen.getByText("genuinely new turn")).toBeInTheDocument();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
