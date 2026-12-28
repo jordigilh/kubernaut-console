@@ -54,6 +54,11 @@ function renderChat() {
 }
 
 describe("Chat presentation — Banner Status Stream Separation", () => {
+  // Held-fault registry (describe scope): the harness records a fault when
+  // its flow breaks; the accessors rethrow lazily, and this registry makes
+  // the fault DETERMINISTIC — the afterEach rethrows it even when a cell's
+  // assertions are all DOM-based and never touch an accessor.
+  const heldFaultRegistry: Error[] = [];
   beforeEach(() => {
     sessionStorage.clear();
     _resetSession();
@@ -61,6 +66,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Per-test deadline freeze: each test's first read captures its own
     // required_by against THIS test's fake clock.
     requiredByFrozenRef.value = undefined;
+    heldFaultRegistry.length = 0;
     mockStreamA2A.mockReset();
     mockSubscribeStatus.mockReset();
     mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
@@ -68,6 +74,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    if (heldFaultRegistry.length > 0) throw heldFaultRegistry[0];
   });
 
   function emitRRFromChatStream(opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) {
@@ -2212,6 +2219,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         if (holdingReads) {
           if (heldResolve) {
             heldFault = new Error("a second read arrived while one is already held — the harness holds one read at a time");
+            heldFaultRegistry.push(heldFault);
             return Promise.resolve(pendingBindingRead(readToken()));
           }
           return new Promise((resolve) => { heldResolve = resolve; });
