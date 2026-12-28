@@ -169,6 +169,16 @@ const isQuestionText = (question: string | undefined): question is string =>
   question !== undefined && question !== "";
 
 /**
+ * True for an outcome row the group-ambiguity post-pass collects as
+ * UNMATCHED TEXT EVIDENCE: it paired no query, carries no exchange-id
+ * link (determinate or fail-closed rows are never collected), and its
+ * question is nonempty text. Both outcome arms key on it — the
+ * collection sites cannot drift apart.
+ */
+const isUnmatchedTextOutcome = (event: AuditEventRecord): boolean =>
+  exchangeIdOf(event) === undefined && isQuestionText(event.question);
+
+/**
  * The exchange's rendered question. An outcome's "" question is the
  * preserved anomaly, not the text that was asked — the paired query's text
  * wins; an unpaired outcome keeps its own "" so the anomaly renders named
@@ -609,7 +619,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // drift.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
-      else if (exchangeIdOf(event) === undefined && isQuestionText(event.question)) unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
+      else if (isUnmatchedTextOutcome(event)) unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
       exchanges.push({
         question,
         answer: event.answer,
@@ -638,7 +648,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // discipline the answer branch already follows).
       const resolvedReason = event.refusalReason ?? event.reason;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
-      else if (exchangeIdOf(event) === undefined && isQuestionText(event.question)) unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
+      else if (isUnmatchedTextOutcome(event)) unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
       exchanges.push({
         question: exchangeQuestionOf(event.question, query?.question),
         refused: true,
