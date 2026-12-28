@@ -784,9 +784,9 @@ describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser 
   });
 });
 
-// #415 (docs/tests/415/IMPLEMENTATION_PLAN.md §1): the empty-string
-// boundary arms the round-3/round-4 pair oscillated over, pinned together —
-// "" is a preserved record anomaly; null/undefined stay honestly absent.
+// The empty-string boundary arms (ruling: docs/tests/415/IMPLEMENTATION_
+// PLAN.md §1), pinned together — "" is a preserved record anomaly;
+// null/undefined stay honestly absent.
 // Control objectives: FedRAMP AU-2/AU-3, SI-10; OWASP ASVS V5.1.
 describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved, null/undefined absent", () => {
   it("maps a followup row with question \"\", answer null, context_as_of \"\" onto preserved-\"\"/absent-null fields", async () => {
@@ -826,8 +826,8 @@ describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved,
     expect(read.lifecycle?.events[1]).toMatchObject({ id: "evt-fu-omitted", question: "" });
     expect(read.lifecycle?.events[1].answer).toBeUndefined();
     expect(read.lifecycle?.events[1].contextAsOf).toBeUndefined();
-    // Ensemble r4 (run4): every column the omitted row drops is asserted
-    // absent — the row cannot pass on a partial mapping defect.
+    // Every column the omitted row drops is asserted absent — the row
+    // cannot pass on a partial mapping defect.
     expect(read.lifecycle?.events[1].mcpSessionId).toBeUndefined();
   });
 });

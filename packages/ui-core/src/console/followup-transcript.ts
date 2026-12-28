@@ -53,7 +53,7 @@ export interface FollowupExchange {
   refused?: boolean;
   refusalReason?: string;
   /**
-   * #415: true when the RESOLVED refusal reason (refusal_reason, falling
+   * True when the RESOLVED refusal reason (refusal_reason, falling
    * back to the generic reason column) is "" — the preserved record
    * anomaly, flagged (mirroring answerEmptyOnRecord), never silently
    * degraded to the generic outside-context prose.
@@ -143,7 +143,7 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
 };
 
 /**
- * #415: the exchange's rendered question. An outcome's "" question is the
+ * The exchange's rendered question. An outcome's "" question is the
  * preserved anomaly, not the text that was asked — the paired query's text
  * wins; an unpaired outcome keeps its own "" so the anomaly renders named
  * (audit-screen.tsx), never masked as absent.
@@ -545,8 +545,8 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (query !== undefined) consumedQueries.add(query.id);
       return { query, pairedById: query !== undefined };
     }
-    // #415 (round-4 medium, sigs c4a74513/010e2e11): an outcome's ""
-    // question is the PRESERVED record anomaly, never carried text — the
+    // An outcome's "" question is the PRESERVED record anomaly, never
+    // carried text — the
     // exact-match arm gated on "" refused the query's real text and
     // fabricated a phantom answerNotRecorded while the answer sat
     // orphaned. "" pairs by the chronological rule, exactly like an
@@ -566,7 +566,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // question text is self-contained — it must not consume an unrelated
       // query row (a pending earlier question would otherwise be silently
       // answered by it and render as unanswered). Only an outcome WITHOUT
-      // question TEXT — absent, or the #415 "" anomaly (see
+      // question TEXT — absent, or the "" anomaly (see
       // resolveOutcomeQuery) — pairs with a recorded query. Round-12:
       // whatever it consumes feeds the group-ambiguity accounting below.
       const { query, pairedById } = resolveOutcomeQuery(event);
@@ -598,22 +598,21 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // Grounded round-11 (O1): the same one-home hoist as the answer
       // branch — no triple re-evaluation, no non-null assertions.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
-      // #415 (delta review, finding 1): hoisted ONCE — the field and the
-      // flag below read the same resolved expression, so the flag ⟺
-      // refusalReason === "" invariant cannot drift apart by a future
-      // single-operand edit (the round-11 O1 discipline).
+      // Hoisted ONCE — the field and the flag below read the same resolved
+      // expression, so the flag ⟺ refusalReason === "" invariant cannot
+      // drift apart by a future single-operand edit (the one-home hoist
+      // discipline the answer branch already follows).
       const resolvedReason = event.refusalReason ?? event.reason;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
       exchanges.push({
         question: exchangeQuestionOf(event.question, query?.question),
         refused: true,
         refusalReason: resolvedReason,
-        // #415 (round-4 low, sig 16fe66d5): the answer arm's
-        // empty-flagging, mirrored — a resolved-empty refusal reason is a
-        // named record anomaly, never silently degraded to the
-        // outside-context prose. The flag keys on the RESOLVED value so
-        // the reason-"" fallback shape cannot split flag from prose
-        // (adversarial round 0, finding 2).
+        // The answer arm's empty-flagging, mirrored — a resolved-empty
+        // refusal reason is a named record anomaly, never silently
+        // degraded to the outside-context prose. The flag keys on the
+        // RESOLVED value so the reason-"" fallback shape cannot split
+        // flag from prose.
         ...(resolvedReason === "" ? { refusalReasonEmptyOnRecord: true as const } : {}),
         contextAsOf: event.contextAsOf,
         mcpSessionId: session,
@@ -664,10 +663,10 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // (outcome without its own question text, paired by the round-2
   // chronological-precedence rule) does not count toward a text group's
   // demand — its pairing is itself the guess the flag exists to disclose;
-  // counting it would bake the guess in and suppress the flag. (#415
-  // extends the non-demand class to ""-question consumers of
-  // different-text groups — the full rule lives at the demand condition
-  // below.) Round-13:
+  // counting it would bake the guess in and suppress the flag. (The
+  // non-demand class also covers ""-question consumers of different-text
+  // groups — the full rule lives at the demand condition below.)
+  // Round-13:
   // its exchange flags only when more than one group attempt precedes it
   // (per-exchange rule; P15's single-attempt textless consumer is
   // temporally forced and stays unflagged).
@@ -727,7 +726,7 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // the exact link, so it is never ambiguity and never counts as text
       // group demand (counting it would suppress the flag for the remaining
       // genuinely ambiguous attempts).
-      // Defect 2 + #415 (adversarial round 0, finding 1): demand requires
+      // Defect 2 composed with the empty-string rule: demand requires
       // the consumer's question text to EQUAL the consumed attempt's — a
       // textless (undefined) consumer and a ""-question consumer of a
       // different-text group are both the never-demand P18

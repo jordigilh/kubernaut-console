@@ -330,8 +330,8 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
           : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
       );
     case "refused": {
-      // Grounded round-5 + #415: the projection flags the resolved-empty
-      // refusal reason (refusalReasonEmptyOnRecord — the answer arm's
+      // The projection flags the resolved-empty refusal reason
+      // (refusalReasonEmptyOnRecord — the answer arm's
       // answerEmptyOnRecord mirrored); the ladder consumes the typed flag
       // (flag ⟺ refusalReason === "" on the exchange), never re-deriving
       // emptiness from the string.

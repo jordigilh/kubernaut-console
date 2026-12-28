@@ -1235,15 +1235,15 @@ describe("UT-CONSOLE-442-003: all-FIFO trail at the scan bound pairs linearly �
   });
 });
 
-// #415 (docs/tests/415/IMPLEMENTATION_PLAN.md): the empty-string payload
-// ruling — "" is a preserved record anomaly consumed by name; presence,
-// emptiness and demand are separate rules (plan §1). Control objectives:
+// The empty-string payload ruling (docs/tests/415/IMPLEMENTATION_PLAN.md):
+// "" is a preserved record anomaly consumed by name; presence, emptiness
+// and demand are separate rules (plan §1). Control objectives:
 // FedRAMP AU-2/AU-3, AC-6, SI-10; SOC2 CC7.2; OWASP ASVS V5.1.
 
 describe("UT-CONSOLE-415-002: an outcome's \"\" question is not carried text — it pairs chronologically, and the query's text wins (AU-2/AU-3)", () => {
   it("a \"\"-question answer pairs its real-text query: one exchange, the asked question, no fabricated answerNotRecorded", () => {
-    // Defect (round-4 medium, sigs c4a74513/010e2e11): the text-match arm
-    // gated pairing on requireQuestionText "" and refused the query's real
+    // Pre-fix defect: the text-match arm gated pairing on
+    // requireQuestionText "" and refused the query's real
     // text — the answered question rendered unanswered and the exchange's
     // question masqueraded as the carried "".
     const read = projectFollowupTranscript([
@@ -1264,8 +1264,8 @@ describe("UT-CONSOLE-415-002: an outcome's \"\" question is not carried text —
 
 describe("UT-CONSOLE-415-003: the refusal arm mirrors the pairing fix and flags its empty reason (AC-6)", () => {
   it("a \"\"-question refusal with refusal_reason \"\" pairs its query and carries refusalReasonEmptyOnRecord", () => {
-    // Defect (round-4 low, sig 16fe66d5): the refusal arm had no
-    // empty-reason flag — asymmetric with answerEmptyOnRecord — and the
+    // Pre-fix defect: the refusal arm had no empty-reason flag —
+    // asymmetric with answerEmptyOnRecord — and the
     // "" question broke pairing exactly like the answer arm's.
     const read = projectFollowupTranscript([
       followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:00:00Z" }),
@@ -1329,7 +1329,7 @@ describe("UT-CONSOLE-415-005: the refusal-empty prose survives the flag-driven r
 
 describe("UT-CONSOLE-415-006: demand requires text equality — a \"\"-question outcome never suppresses another consumer's disclosure (AU-2/AU-3)", () => {
   it("the balanced group: a-blank pairs chronologically, a-real text-matches, both exchanges flag, nothing renders unanswered", () => {
-    // Adversarial round 0, finding 1's trace: presence-based demand let
+    // The balanced-group trace: presence-based demand let
     // a-blank count as a "what changed?" consumer (2 attempts ≤ 2
     // consumers) and silently suppressed the ambiguity flags this trail
     // fires today. Under the equality rule a-blank is not demand; the
@@ -1377,8 +1377,8 @@ describe("UT-CONSOLE-415-007: the P18-mirror residual — a \"\"-question outcom
 
 describe("UT-CONSOLE-415-008: the flag keys on the resolved value — reason \"\" with refusal_reason absent flags and renders the empty-reason prose (AC-6)", () => {
   it("projects and renders the reason-\"\" fallback shape", () => {
-    // Adversarial round 0, finding 2: a raw-column flag would leave this
-    // shape unflagged and flip the prose to the outside-context line.
+    // A raw-column flag would leave this shape unflagged and flip the
+    // prose to the outside-context line.
     const events = [
       followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: undefined, reason: "" }),
     ];
@@ -1415,8 +1415,8 @@ describe("UT-CONSOLE-415-009: whitespace-only question text stays server-owned t
 
 describe("UT-CONSOLE-415-010: the exchange-id arm's \"\"-question outcome — the linked query's text wins", () => {
   it("an id-paired outcome carrying question \"\" renders its linked query's text, never the masqueraded \"\"", () => {
-    // Ensemble r4 (run1): the id-paired arm also flows through
-    // exchangeQuestionOf — pre-#415 it rendered event.question ?? query
+    // The id-paired arm also flows through exchangeQuestionOf — the
+    // former derivation rendered event.question ?? query
     // (the "" masquerade); pinned so the arm cannot regress.
     const read = projectFollowupTranscript([
       followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "linked question", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-Q" }),
