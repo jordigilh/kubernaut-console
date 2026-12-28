@@ -523,10 +523,15 @@ function rekeyStoreAfterRotation(
               messages,
               draft,
               phase: persistState.phaseRef.current,
-              // Explicit true/false — the automatic rotation carries
-              // the marker with the retained transcript; the explicit clear
-              // has already reset the ref, so its successor drops it.
-              historyIncomplete: persistState.historyIncompleteRef.current,
+              // Explicit true/false when a restore exists — the automatic
+              // rotation carries the marker with the retained transcript;
+              // the explicit clear has already reset the ref, so its
+              // successor drops it. The SAME no-restore guard as the
+              // message-change save and the container flush: without a
+              // restored snapshot the ref is meaningless (seeds false), so
+              // the save omits and the store carries — uniform convention,
+              // one authority.
+              historyIncomplete: history.restored ? persistState.historyIncompleteRef.current : undefined,
               // Round 18: carry the M-6 markers across the rotation.
               ...(carriedMarkers.length > 0 ? { abandonmentCancelledRrIds: carriedMarkers } : {}),
             });

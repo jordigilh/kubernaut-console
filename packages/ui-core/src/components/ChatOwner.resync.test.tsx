@@ -910,9 +910,11 @@ it("IT-CONSOLE-402-034: a restored conversation already at the cap appends NOTHI
 
 /** A transcript server sequenced by CURSOR-READ COUNT since the last
  * mockClear: the first read answers pages[0]; the Nth cursor read answers
- * pages[N]. An over-fetch past the provided pages FAILS LOUDLY — a walk
- * regression that ignores the page cap must not be masked by silently
- * repeating the last page. */
+ * pages[N]. An over-fetch past the provided pages THROWS — the adapter
+ * maps the throw to a transport failure (stderr) and the walk degrades,
+ * so the cell's exact-count assertions are the LOUD failure: a walk
+ * regression that over-fetches fails the count bound, not silently
+ * passes on a repeated last page. */
 const walkServer = (pages: Array<(url: string) => Response | Promise<Response>>) =>
   transcriptRouteStub((_id, url) => {
     const isCursorRead = /[?&]cursor=/.test(url);

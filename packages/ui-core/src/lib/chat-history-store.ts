@@ -1814,9 +1814,10 @@ export interface ChatHistorySaveInput {
   /**
    * The gap marker. `true` persists it, `false` clears it, and
    * `undefined` CARRIES FORWARD the same conversation's stored value (the
-   * M-6 rule — an omitting producer must never drop the marker; both
-   * current producers pass explicitly when a restore exists and omit
-   * otherwise, so the carry is exercised directly by the store cells).
+   * M-6 rule — an omitting producer must never drop the marker). All three
+   * producers (the message-change save, the container flush, and the
+   * rotation re-save) pass explicitly when a restore exists and omit
+   * otherwise; the carry is exercised directly by the store cells.
    */
   historyIncomplete?: boolean;
   /**
