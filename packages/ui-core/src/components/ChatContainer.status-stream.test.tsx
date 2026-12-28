@@ -2462,9 +2462,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // distinguish direction — both markers share the testid/strings. The
     // turn-1 marker renders FIRST: it must be the resolved one; the
     // turn-2 marker (later in the DOM) stays pending.
-    const resolved = screen.getByTestId("approval-ref-resolution");
+    const resolved = await waitFor(() => screen.getByTestId("approval-ref-resolution"));
     expect(resolved.textContent).toContain("Approved");
-    const pending = screen.getByText("Approval requested");
+    const pending = await waitFor(() => screen.getByText("Approval requested"));
     expect(resolved.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
@@ -2584,9 +2584,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
-    // Pin BOTH dispatches' full wire shapes (the same-token cell: both
-    // rounds carry the identical v1 token — the decision value is the
-    // discriminator).
+    // Pin BOTH dispatches' wire shapes: in this same-token cell both rounds
+    // carry the identical v1 token — the ROUND MAP (not the wire shape)
+    // discriminates the rounds; these pins catch a wrong binding or
+    // decision value.
     expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
     expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
