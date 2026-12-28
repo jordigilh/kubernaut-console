@@ -101,8 +101,12 @@ export function compareTimeFractions(a: string, b: string): number {
  * normalized milliseconds first (the finite-parse half of the predicate
  * runs on the normalized value — parsing raw would reintroduce the
  * engine-dependence the predicate disclaims), then the digit-wise
- * fraction for sub-millisecond ties (Date.parse truncates fractions to
- * whole milliseconds). PRECONDITION: both values passed the predicate
+ * fraction for sub-millisecond ties. On V8 the fraction is TRUNCATED to
+ * whole milliseconds (.0001 and .0009 parse equal); the spec does not
+ * pin truncation vs rounding — the comparator is exact under either
+ * (distinct whole-ms values order by ms; same-ms values fall to the
+ * digit-wise fraction compare, exact regardless of how the engine
+ * collapsed them). PRECONDITION: both values passed the predicate
  * (finite parse guaranteed); the chat-bridge consumers enforce it via
  * the pair predicate before any comparison.
  */
