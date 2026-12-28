@@ -3,7 +3,7 @@ import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent, type SessionTranscriptRead } from "../console/session-transcript-read";
-import { isValidRFC3339Timestamp, normalizeRFC3339, compareTimeFractions } from "../lib/rfc3339";
+import { compareRFC3339, compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { CHAT_HISTORY_MAX_MESSAGES } from "../lib/chat-history-store";
 import { AuthContext } from "../providers/auth";
@@ -719,7 +719,9 @@ function truncatedOutcome(result: { completeness?: "complete" | "truncated" }, e
  * (CodeRabbit): Date.parse collapses fractions to whole milliseconds, so
  * 10:00:00.0001Z and 10:00:00.0009Z compare EQUAL at the ms — the
  * fraction-aware compare below orders them correctly; the messageId
- * tie-break runs ONLY for instants equal at full precision. */
+ * tie-break runs ONLY for instants equal at full precision. The fraction
+ * compare is the shared lib/rfc3339 definition (the store's floor anchor
+ * consumes the same discipline). */
 function compareTranscriptEvents(a: SessionTranscriptEvent, b: SessionTranscriptEvent): number {
   if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
   const fractionOrder = compareTimeFractions(a.time, b.time);
@@ -2572,9 +2574,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // spec's SessionEvent carries no rr_id/phase to key a merge).
         const exact = restored.stitchingProvenance === "bridge";
         let after: string | undefined;
-        let floorMs = Number.NEGATIVE_INFINITY;
+        let floor: string | undefined;
         if (exact) {
-          let floor: string | undefined;
           for (const m of restored.messages) {
             // Parsed-time comparison, FRACTION-AWARE (CodeRabbit sweep):
             // Date.parse collapses sub-millisecond fractions, so two
@@ -2591,7 +2592,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // engine-dependence the predicate disclaims.
             const ms = Date.parse(normalizeRFC3339(m.serverTime));
             if (!Number.isFinite(ms)) continue;
-            if (ms > floorMs || (ms === floorMs && floor !== undefined && compareTimeFractions(m.serverTime, floor) > 0)) { floorMs = ms; floor = m.serverTime; }
+            if (floor === undefined || compareRFC3339(m.serverTime, floor) > 0) { floor = m.serverTime; }
           }
           // Second-layer defense: the load-side stamping cross-check already
           // rejects a stamped snapshot without a complete bridge pair
@@ -2614,14 +2615,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // computed PAST the checkpoint means a later stamp buried the
           // capped gap (the withheld events are no longer re-fetchable at
           // this floor): set the sticky marker and retire the checkpoint.
-          // Fraction-aware (the same convention as the floor compare).
+          // Full-precision via the shared comparator (the same convention
+          // as the floor compare).
           const checkpoint = cappedGapFloorRef.current;
-          if (checkpoint !== null && floor !== undefined) {
-            const checkpointMs = Date.parse(normalizeRFC3339(checkpoint));
-            if (Number.isFinite(checkpointMs) && (floorMs > checkpointMs || (floorMs === checkpointMs && compareTimeFractions(floor, checkpoint) > 0))) {
-              setHistoryIncomplete(true);
-              cappedGapFloorRef.current = null;
-            }
+          if (checkpoint !== null && floor !== undefined && compareRFC3339(floor, checkpoint) > 0) {
+            setHistoryIncomplete(true);
+            cappedGapFloorRef.current = null;
           }
         }
         const baseUrl = configCtx?.backendUrl ?? "";
@@ -2934,12 +2933,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // un-walked remainder below the next floor; the marker is the
         // honest standing note. Gated on the tail NOT being capped (the
         // R7 strip kept the floor — the per-mount note renders instead)
-        // and on the unknown content being truly BURIED: an unknown AT the floor's own time buries nothing —
-        // the inclusive floor re-fetches it next mount; only a
-        // strictly-later unknown (or a pre-change append, which holds no
-        // floor at all) is buried content. The R5 send-interleave
-        // divergence: plan D3.
-        const buriesContent = !exact || unknownOutside.some((ev) => ev.timeMs > floorMs);
+        // and on the unknown content being truly BURIED: an unknown AT
+        // the floor's own INSTANT buries nothing — the inclusive floor
+        // re-fetches it next mount. The compare is FULL PRECISION: a
+        // merged event later only in the sub-millisecond fraction still
+        // advances the next floor (the floor computation is
+        // fraction-aware) past unwalked content between the two, so a
+        // millisecond-only compare would miss that burial. A pre-change
+        // append (no floor at all) is buried content by definition. The
+        // R5 send-interleave divergence: plan D3.
+        const buriesContent = !exact || (floor !== undefined && unknownOutside.some((ev) => compareRFC3339(ev.time, floor) > 0));
         if (walkFailed && !tailCapped && buriesContent) setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must

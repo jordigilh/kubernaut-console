@@ -5,7 +5,7 @@ import type { ChatStorage } from "./session-state";
 // #402: the canonical RFC3339 timestamp shape (gate round: this was the
 // codebase's eighth verbatim copy of the pattern; the sibling-file
 // consolidation is #424-class family debt).
-import { isValidRFC3339Timestamp, normalizeRFC3339, compareTimeFractions } from "./rfc3339";
+import { compareRFC3339, isValidRFC3339Timestamp } from "./rfc3339";
 
 /**
  * Browser-owned, scope-partitioned conversation history store (issue #167).
@@ -466,31 +466,25 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 
 /**
  * Floor anchor: the index of the COMPLETE bridge pair carrying the
- * MAXIMUM serverTime, or -1 when no complete pair exists. ServerTimes
- * are compared on the NORMALIZED parse with the fraction tie-break (the
- * family floor convention); EXACT ties resolve to the LAST in array
- * order — the pre-change anchor rule, deliberately DIFFERENT from
- * useChat's resync floor, which keeps the FIRST exact-tie maximum: the
- * anchor's last-wins preserves the pre-change eviction behavior the
- * UT-425-002/003 cells pin. Computed per trim invocation. A wrong
- * anchor can only LOWER the floor (conservative direction — more events
- * stay re-fetchable), never raise it past a surviving event. The pair
- * predicate's finite-parse half guarantees the normalized parse below
- * is finite — no defensive isFinite skip.
+ * MAXIMUM serverTime as a PARSED INSTANT — normalized milliseconds plus
+ * a digit-wise fraction tie-break (the validation gate deliberately
+ * admits permissive RFC3339 forms — fractional seconds, numeric
+ * offsets, lowercase t/z, space separators — whose raw string order is
+ * not chronological; a mixed-format snapshot must never let a
+ * string-greater-but-earlier pair steal the exemption, or the true
+ * max's eviction orphans keyed events above the surviving floor). Ties
+ * at full precision resolve to the LAST in array order, or -1 when no
+ * complete pair exists. Computed per trim invocation.
  */
 function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
   let anchor = -1;
-  let anchorMs = Number.NEGATIVE_INFINITY;
+  let anchorTime = "";
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]!;
     if (!isCompleteBridgePair(message)) continue;
-    // The NORMALIZED parse (the pair predicate's finite-parse half runs on
-    // the normalized value; parsing raw would reintroduce the
-    // engine-dependence the predicate disclaims).
-    const ms = Date.parse(normalizeRFC3339(message.serverTime!));
-    if (anchor === -1 || ms > anchorMs || (ms === anchorMs && compareTimeFractions(message.serverTime!, messages[anchor]!.serverTime!) >= 0)) {
+    if (anchor === -1 || compareRFC3339(message.serverTime!, anchorTime) >= 0) {
       anchor = i;
-      anchorMs = ms;
+      anchorTime = message.serverTime!;
     }
   }
   return anchor;

@@ -13,9 +13,8 @@ import { buildStreamRequest } from "../lib/a2a-client";
 import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { parseApprovalToolResult } from "../lib/approval-request-dto";
 import { streamA2A } from "../lib/a2a-client";
-import { subscribeRRStatus } from "../lib/a2a-status-client";
-import { callMcpTool } from "../lib/mcp-client";
-import { _resetSession } from "../lib/mcp-client";
+import { subscribeRRStatus, type StatusSubscribeOptions } from "../lib/a2a-status-client";
+import { callMcpTool, type McpResult, _resetSession } from "../lib/mcp-client";
 
 vi.mock("../lib/a2a-client", () => ({
   buildStreamRequest: vi.fn((_text: string) => ({
@@ -54,10 +53,19 @@ function renderChat() {
 }
 
 describe("Chat presentation — Banner Status Stream Separation", () => {
+  // Held-fault registry (describe scope): the harness records a fault when
+  // its flow breaks; the accessors rethrow lazily, and this registry makes
+  // the fault DETERMINISTIC — the afterEach rethrows it even when a cell's
+  // assertions are all DOM-based and never touch an accessor.
+  const heldFaultRegistry: Error[] = [];
   beforeEach(() => {
     sessionStorage.clear();
     _resetSession();
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    // Per-test deadline freeze: each test's first read captures its own
+    // required_by against THIS test's fake clock.
+    requiredByFrozenRef.value = undefined;
+    heldFaultRegistry.length = 0;
     mockStreamA2A.mockReset();
     mockSubscribeStatus.mockReset();
     mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
@@ -65,6 +73,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    // The prefixed rethrow keeps attribution clear: vitest reports afterEach
+    // errors ALONGSIDE the cell's own primary failure (both display), and the
+    // prefix prevents any single-error reporter from misdirecting the debug.
+    if (heldFaultRegistry.length > 0) {
+      // Rethrow the ORIGINAL fault (message prefixed in place) so its stack
+      // trace survives — a wrapped Error would discard it.
+      const fault = heldFaultRegistry[0];
+      fault.message = `Harness flow fault (afterEach): ${fault.message}`;
+      throw fault;
+    }
   });
 
   function emitRRFromChatStream(opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) {
@@ -2086,29 +2104,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-406-047: same-turn re-arm — a fresh PENDING read re-opens the card the prior round's resolution closed", async () => {
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let readSeq = 0;
-    // Flat wire shape (the pinned kubernaut_get_approval_request DTO): the
-    // request's decision state travels in the top-level `decision` field.
-    const pendingRead = (token: string) => ({
-      result: {
-        content: [{ type: "text", text: JSON.stringify({
-          name: "rar-binding",
-          namespace: "kubernaut-system",
-          review_token: token,
-          reason: "Production approval required",
-          confidence: 0.95,
-          confidence_level: "High",
-          required_by: new Date(Date.now() + 300_000).toISOString(),
-          decision: "Pending",
-          decided_by: "",
-        }) }],
-      },
-    });
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
         // Each round returns its OWN token: the re-opened card's decision
         // must bind to the CURRENT round's read, never the stale one.
-        return Promise.resolve(pendingRead(`v${readSeq}:` + "aa".repeat(32)));
+        return Promise.resolve(pendingBindingRead(`v${readSeq}:` + "aa".repeat(32)));
       }
       if (toolName === "kubernaut_approve") return Promise.resolve({ result: { status: "approved" } });
       return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
@@ -2125,12 +2126,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     renderChat();
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "investigate" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      vi.advanceTimersByTime(100);
-    });
+    await sendFromComposer("investigate");
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
     expect(readSeq).toBe(1);
 
@@ -2167,6 +2163,1038 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
     await waitFor(() => expect(approveCalls).toHaveLength(2));
     expect(approveCalls[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
+    // The re-decision's resolution must REPLACE the prior round's on the
+    // shared marker (the dispatched marker is always re-stamped even though
+    // it already carried a resolution): the transcript shows the CURRENT
+    // round's decision and the card closes.
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // Shared read payload for the approval-round cells — every round reports
+  // Pending with its OWN token (v<readSeq>), so a decision must bind to the
+  // CURRENT round's read; the sameToken option deliberately repeats the
+  // prior round's token (the surviving-card-instance window). The default
+  // deadline is frozen at each TEST's first read (reset in the beforeEach —
+  // fake clocks restart per test, so a value frozen in an earlier test
+  // would age against this test's clock). Flat wire shape (the pinned
+  // kubernaut_get_approval_request DTO): the request's decision state
+  // travels in the top-level `decision` field.
+  const requiredByFrozenRef = { value: undefined as string | undefined };
+  const pendingBindingRead = (token: string) => ({
+    result: {
+      content: [{ type: "text", text: JSON.stringify({
+        name: "rar-binding",
+        namespace: "kubernaut-system",
+        review_token: token,
+        reason: "Production approval required",
+        confidence: 0.95,
+        confidence_level: "High",
+        required_by: (requiredByFrozenRef.value ??= new Date(Date.now() + 300_000).toISOString()),
+        decision: "Pending",
+        decided_by: "",
+      }) }],
+    },
+  });
+
+  // Shared harness for the discriminator cells: wires the approval
+  // read/decision mocks, the
+  // chat stream, and the status subscription. The prior round's kubernaut_approve
+  // response is HELD so the re-arm's fresh read lands inside its latency
+  // window (the defect's reachability); resolveRound1 releases it.
+  function wireRoundDiscriminatorHarness(options?: { sameToken?: boolean }) {
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let readSeq = 0;
+    let approveSeq = 0;
+    let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
+    // sameToken: every read repeats the prior-round token — the card's
+    // name:reviewToken key is unchanged, so the card INSTANCE survives the
+    // re-arm (the adjudicated same-token window cell 005 probes).
+    const readToken = () => (options?.sameToken ? `v1:` : `v${readSeq}:`) + "aa".repeat(32);
+    // Read holding: once armed, reads resolve only
+    // via resolveHeldRead until one is released (single-shot — the arming
+    // clears with it); for the deferred-window interleaving. A
+    // second concurrent hold records a FAULT the accessors rethrow (the
+    // component swallows read-path rejections, so a thrown/rejected mock
+    // never reaches the test output; the fault flag does).
+    // resolveHeldRead derives the token at RESOLVE time (the current
+    // readSeq) deliberately: every cell resolves immediately after
+    // waitFor(readSeq()) settles, so the sequence is stable at resolve
+    // time; capturing at hold time would freeze a stale token if the
+    // harness ever interleaved a settle between hold and resolve.
+    let holdingReads = false;
+    let heldResolve: ((v: ReturnType<typeof pendingBindingRead>) => void) | undefined;
+    let heldFault: Error | undefined;
+    mockCallMcpTool.mockImplementation((toolName: string, args?: { decision?: string }) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        if (holdingReads) {
+          if (heldResolve) {
+            heldFault = new Error("a second read arrived while one is already held — the harness holds one read at a time");
+            heldFaultRegistry.push(heldFault);
+            return Promise.resolve(pendingBindingRead(readToken()));
+          }
+          return new Promise((resolve) => { heldResolve = resolve; });
+        }
+        return Promise.resolve(pendingBindingRead(readToken()));
+      }
+      if (toolName === "kubernaut_approve") {
+        approveSeq += 1;
+        if (approveSeq === 1) return new Promise((resolve) => { resolveRound1 = resolve; });
+        // Echo the decision (realistic wire shape for both branches).
+        return Promise.resolve({ result: { status: args?.decision === "Rejected" ? "rejected" : "approved" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+    return {
+      // Lazy accessors throw NAMED errors (never bare undefined derefs) so a
+      // broken harness flow fails with its cause, not a TypeError.
+      statusOpts: () => {
+        if (heldFault) throw heldFault;
+        if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
+        return statusOpts;
+      },
+      readSeq: () => {
+        if (heldFault) throw heldFault;
+        return readSeq;
+      },
+      decisionCalls: () => {
+        if (heldFault) throw heldFault;
+        return mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
+      },
+      holdNextReads: () => { holdingReads = true; },
+      resolveHeldRead: () => {
+        if (heldFault) throw heldFault;
+        if (!heldResolve) throw new Error("no held read — holdNextReads() was never armed or the read never started");
+        holdingReads = false;
+        const resolve = heldResolve;
+        heldResolve = undefined;
+        resolve(pendingBindingRead(readToken()));
+      },
+      resolveRound1: (status: string) => {
+        if (heldFault) throw heldFault;
+        if (!resolveRound1) throw new Error("prior-round kubernaut_approve was never dispatched — the harness flow broke before this point");
+        const resolve = resolveRound1;
+        resolveRound1 = undefined;
+        resolve({ result: { status } });
+      },
+    };
+  }
+
+  // Shared send driver — types the text and submits it.
+  async function sendFromComposer(text: string) {
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+  }
+
+  // Approval-round discriminator. The re-arm's fresh Pending read
+  // lands INSIDE the prior round's decision latency window; the late
+  // prior-round response must never resolve the re-armed round's card (the
+  // stamping is guarded on the round the decision was dispatched for).
+  it("UT-CONSOLE-475-001: a late round-1 Approve response never resolves the re-armed round-2 card", async () => {
+    // Control objectives: AC-12 (the approval journey stays completable),
+    // SOC2 CC6.1.
+    const h = wireRoundDiscriminatorHarness();
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The prior round: the operator approves — the response is in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // The re-arm completes inside the latency window: the RR leaves and
+    // re-enters AwaitingApproval with the SAME name; the fresh read lands
+    // (Pending, v2) and freezes the marker resolution it observed.
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // The prior round's response resolves AFTER the fresh read. Sequencing (F2):
+    // the in-flight guard disables both buttons while the dispatch is held
+    // — settle FIRST, then the decidable assertion discriminates.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negative (cell 002's discipline): a synchronous
+    // absence check at button-enable time passes vacuously if the stale
+    // stamp lands one render later.
+    await act(async () => { await drainMicrotasks(4); });
+    // The prior round's resolution never reached the shared marker.
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The re-armed round decides: the dispatch forwards the CURRENT round's token and
+    // its own response closes the card.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Re-query inside waitFor: the accessor is pure — a
+    // captured snapshot would freeze before the re-armed-round dispatch lands.
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    // Pin BOTH dispatches' full wire shapes: the prior round's args and the
+    // re-armed round's decision value — a wrong decision or token must fail,
+    // not just the count.
+    expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v2:${"aa".repeat(32)}` });
+    // The re-armed round's marker resolution is the success handler's OWN product —
+    // the buttons-disabled state alone is also satisfied by the in-flight
+    // latch.
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // Decline sibling: the decline success handler carries the same round guard,
+  // and its LOCAL phase flip (setCurrentPhase("failed")) must not fail the
+  // re-armed round's conversation — a same-name re-arm is the SAME investigation, so
+  // the sameInvestigation fence does not cover it. The re-armed round's OWN decline
+  // (the fresh, round-current flip) fires legitimately at the tail.
+  it("UT-CONSOLE-475-002: a late round-1 Decline response keeps the round-2 card decidable and never fails round 2", async () => {
+    // Control objectives: AC-12 (the decline journey stays completable —
+    // the stale decline's local phase flip is an AC-12 concern).
+    const h = wireRoundDiscriminatorHarness();
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The prior round: the operator declines — the response is held in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      await Promise.resolve();
+    });
+
+    // The re-arm lands inside the latency window.
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // The prior round's decline response resolves AFTER the fresh read: settle,
+    // then the card must stay decidable and the re-armed round's conversation must
+    // not show the stale decline's Failed phase.
+    await act(async () => {
+      h.resolveRound1("rejected");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle the full handler chain before the negatives: a synchronous
+    // absence check taken at button-enable time passes vacuously if the
+    // stale flip/stamp lands one render later.
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByText("Failed")).not.toBeInTheDocument();
+    // The decline stamping carries the same round guard as Approve: the
+    // prior round's resolution never reached the shared marker.
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The re-armed round decides on the fresh binding via DECLINE: the
+    // fresh re-armed-round Decline handler — with its own phase flip — is the
+    // journey this cell's title promises.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Re-query inside waitFor: the accessor is pure — a
+    // captured snapshot would freeze before the re-armed-round dispatch lands.
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    // Pin BOTH dispatches' full wire shapes.
+    expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v1:${"aa".repeat(32)}` });
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v2:${"aa".repeat(32)}` });
+    // The re-armed round's marker resolution is the success handler's OWN product.
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected");
+    // The FRESH re-arm decline's own phase flip FIRES — pin the positive,
+    // not just the stale-flip suppression.
+    await waitFor(() => expect(screen.getByText("Failed")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled());
+  });
+
+  // Changed-round marker split: a LATER-TURN re-arm mints a
+  // fresh-round marker on the new turn's message. The late prior-round
+  // response stamps ONLY the prior-round marker (it keeps its own
+  // resolution); the fresh-round marker stays unstamped so the card pairs
+  // with a Pending marker and stays decidable.
+  it("UT-CONSOLE-475-003: a late round-1 response stamps only its own marker when the re-arm minted a round-2 marker", async () => {
+    // Discriminating scope: the marker SPLIT (which marker receives the
+    // resolution). Journey completion is pinned by cells 001/002/005.
+    const h = wireRoundDiscriminatorHarness();
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The prior round: the operator approves — the response is held in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // A LATER TURN: the operator sends a follow-up; the re-arm on the new
+    // turn mints a fresh marker on the new turn's agent message. (Advance
+    // past the 500ms send rate limit first — the turn-1 send was moments
+    // ago in fake time.)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    await sendFromComposer("continue investigating");
+    // Gate on the turn-2 user bubble (the observable of the
+    // second send) AND the stream invocation (sync only: the agent bubble
+    // renders no text in this harness). The later-turn PREMISE itself —
+    // the re-armed-round marker minting on the turn-2 agent message — is
+    // discriminated by this cell's END assertions, which fail if the read
+    // converged onto the turn-1 marker.
+    await waitFor(() => {
+      expect(screen.getByText("continue investigating")).toBeInTheDocument();
+      expect(mockStreamA2A.mock.calls).toHaveLength(2);
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // The prior round's response resolves AFTER the fresh read: settle, then the
+    // card must stay decidable and exactly ONE marker (the prior round's own)
+    // carries the resolution.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    // Pin the DIRECTION by DOM order: count and text alone cannot
+    // distinguish direction — both markers share the testid/strings. The
+    // turn-1 marker renders FIRST: it must be the resolved one; the
+    // turn-2 marker (later in the DOM) stays pending.
+    const resolved = await waitFor(() => screen.getByTestId("approval-ref-resolution"));
+    expect(resolved.textContent).toContain("Approved");
+    const pending = await waitFor(() => screen.getByText("Approval requested"));
+    expect(resolved.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  // Named microtask drain — the count maps to the
+  // handler chain's hops; over-draining is inert (the updater only runs at
+  // the act-exit flush), under-draining is the only hazard.
+  async function drainMicrotasks(n: number) {
+    for (let i = 0; i < n; i++) await Promise.resolve();
+  }
+
+  // The setMessages updater is DEFERRED to render.
+  // A fresh same-RAR read whose freeze lands in that deferred window (after
+  // the success handler queued its stamp, before React ran it) must still
+  // govern the stamp — a call-time captured roundChanged would stamp every
+  // matching marker and re-fire the approval-round defect. The stamp re-derives the
+  // round inside the updater.
+  it("UT-CONSOLE-475-004: a read freezing inside the stamp's deferred-updater window still governs the stamp", async () => {
+    // Control objectives: AC-12 (the approval journey stays completable),
+    // SOC2 CC6.1.
+    const h = wireRoundDiscriminatorHarness();
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The prior round: the operator approves — the response is held in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // The re-arm STARTS its fresh read, but the read is HELD: the freeze
+    // has not landed when the prior-round response resolves.
+    h.holdNextReads();
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // ONE act block, deterministic ordering: resolve
+    // the prior round, DRAIN the handler chain (the stamp's updater is queued but
+    // NOT flushed — no render inside the drains), THEN resolve the held
+    // read so its freeze lands inside the deferred window, then end the
+    // act — the flush runs both queued updaters with the ref already
+    // incremented. The 3 pre-read drains map to the handler hops
+    // (dispatchApprovalDecision resume → submitApprovalDecision finally →
+    // handleApprove resume + stamp queue); slack only — over-draining is
+    // inert.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(3);
+      h.resolveHeldRead();
+      await drainMicrotasks(3);
+    });
+
+    // The stamp must honor the round that froze inside the window: the
+    // card stays decidable and the shared marker stays unstamped.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negative (cell 002's discipline).
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The AC-12 journey tail: the re-armed round DECIDES (the enabled
+    // buttons alone do not prove the journey completes — the disabled
+    // state is also satisfied by the in-flight latch).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v2:${"aa".repeat(32)}` });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // A SAME-TOKEN re-arm — the card's
+  // name:reviewToken key is unchanged, so the prior-round card INSTANCE
+  // survives into the re-arm. The stale round's success must RELEASE the
+  // surviving instance's submitted latch (the round-guarded acceptance
+  // signal); a `true` acceptance would hold it and block the fresh round
+  // with no healing path (the adjudicated same-token window).
+  it("UT-CONSOLE-475-005: a same-token re-arm's late round-1 success releases the surviving card instance's latch", async () => {
+    // Control objectives: AC-12 (the approval journey stays completable),
+    // SOC2 CC6.1.
+    const h = wireRoundDiscriminatorHarness({ sameToken: true });
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The prior round: the operator approves — the response is held in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // The same-token re-arm: the fresh read repeats the token (the card
+    // instance survives) and reports Pending.
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // The prior round's response resolves AFTER the fresh read. Sequencing (F2):
+    // settle the in-flight guard FIRST, then the decidable assertion
+    // discriminates — pre-fix the surviving instance's latch stays held.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negative (cell 002's discipline).
+    await act(async () => { await drainMicrotasks(4); });
+    // The stamp guard kept the prior round's resolution off the shared marker.
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The re-armed round decides on the same-token binding and closes the card.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    // Pin BOTH dispatches' wire shapes: in this same-token cell both rounds
+    // carry the identical v1 token — the ROUND MAP (not the wire shape)
+    // discriminates the rounds; these pins catch a wrong binding or
+    // decision value.
+    expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // A same-token re-arm after the prior round's SUCCESS settle: name and
+  // token are identical, but the round advanced — the key includes the
+  // round, so the card REMOUNTS and the successor round starts with a
+  // fresh latch, a fresh reason, and a fresh countdown.
+  it("UT-CONSOLE-475-006: a same-token re-arm's fresh round remounts the card — the successor stays decidable", async () => {
+    // Control objectives: AC-12 (the re-armed journey stays completable).
+    const h = wireRoundDiscriminatorHarness({ sameToken: true });
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The prior round's success settles IMMEDIATELY (round current at
+    // settle): the card renders resolved and its latch is moot.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      h.resolveRound1("approved");
+      await drainMicrotasks(3);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+
+    // The same-token re-arm: the fresh read lands AFTER the settle — the
+    // identical name:token key would have kept the old instance; the round
+    // in the key remounts it.
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // Fresh-read precedence reopens the card; the REMOUNT guarantees the
+    // controls are offered (pre-fix: the surviving instance's submitted
+    // latch kept both buttons disabled with no healing path).
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+
+    // The successor round DECIDES via Decline on the identical token — the
+    // decision value discriminates (the prior round stamped Approved on the
+    // shared marker; Rejected proves the successor's own stamp landed).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v1:${"aa".repeat(32)}` });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled());
+  });
+
+  // Distinct markers across turns: the CURRENT round's decision must not
+  // rewrite PRIOR-round history. An approve on turn one followed by a
+  // decline on turn two must display Approved then Rejected — never two
+  // rejections.
+  it("UT-CONSOLE-475-007: the second decision preserves the first turn's resolution on a distinct marker", async () => {
+    // Control objectives: AC-12, AU-3 (each decision's attribution stays
+    // legible in the transcript).
+    const h = wireRoundDiscriminatorHarness();
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The prior round's success settles immediately (turn one's marker
+    // receives its resolution).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      h.resolveRound1("approved");
+      await drainMicrotasks(3);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+
+    // A later turn mints a fresh marker; the re-arm read lands.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    await sendFromComposer("continue investigating");
+    await waitFor(() => {
+      expect(screen.getByText("continue investigating")).toBeInTheDocument();
+      expect(mockStreamA2A.mock.calls).toHaveLength(2);
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // The successor round declines (no further read: the unchanged-round
+    // branch runs).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Pin BOTH dispatches' wire shapes (the sibling cells' discipline): the
+    // successor call must carry the CURRENT round's v2 token — a stale
+    // binding regression fails here, not just at the count.
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v2:${"aa".repeat(32)}` });
+
+    // Both markers carry their OWN round's decision, in DOM order: the
+    // first turn Approved, the second Rejected — never the second decision
+    // on both.
+    const resolutions = await waitFor(() => screen.getAllByTestId("approval-ref-resolution"));
+    expect(resolutions).toHaveLength(2);
+    expect(resolutions[0].textContent).toContain("Approved");
+    expect(resolutions[1].textContent).toContain("Rejected");
+    expect(resolutions[0].compareDocumentPosition(resolutions[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  // RESIDUAL PIN — the read-start ordering: a
+  // same-token replacement read STARTS before the click (its Pending
+  // snapshot predates the decision), LANDS during the request, and the
+  // confirmed success arrives LAST. The client cannot distinguish this
+  // same-round retry read from a genuine re-arm at landing time (the wire
+  // carries no instance identity — the wire-identity residual), so the round guard
+  // treats it as a new round: the stamp skips and the card stays decidable
+  // for an already-decided round until a fresh read lands. This pins the
+  // DD's re-land residual: protecting a potentially re-armed round is the
+  // safe direction; the server's record is authoritative.
+  it("UT-CONSOLE-475-009: a replacement read landing mid-request keeps the card decidable for the recorded round (pinned residual)", async () => {
+    // Control objectives: AC-12 (documented residual shape), SOC2 CC6.1.
+    const h = wireRoundDiscriminatorHarness({ sameToken: true });
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The replacement read STARTS before the click: the re-arm phase
+    // change fires the fetch, held by the harness.
+    h.holdNextReads();
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // NOW the operator clicks Approve: the dispatch captures the prior
+    // round (the
+    // held read's snapshot — Pending, pre-decision — has not landed yet).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // The held read LANDS during the request: its snapshot predates the
+    // server's recording, so it reports Pending; the round bumps and the
+    // card remounts (fresh latch, fresh countdown). Both buttons stay
+    // disabled while the prior-round dispatch is in flight — the owner's
+    // duplicate-dispatch guard, correct behavior in this ordering.
+    await act(async () => {
+      h.resolveHeldRead();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // PIN the mid-flight disabled state the comment above claims: the
+    // remounted fresh-round card has a FRESH latch (and a fresh countdown), so
+    // this disabled state is decisionPending (R18-4, container-held) — the
+    // owner's duplicate-dispatch guard, not the card-local `submitted`.
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+
+    // The confirmed success arrives LAST: the round guard sees the fresh
+    // round and
+    // skips the stamp — the resolution never reaches the marker, the guard
+    // settles, and the card is decidable for the recorded round (the
+    // accepted residual; a fresh read or the server's binding check
+    // governs the next dispatch).
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(3);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negative (cell 002's discipline): the resolution
+    // must never reach the marker even after the full handler chain drains.
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+  });
+
+  // RESIDUAL PIN (fixture-building charter
+  // pass, Dec 27 2026; owner-dispositioned). The DISTINCT-MARKER variant
+  // of the deferred-updater window: cell 003's later-turn re-armed-round marker
+  // COMBINED with cell 004's held-read freeze landing inside the stamp's
+  // deferred window. The DD previously claimed this shape is "covered by
+  // the same updater re-derivation (one code path)" — EMPIRICALLY FALSE.
+  //
+  // MECHANISM: at stamp-updater run time the fresh-round marker has NOT been
+  // minted yet (the read's mint is itself a DEFERRED updater queued BEHIND
+  // the stamp), so the transcript still shows the prior-round marker as the
+  // newest matching marker and the guard takes the "captured marker is
+  // still newest" SKIP branch — the prior round's OWN marker never receives its
+  // resolution. The skip branch is LOAD-BEARING for the same-turn case
+  // (stamping there would resolve the shared marker AFTER the fresh read
+  // froze it unstamped — re-firing the approval-round defect), so this
+  // interleaving is an ACCEPTED RESIDUAL (the DD's "distinct-marker
+  // deferred window" row): the prior round's transcript RECORD is
+  // timing-dependent; the server-side record is authoritative. These
+  // assertions PIN the residual behavior so any change to it surfaces.
+  it("UT-CONSOLE-475-101: the distinct-marker deferred window drops round 1's transcript record (pinned residual)", async () => {
+    const h = wireRoundDiscriminatorHarness();
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The prior round: the operator approves — the response is held in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // A LATER TURN mints a fresh-round marker on the turn-2 message.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    await sendFromComposer("continue investigating");
+    await waitFor(() => {
+      expect(screen.getByText("continue investigating")).toBeInTheDocument();
+      expect(mockStreamA2A.mock.calls).toHaveLength(2);
+    });
+
+    // The re-arm STARTS its re-armed-round read, HELD: the freeze has not landed
+    // when the prior-round response resolves.
+    h.holdNextReads();
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // Resolve the prior round, queue the stamp (unflushed), THEN freeze the read
+    // inside the deferred window; the act-exit flush runs the updater with
+    // the ref already incremented.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(3);
+      h.resolveHeldRead();
+      await drainMicrotasks(3);
+    });
+
+    // PINNED RESIDUAL (see the header): the shared-marker skip branch
+    // fires — the prior round's record is dropped in this interleaving, the re-armed round
+    // stays decidable, no cross-round leak.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    // Settle before the negatives (cell 002's discipline).
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Approval requested")).toHaveLength(2);
+  });
+
+  // Payload for the notice-guard cells: per-round REASON text (the
+  // observable that distinguishes the cards) and an OPTIONAL token
+  // (absent = the tokenless replacement read).
+  const noticeGuardRead = (reason: string, reviewToken?: string): McpResult => ({
+    result: {
+      content: [{ type: "text", text: JSON.stringify({
+        metadata: { name: "kubernaut-system/rar-binding", namespace: "kubernaut-system" },
+        spec: {
+          confidence: 0.95,
+          confidenceLevel: "High",
+          reason,
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          ...(reviewToken ? { review_token: reviewToken } : {}),
+        },
+      }) }],
+    },
+  });
+
+  // Shared harness for the notice-guard cells: PER-CALL read results.
+  // The discriminator harness holds ONE read at a time; the notice-guard
+  // interleavings need a re-arm read to land while the dispatch's own
+  // refresh is still pending, so each read resolves from its own entry
+  // (a held read is a () => new Promise entry the cell resolves
+  // explicitly) and the release ORDER is the cell's to choose.
+  function wireNoticeGuardHarness(reads: Array<() => Promise<McpResult>>, approves?: Array<() => Promise<McpResult>>) {
+    let statusOpts: StatusSubscribeOptions | undefined;
+    let readSeq = 0;
+    let approveSeq = 0;
+    mockCallMcpTool.mockImplementation((toolName: string): Promise<McpResult> => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        const produce = reads[readSeq - 1];
+        if (!produce) return Promise.reject(new Error(`unexpected read #${readSeq} — the harness flow broke before this point`));
+        return produce();
+      }
+      if (toolName === "kubernaut_approve") {
+        approveSeq += 1;
+        const produce = approves?.[approveSeq - 1];
+        // No silent fallback: an unanticipated dispatch is a harness-flow
+        // fault, as loud as the unexpected-read rejection.
+        if (!produce) return Promise.reject(new Error(`unexpected approve #${approveSeq} — the harness flow broke before this point`));
+        return produce();
+      }
+      // Any other tool on this path is equally a harness-flow fault — a
+      // silent error result would accommodate a flow change the plan never
+      // anticipated.
+      return Promise.reject(new Error(`unexpected tool ${toolName} — the harness flow broke before this point`));
+    });
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, options: StatusSubscribeOptions) => {
+      statusOpts = options;
+      options.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+    });
+    return {
+      statusOpts: () => {
+        if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
+        return statusOpts;
+      },
+      readSeq: () => readSeq,
+      decisionCalls: () => mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve"),
+    };
+  }
+
+  // The recovery-notice SET is round-guarded on the bump's ORIGIN: the
+  // dispatch's own refresh bump is absorbed into the baseline; any other
+  // advance is a superseding read's bump and suppresses the SET. This
+  // cell keys to the binding-denial site with the re-arm landing inside
+  // the decision's own latency window: the denial's refresh then fails
+  // without bumping, and the stale settlement must not claim the
+  // recovery-notice slot against the fresh round's live card.
+  it("UT-CONSOLE-487-001: a superseded denial settlement never sets the recovery notice against the fresh round's card", async () => {
+    // Control objectives: AC-12 (the approval journey stays completable),
+    // SOC2 CC6.1.
+    let heldApprove: ((v: McpResult) => void) | undefined;
+    const h = wireNoticeGuardHarness(
+      [
+        () => Promise.resolve(noticeGuardRead("First round", `v1:${"aa".repeat(32)}`)),
+        () => Promise.resolve(noticeGuardRead("Second round", `v2:${"bb".repeat(32)}`)),
+        // The denial branch's own refresh: transport failure, no bump.
+        () => Promise.reject(new Error("refresh transport failed")),
+        // The re-decision's missing-binding refresh: lands with a fresh token.
+        () => Promise.resolve(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`)),
+      ],
+      [
+        // The first decision's response is held so the re-arm lands
+        // inside its latency window; it resolves as a definitive
+        // binding denial.
+        () => new Promise<McpResult>((resolve) => { heldApprove = resolve; }),
+        // The third decision's approve resolves success explicitly —
+        // the harness has NO silent fallback.
+        () => Promise.resolve({ result: { status: "approved" } }),
+      ],
+    );
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("First round")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The first decision: dispatched with the first round's token, the
+    // response held in flight.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // The re-arm lands INSIDE the latency window (the concurrent re-issue
+    // premise): the fresh read bumps the round and remounts the card.
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(h.readSeq()).toBe(2);
+      expect(screen.getByText("Second round")).toBeInTheDocument();
+    });
+
+    // The held denial resolves AFTER the fresh read: the branch's refresh
+    // fails without bumping, so the settlement is stale. Settle the full
+    // handler chain, then the absence check (a synchronous check at
+    // button-enable time would pass vacuously). The 6 drains map to the
+    // settlement chain's hops (approve-promise resume → error branch →
+    // the rejected refresh's catch → caller resume → guard settle →
+    // finally release); slack only — over-draining is inert,
+    // under-draining is the vacuous-pass hazard.
+    const resolveDenial = heldApprove;
+    if (!resolveDenial) throw new Error("the first decision never dispatched — the harness flow broke before this point");
+    await act(async () => {
+      resolveDenial({ error: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" } });
+      await drainMicrotasks(6);
+    });
+    await act(async () => { await drainMicrotasks(4); });
+    // The settlement chain's refresh ran (read three, the rejecting one) —
+    // pins the premise the absence check rides on: the suppression is the
+    // guard's, not a flow that never reached the refresh.
+    await waitFor(() => expect(h.readSeq()).toBe(3));
+    expect(screen.queryByText(/No decision was recorded/i)).not.toBeInTheDocument();
+    // The fresh round's card is the surface and stays decidable.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+
+    // The re-decision takes the missing-binding path (the stale-binding
+    // delete and the strip removed the fresh token): its OWN refresh
+    // lands and its banner PROCEEDS on the held baseline — the proceed
+    // arm, the symmetric proof that the guard does not over-suppress.
+    // The assertion anchors the re-read arm's text so the other
+    // missing-binding variants cannot satisfy it.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request was not in hand/i)).toBeInTheDocument();
+      expect(screen.getByText("Third round")).toBeInTheDocument();
+    });
+
+    // The third decision dispatches with the re-read token and closes the
+    // card — the journey completes, and the re-read banner it set clears
+    // on that success. Gate the click on the enabled button first: the
+    // missing-binding settlement's latch release settles a render after
+    // its banner, and a click on a still-latched button is a silent no-op.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "kubernaut-system/rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "kubernaut-system/rar-binding", decision: "Approved", review_token: `v3:${"cc".repeat(32)}` });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
+  });
+
+  // The missing-binding sibling: the branch's own refresh is superseded
+  // by a later-started re-arm read that lands FIRST (the refresh loses
+  // latest-read ownership and returns without bumping). The stale
+  // settlement must not set the recovery notice against the fresh
+  // round's live card.
+  it("UT-CONSOLE-487-002: a superseded missing-binding settlement never sets the recovery notice against the fresh round's card", async () => {
+    // Control objectives: AC-12, SOC2 CC6.1.
+    const heldReads: Array<(v: McpResult) => void> = [];
+    const h = wireNoticeGuardHarness([
+      () => Promise.resolve(noticeGuardRead("First round", `v1:${"aa".repeat(32)}`)),
+      // The first re-arm's replacement read carries NO token.
+      () => Promise.resolve(noticeGuardRead("Second round")),
+      // The missing-binding refresh — HELD, then superseded.
+      () => new Promise<McpResult>((resolve) => { heldReads.push(resolve); }),
+      // The second re-arm's status read (started later, lands first).
+      () => Promise.resolve(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`)),
+    ]);
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("First round")).toBeInTheDocument());
+
+    // The first re-arm replaces the card with a TOKENLESS read.
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText("Second round")).toBeInTheDocument());
+
+    // The decision on the tokenless card takes the missing-binding path:
+    // its refresh starts and is HELD. The click is gate-checked like its
+    // sibling cell's (a click on a still-latched button is a silent no-op).
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(3));
+
+    // A SECOND re-arm starts a LATER read; it lands FIRST (inside the
+    // refresh's flight) — the round bumps and the fresh card renders.
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(4));
+    await act(async () => { await drainMicrotasks(4); });
+    await waitFor(() => expect(screen.getByText("Third round")).toBeInTheDocument());
+
+    // The held refresh lands LAST: its ownership check fails, it returns
+    // without bumping, and the stale settlement must be suppressed.
+    // The 6 drains map to the settlement chain's hops (the held read's
+    // landing → ownership discard → return false → caller resume →
+    // guard settle → finally release); slack only — over-draining is
+    // inert, under-draining is the vacuous-pass hazard.
+    const resolveHeldRefresh = heldReads[0];
+    if (!resolveHeldRefresh) throw new Error("the missing-binding refresh never started — the harness flow broke before this point");
+    // Exactly ONE read was held: a second entry means the flow issued an
+    // extra refresh the plan did not anticipate (index drift).
+    expect(heldReads).toHaveLength(1);
+    await act(async () => {
+      resolveHeldRefresh(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`));
+      await drainMicrotasks(6);
+    });
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
+    // Nothing was dispatched: the missing-binding branch sends no wire call,
+    // and the harness's approve plan must never have fired.
+    expect(h.decisionCalls()).toHaveLength(0);
+    // The fresh round's card is the surface and stays decidable (the
+    // missing-binding branch has no strip; the card keeps the token its
+    // read landed with, and decidability is token-independent anyway).
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
   });
 
   // Fresh-read precedence, the decided direction: the precedence
@@ -4181,9 +5209,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    // Denied-banner pin (folded into the waitFor: the access note renders
+    // one microtask hop before the banner, so a bare getByText after the
+    // poll could false-fail on the first pass): the access-changed
+    // recovery notice is the missing-binding site's denied arm — it must
+    // PROCEED (the guard's not-landed baseline matches: the denial never
+    // bumps the round). The assertion anchors the full sent-arm prefix so
+    // the recorded sibling arm cannot satisfy it.
     await waitFor(() => {
       expect(screen.getByTestId("approval-access-note")).toBeInTheDocument();
       expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+      expect(screen.getByText(/No decision was sent: your access to this approval request was denied/i)).toBeInTheDocument();
     });
     const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
     expect(approveCalls).toHaveLength(0);

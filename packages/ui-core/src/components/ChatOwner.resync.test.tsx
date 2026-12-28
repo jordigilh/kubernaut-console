@@ -1358,3 +1358,44 @@ it("IT-CONSOLE-466-010: an all-at-floor failed walk sets no marker — the inclu
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument(); // the per-mount note
   expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined(); // no sticky marker
 }, 20000);
+
+it("IT-CONSOLE-466-011: a sub-millisecond-later unknown on a failed walk sets the marker — the fraction arm of the burial gate (CodeRabbit round 2)", async () => {
+  // The named hypothetical: floor .0001, merged unknown .0005 — SAME
+  // whole millisecond, later fraction. The merged stamps advance the
+  // next floor past unwalked content between the two (e.g. .0003), so
+  // the sticky marker must set; a millisecond-only compare misses the
+  // burial. Arm (b): an unknown at EXACTLY the
+  // floor's full-precision instant buries nothing — the inclusive
+  // floor re-fetches it.
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [{ id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-ff", serverTime: "2026-12-21T09:30:00.0001Z" }],
+  });
+  const unavailable = () => jsonResponse({ state: "unavailable" }, 503);
+  fetchMock.mockImplementation(walkServer([
+    () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-ff-a", time: "2026-12-21T09:30:00.0005Z", text: "fraction-later unknown" })] })),
+    unavailable,
+    unavailable,
+  ]));
+  const frac = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("fraction-later unknown")).toBeInTheDocument());
+  await settleResync();
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true); // the fraction-later unknown buried content
+  frac.unmount();
+
+  // Arm (b): an unknown AT the floor's full-precision instant.
+  await seedSnapshot({
+    stitchingProvenance: "bridge",
+    messages: [{ id: "m1", role: "user", text: "Investigate the alert", timestamp: 1, serverMessageId: "mid-fe", serverTime: "2026-12-21T09:30:00.0001Z" }],
+  });
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(walkServer([
+    () => jsonResponse(apiPage({ completeness: "truncated", events: [apiEvent({ message_id: "mid-fe-a", time: "2026-12-21T09:30:00.0001Z", text: "full-precision-equal unknown" })] })),
+    unavailable,
+    unavailable,
+  ]));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("full-precision-equal unknown")).toBeInTheDocument());
+  await settleResync();
+  expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined(); // full-precision equal buries nothing
+}, 20000);
