@@ -76,18 +76,16 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
 
   // Follow-up to CodeRabbit 4973276697 (approval sibling): latch
   // optimistically (double-submit guard alongside the owner-held
-  // decisionPending), then release on an explicit `false` — a refusal, or
-  // a stale-round success under the approval-round guard (BOTH handlers
+  // decisionPending), then release on an explicit `false` — a refusal, or a
+  // stale-round success under the approval-round guard (BOTH handlers
   // return it; the latch must not block a re-armed round) — or a handler
-  // rejection. `undefined` (in-flight guard,
-  // stale-fence discard, unknown-outcome transport failure) keeps the
-  // latch. A handler
-  // REJECTION releases deliberately: the real owner cannot throw from the
-  // dispatch itself (McpClient converts every failure — including
-  // malformed post-dispatch envelopes, CodeRabbit 4981715904 — into a
-  // result), so a rejection here is a wiring bug — a re-enabled card
-  // surfaces it via
-  // the owner's guards instead of dead-ending behind a stuck latch.
+  // rejection. `undefined` (in-flight guard, stale-fence discard,
+  // unknown-outcome transport failure) keeps the latch. A handler REJECTION
+  // releases deliberately: the real owner cannot throw from the dispatch
+  // itself (McpClient converts every failure — including malformed
+  // post-dispatch envelopes, CodeRabbit 4981715904 — into a result), so a
+  // rejection here is a wiring bug — a re-enabled card surfaces it via the
+  // owner's guards instead of dead-ending behind a stuck latch.
 
   // Decision-neutral default: this single field feeds *either* onApprove or
   // onDecline (whichever button gets clicked), so it must never presuppose
