@@ -1735,12 +1735,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // suppressed; the re-read either replaced the card or stripped
           // its stale token).
           if (!stillSameInvestigation()) return false;
-          // Round-guarded notice SET, dispatch-time baseline
-          // (docs/tests/487/IMPLEMENTATION_PLAN.md R2): a branch-entry
-          // capture would absorb a bump landing during the approve's own
-          // flight — the landed refresh's bump is the map sampled here
-          // (its tail is synchronous through return; keep this stretch
-          // await-free).
+          // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
+          // R2): the not-landed baseline is the DISPATCH-TIME round (a
+          // branch-entry capture would absorb a bump landing during the
+          // approve's own flight); the landed refresh's bump is the map
+          // sampled here (its tail is synchronous through return; keep
+          // this stretch await-free).
           const baselineRound = refreshed === true ? approvalRoundByRarRef.current[rarName] ?? 0 : dispatchedRound;
           if ((approvalRoundByRarRef.current[rarName] ?? 0) !== baselineRound) return false;
           approvalNoticeRarRef.current = rarName;

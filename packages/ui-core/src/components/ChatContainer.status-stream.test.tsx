@@ -3053,8 +3053,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // the rejected refresh's catch → caller resume → guard settle →
     // finally release); slack only — over-draining is inert,
     // under-draining is the vacuous-pass hazard.
+    if (!heldApprove) throw new Error("the first decision never dispatched — the harness flow broke before this point");
     await act(async () => {
-      heldApprove!({ error: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" } });
+      heldApprove({ error: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" } });
       await drainMicrotasks(6);
     });
     await act(async () => { await drainMicrotasks(4); });
@@ -3155,8 +3156,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // landing → ownership discard → return false → caller resume →
     // guard settle → finally release); slack only — over-draining is
     // inert, under-draining is the vacuous-pass hazard.
+    const resolveHeldRefresh = heldReads[0];
+    if (!resolveHeldRefresh) throw new Error("the missing-binding refresh never started — the harness flow broke before this point");
     await act(async () => {
-      heldReads[0]!(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`));
+      resolveHeldRefresh(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`));
       await drainMicrotasks(6);
     });
     await act(async () => { await drainMicrotasks(4); });
