@@ -238,9 +238,30 @@ CONSECUTIVE rounds with findings_new == 0.
   deferred updater is round-fenced, not generation-fenced — a stale
   response whose updater runs after `clearConversation` + a same-name
   re-entry + a completed read inside one render tick could alias the reset
-  map's round number. Theoretical (the generation fence at the dispatch
-  discards the response before the handler in every reachable path); the
-  deferred-updater re-derivation is belt-and-suspenders, not load-bearing.
+  map's round number (`?? 0` on both sides also conflates "absent" with
+  round 0). Theoretical (the generation fence at the dispatch discards the
+  response before the handler in every reachable path); the deferred-updater
+  re-derivation is belt-and-suspenders, not load-bearing.
+- Notice-SET parity (ensemble, declined 2026-12-27 per the in-loop option
+  selection): the recovery-notice SET and the error banners inside
+  `dispatchApprovalDecision` are NOT round-guarded (the handlers' CLEAR
+  is), so a stale round's error can overwrite a fresh round's notice. The
+  direct fix was implemented and REVERTED: the denial paths' own
+  `refreshApprovalBinding` bumps the round (it is a read), so a
+  round-currency gate suppresses the LEGITIMATE denial banners
+  (IT-CONSOLE-CHAT-2783-002 / UT-CONSOLE-406-059 fail — suite-verified).
+  A correct fix must distinguish the dispatch's own refresh bump from a
+  superseding round; deferred to a follow-up. Narrow: requires a failed
+  dispatch in one round plus a failed dispatch in the next, same name,
+  same investigation.
+- Re-land sub-case (ensemble): a retry read that re-lands on the EXISTING
+  marker (no new marker minted) bumps the round and freezes the
+  PRE-decision resolution — a confirmed success arriving after it takes
+  the skip branch with no later read to self-heal. The operator sees a
+  decidable card for an already-decided round; the next dispatch's
+  server-side binding check rejects the stale binding. Accepted residual
+  (the re-issued token path); same class as the documented same-round
+  residual.
 - Cell 004's microtask drain count (OCR round-8, owner-approved 2026-12-27
   — "approve the residual in a document so that it's part of the corpus of
   data"): the count stays hard-coded with the hop-map comment. Basis: the

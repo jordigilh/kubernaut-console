@@ -2319,7 +2319,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Re-query inside waitFor: the accessor is pure — a
     // captured snapshot would freeze before the re-armed-round dispatch lands.
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
-    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v2:${"aa".repeat(32)}` });
+    // Pin BOTH dispatches' full wire shapes (the ensemble's medium): the
+    // round-1 args right after its click, and the re-armed round's decision
+    // value — a wrong decision or token must fail, not just the count.
+    expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v2:${"aa".repeat(32)}` });
     // The re-armed round's marker resolution is the success handler's OWN product —
     // the buttons-disabled state alone is also satisfied by the in-flight
     // latch.
@@ -2384,6 +2388,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Re-query inside waitFor: the accessor is pure — a
     // captured snapshot would freeze before the re-armed-round dispatch lands.
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    // Pin BOTH dispatches' full wire shapes.
+    expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v1:${"aa".repeat(32)}` });
     expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Rejected", review_token: `v2:${"aa".repeat(32)}` });
     // The re-armed round's marker resolution is the success handler's OWN product.
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
@@ -2449,12 +2455,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
-    // Pin the DIRECTION, not just the count (adversarial review finding 2):
-    // the prior round's OWN marker keeps its resolution; the re-armed-round marker stays
-    // unresolved ("Approval requested"), never the inverse.
-    expect(screen.getAllByTestId("approval-ref-resolution")).toHaveLength(1);
-    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
-    expect(screen.getByText("Approval requested")).toBeInTheDocument();
+    // Pin the DIRECTION by DOM order (the ensemble's medium: the count and
+    // text alone cannot distinguish direction — both markers share the
+    // testid/strings). The turn-1 marker renders FIRST: it must be the
+    // resolved one; the turn-2 marker (later in the DOM) stays pending.
+    const resolved = screen.getByTestId("approval-ref-resolution");
+    expect(resolved.textContent).toContain("Approved");
+    const pending = screen.getByText("Approval requested");
+    expect(resolved.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   // Named microtask drain — the count maps to the
@@ -2573,7 +2581,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
-    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", review_token: `v1:${"aa".repeat(32)}` });
+    // Pin BOTH dispatches' full wire shapes (the same-token cell: both
+    // rounds carry the identical v1 token — the decision value is the
+    // discriminator).
+    expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());

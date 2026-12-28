@@ -1831,9 +1831,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // same-RAR read freezing inside that window (ref increment) must still
     // govern the STAMP, so the updater re-derives from the ref (read-only:
     // never mutate inside an updater — StrictMode replays are idempotent).
-    // The call-time derivation feeds the synchronous return only. This also
-    // hardens clearConversation: a post-reset deferred updater re-derives a
-    // mismatch and stamps nothing.
+    // The call-time derivation feeds the synchronous return only. Post-
+    // clearConversation the updater re-derives a mismatch in every REACHABLE
+    // path (the conversation-generation fence discards the response first);
+    // a hypothetical render-tick aliasing window remains theoretical and is
+    // the DD's named residual.
     const roundCurrentAtCall = (approvalRoundByRarRef.current[rarName] ?? 0) === round;
     setMessages((prev) => {
       if ((approvalRoundByRarRef.current[rarName] ?? 0) === round) {
