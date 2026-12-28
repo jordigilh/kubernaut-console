@@ -2,7 +2,7 @@
 // (frozen contract; OpenAPI spec api/apifrontend/openapi/apifrontend-v1.yaml
 // at the pinned commit is the single source of truth — vendored at
 // packages/ui-core/oas/apifrontend-v1.yaml, pin.json records the pinned
-// kubernaut commit (currently the #2952 backward-paging pin — the cursor
+// kubernaut commit (currently the backward-paging pin — the cursor
 // query param and its composition are that pin's).
 //
 // GET /api/v1/console/sessions/{sessionID}/events?after&cursor&tail
@@ -15,7 +15,7 @@
 // and a 404 that is not the contract's state-only JSON is reported as
 // unavailable rather than "session not found".
 //
-// Query COMPOSITION per the PINNED spec (#2952, kubernaut#2950): the
+// Query COMPOSITION per the PINNED spec: the
 // inclusive after floor applies FIRST, then the cursor bound (events
 // strictly below the cursor event's stored position), then tail selects
 // the most recent N bound-passing events — a floor-qualifying event can
@@ -90,7 +90,7 @@ export interface SessionTranscriptRead {
 
 export interface SessionTranscriptAdapter {
   /** One bounded as-of read for an exact session ID; `cursor` walks older
-   * pages below a previously served page (kubernaut#2952). */
+   * pages below a previously served page. */
   read(sessionId: string, options?: { after?: string; tail?: number; cursor?: string; signal?: AbortSignal }): Promise<SessionTranscriptRead>;
 }
 
@@ -385,7 +385,7 @@ export function createSessionTranscriptAdapter({ getToken, fetchImpl = globalThi
   return {
     async read(sessionId, options = {}) {
       // Generated, schema-typed query surface (SI-10). COMPOSITION per the
-      // PINNED spec (#2952): the inclusive after floor applies first, then
+      // PINNED spec: the inclusive after floor applies first, then
       // the cursor bound (stored position), then tail selects the most
       // recent N bound-passing events. The WIRE order of the keys is the
       // generated client's detail.

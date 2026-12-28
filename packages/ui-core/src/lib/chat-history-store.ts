@@ -307,10 +307,11 @@ export interface RestoredChatHistory {
   /**
    * Set when a resync's backward walk failed to complete (a 404 honest
    * limit — restart/retention — or a transient failure after the per-page
-   * retry; #466 Option A): the merged stamps bury the
+   * retry): the merged stamps bury the
    * un-walked remainder below the next mount's floor, and the
    * incomplete-history note renders from this across remounts,
-   * independent of later reads' completeness. Pre-#466 markers (buried
+   * independent of later reads' completeness. Markers set before the
+   * walk existed (buried
    * before the walk existed) are equally permanent: the cursor cannot
    * cross the after floor, which composes first.
    */
@@ -436,9 +437,9 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
  * MAXIMUM serverTime, or -1 when no complete pair exists. ServerTimes
  * are compared on the NORMALIZED parse with the fraction tie-break (the
  * family floor convention); EXACT ties resolve to the LAST in array
- * order — the #425 R6 anchor rule, deliberately DIFFERENT from
+ * order — the pre-change anchor rule, deliberately DIFFERENT from
  * useChat's resync floor, which keeps the FIRST exact-tie maximum: the
- * anchor's last-wins preserves the pre-#466 eviction behavior the
+ * anchor's last-wins preserves the pre-change eviction behavior the
  * UT-425-002/003 cells pin. Computed per trim invocation. A wrong
  * anchor can only LOWER the floor (conservative direction — more events
  * stay re-fetchable), never raise it past a surviving event. The pair
@@ -471,7 +472,7 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
  * keyed message remains to sacrifice. The FLOOR ANCHOR — the complete
  * pair with the MAXIMUM serverTime — is exempt from BOTH sweeps: evicting
  * it orphans keyed events older than the surviving floor (partial loss
- * the degrade ladder does not cover). INVARIANT (#466 D7): the excess is
+ * the degrade ladder does not cover). INVARIANT: the excess is
  * always satisfiable without the anchor — non-anchor droppables =
  * len-1 ≥ excess = len-CHAT_HISTORY_MAX_MESSAGES at MAX ≥ 1, and at
  * anchor === -1 the two sweeps cover every index — so no anchor-evicting
@@ -500,7 +501,7 @@ function trimToCountCap<T extends Pick<ChatMessage, "serverMessageId" | "serverT
  * exit is the serialized byte length). The FLOOR ANCHOR — the complete
  * pair with the MAXIMUM serverTime — is never evicted: non-anchor keyed
  * entries go first (oldest in array order), keyless entries only when no
- * non-anchor keyed message remains. INVARIANT (#466 D7): the byte loop
+ * non-anchor keyed message remains. INVARIANT: the byte loop
  * calls this only while MORE THAN ONE message remains, so a non-anchor
  * candidate always exists — the anchor-evicting fallback is gone; a
  * future call-site edit that breaks the guard fails the invariant throw

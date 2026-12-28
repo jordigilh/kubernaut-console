@@ -4,8 +4,8 @@ import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANS
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
-// (oas/apifrontend-v1.yaml @ the pinned kubernaut commit — the #2952
-// backward-paging pin; see packages/ui-core/oas/pin.json) — a fixture that
+// (oas/apifrontend-v1.yaml @ the pinned kubernaut commit; see
+// packages/ui-core/oas/pin.json) — a fixture that
 // hand-rolls a shape the spec contradicts is a failing cell.
 
 const apiEvent = {

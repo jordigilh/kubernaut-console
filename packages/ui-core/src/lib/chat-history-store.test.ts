@@ -3555,8 +3555,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // x prefix shifts the SURROGATE at the cut index, not the cut: probe
     // B's index 69975 (odd, over the x-shifted pairs) holds a HIGH
     // surrogate, so no back-off; probe A's holds a LOW, the one-unit
-    // back-off. (The pre-#466 comment here claimed "cut 69978, even" — a
-    // fabricated parity.)
+    // back-off.
     const storeB = createChatHistoryStore({ keys, storage, now: clock });
     const pasteB = message({ id: "s-paste-b", text: "x" + "😀".repeat(70000), timestamp: 200 });
     expect(storeB.save({ conversationId: CONVERSATION_A, messages: [...keyed, pasteB], draft: "", phase: undefined })).toBe(true);
@@ -3584,8 +3583,8 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.stitchingProvenance).toBe("bridge");
   });
 
-  it("UT-CONSOLE-466-002: floorAnchorIndex orders by the NORMALIZED PARSE with the fraction tie-break — a precision-differing serverTime no longer lowers the anchor (#466 D8)", () => {
-    // Named defect (#466 D8): the raw string compare ordered ".500Z" BELOW
+  it("UT-CONSOLE-466-002: floorAnchorIndex orders by the NORMALIZED PARSE with the fraction tie-break — a precision-differing serverTime no longer lowers the anchor", () => {
+    // Named defect: the raw string compare ordered ".500Z" BELOW
     // "Z" ('.' < 'Z'), so the anchor landed on the no-fraction pair and the
     // .500 pair — the TRUE maximum — was evicted. The family convention
     // (normalizeRFC3339 + Date.parse + compareTimeFractions) keeps the true
@@ -3606,7 +3605,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.messages.some((m) => m.id === "q-plain")).toBe(false);
   });
 
-  it("UT-CONSOLE-466-002c: the anchor survives as the OLDEST entry — array position never outranks the parsed maximum (#466 D8, fixture-charter arm)", () => {
+  it("UT-CONSOLE-466-002c: the anchor survives as the OLDEST entry — array position never outranks the parsed maximum (fixture-charter arm)", () => {
     // 201 keyed pairs with the max-serverTime pair at index 0: sweep 1 must
     // sacrifice the OTHER keyed entries before the anchor, even though the
     // anchor is the oldest in array order. A position-keyed (first/last
@@ -3621,7 +3620,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.messages.some((m) => m.id === "d-0")).toBe(false);
   });
 
-  it("UT-CONSOLE-466-002d: the byte loop's minimal all-keyed eviction at len 2 — the non-anchor pair goes, the anchor stays (#466 D7, fixture-charter arm)", () => {
+  it("UT-CONSOLE-466-002d: the byte loop's minimal all-keyed eviction at len 2 — the non-anchor pair goes, the anchor stays (fixture-charter arm)", () => {
     // Two huge COMPLETE pairs force the byte loop at its minimal multi-entry
     // length: a non-anchor candidate must always exist (the invariant
     // throw's proof), and the ANCHOR survives. Same-serverTime arm included:
@@ -3641,7 +3640,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw2.messages[0]?.id).toBe("tie-second");
   });
 
-  it("UT-CONSOLE-466-002b: floorAnchorIndex breaks WHOLE-MILLISECOND ties by the fraction — the sub-millisecond maximum anchors in EITHER array order (#466 D8, tie-break arm)", () => {
+  it("UT-CONSOLE-466-002b: floorAnchorIndex breaks WHOLE-MILLISECOND ties by the fraction — the sub-millisecond maximum anchors in EITHER array order (tie-break arm)", () => {
     // The parse alone cannot order these: both fractions collapse to the
     // SAME millisecond under truncating AND rounding engines (.0004 stays
     // below the .0005 rounding boundary). BOTH orders are pinned: with
@@ -3665,7 +3664,7 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     runOrder([...keyless, earlierFraction, laterFraction]);
   });
 
-  it("UT-CONSOLE-466-003: recordAbandonmentCancelled's amend-rewrite PRESERVES historyIncomplete (#466 D6, store level)", () => {
+  it("UT-CONSOLE-466-003: recordAbandonmentCancelled's amend-rewrite PRESERVES historyIncomplete (store level)", () => {
     // The amend serializes the WHOLE parsed snapshot, so the marker
     // round-trips — the store-level contract pin. The unload-window defect
     // itself is pinned end-to-end by IT-CONSOLE-466-007. Control

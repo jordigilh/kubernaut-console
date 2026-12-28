@@ -409,7 +409,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // null (no restore, no abandonment yet) means undefined: preserve
       // whatever the same conversation stored.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
-      // #466 (D6): the gap marker rides its SYNCHRONOUS ref — an explicit
+      // The gap marker rides its SYNCHRONOUS ref — an explicit
       // pass when a restore exists, never the omit-carry (a tab closed
       // mid-stream would persist the stale stored value while the stamped
       // appends advance the next floor — burial without a note). With NO

@@ -644,7 +644,7 @@ const RESYNC_TAIL_RETRY = Math.max(TAIL_MIN, Math.trunc(RESYNC_TAIL_DEFAULT / 2)
 /** Exported for the IT cells that pin the retry read's tail (gate round:
  * the tests' hardcoded literals duplicated the pinned value). */
 export { RESYNC_TAIL_RETRY };
-/** #466: the walk's page bound — total pages per resync (first read + walked
+/** The walk's page bound — total pages per resync (first read + walked
  * pages). A non-progressing or pathological server cannot loop the resync;
  * a walk that legitimately needs more exits as a failure (Option A: the
  * un-walked remainder is buried and the marker notes it). Exported for the
@@ -721,8 +721,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   const resyncSettledRef = useRef<unknown>(null);
   // The unresolved-gap marker — sticky past the latest read's completeness
   // so the incomplete-history note survives remounts. Seeded from the
-  // restored snapshot; set ONLY by a FAILED walk (appended, uncapped;
-  // #466 Option A); never auto-cleared — cleared only with the
+  // restored snapshot; set ONLY by a FAILED walk (appended, uncapped);
+  // never auto-cleared — cleared only with the
   // conversation (rotation/clear).
   // Initialized FROM THE RESTORED SNAPSHOT (not false): the persist
   // effect below is declared BEFORE the resync effect that reads
@@ -2291,7 +2291,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         };
         const result = await readWithRetry(RESYNC_TAIL_DEFAULT);
         if (result === null) return;
-        // EVICTION GUARD budget (#447 review; hoisted pre-walk — the walk's
+        // EVICTION GUARD budget (hoisted pre-walk — the walk's
         // budget shortcut needs it): the append is bounded to the cap budget
         // the pre-existing entries leave; overflow drops the OLDEST appended
         // events and the strip in the updater keeps the dropped part
@@ -2301,12 +2301,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const seenOutside = exact
           ? new Set(restored.messages.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
           : undefined;
-        // #466: THE BACKWARD WALK (kubernaut#2952). A truncated page's
+        // THE BACKWARD WALK. A truncated page's
         // cut events are reachable only through the cursor; the walk
         // collects pages (cursor = each page's FIRST wire event — the
         // bound is positional, pages contiguous) until complete/empty and
-        // merges ONCE below. Every non-complete exit is a WALK FAILURE
-        // (#466 Option A): the merged stamps bury the un-walked remainder
+        // merges ONCE below. Every non-complete exit is a WALK FAILURE:
+        // the merged stamps bury the un-walked remainder
         // below the next floor and the marker notes it. Exits, ordering
         // and bounds: plan D2/D3.
         let finalResult = result;
@@ -2460,7 +2460,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // well-defined boundary). The walk's collected pages sort GLOBALLY —
         // the merge is one atomic window, not per-page appends.
         const ordered = [...collected].sort(compareTranscriptEvents);
-        // #466: tailCapped is recomputed over the COLLECTED walk set (never
+        // tailCapped is recomputed over the COLLECTED walk set (never
         // a stale per-page count); this outside proxy drives the outcome and
         // the marker gate below — the in-updater unknown never crosses the
         // PURE-updater boundary.
@@ -2551,7 +2551,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // OLDEST tail part was withheld to protect browser-only history),
         // and a later read reaches the dropped part again.
         setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(finalResult, exact));
-        // #466 (Option A): a failed walk's retained stamps bury the
+        // A failed walk's retained stamps bury the
         // un-walked remainder below the next floor; the marker is the
         // honest standing note. Gated on the merge appending (the outside
         // proxy) and the tail NOT being capped (the R7 strip kept the
@@ -2622,7 +2622,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     resyncOutcome,
     /** The sticky unresolved-gap marker — the incomplete note renders from it across remounts. */
     historyIncomplete,
-    /** #466 (D6): the marker's SYNCHRONOUS authority (in-setter
+    /** The marker's SYNCHRONOUS authority (in-setter
      * updated, restore-seeded, the automatic save's existing input) — read
      * by the container's unload flush. */
     historyIncompleteRef,

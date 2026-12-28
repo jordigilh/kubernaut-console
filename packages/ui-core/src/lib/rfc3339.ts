@@ -136,10 +136,10 @@ export function isValidRFC3339Timestamp(value: string): boolean {
  * predicate rejects (e.g. a comma fraction); a raw/unvalidated caller gets
  * a silently wrong comparison, never a visible error. Only called for
  * times equal at whole milliseconds.
- * #466: shared by useChat's resync floor and the store's
+ * Shared by useChat's resync floor and the store's
  * floorAnchorIndex. SIBLING NOTE: the older execution-history
  * (instantLess) and followup-transcript (compareFraction) comparators
- * remain private copies — folding them is #424-class family debt,
+ * remain private copies — folding them is known family debt,
  * pre-existing out of this change's diff (the budget-clamp pattern). */
 export function compareTimeFractions(a: string, b: string): number {
   const fractionDigits = (time: string): string => {

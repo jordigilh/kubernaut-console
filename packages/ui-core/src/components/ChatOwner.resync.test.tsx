@@ -597,7 +597,7 @@ it("IT-CONSOLE-425-001: a truncated page whose keys are ALL known is zero-delta 
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   const persisted001 = await readRawPersistedSnapshot();
   expect((persisted001.messages as Array<{ resyncMarker?: boolean }>).some((m) => m.resyncMarker === true)).toBe(false);
-  // #466: the zero-delta walk-failure sets NO sticky marker — nothing
+  // The zero-delta walk-failure sets NO sticky marker — nothing
   // merged, nothing was buried, so there is no permanent gap to note; the
   // per-mount truncated outcome renders instead (IT-CONSOLE-466-003d's
   // companion arm: the appended condition of the marker gate).
@@ -901,10 +901,10 @@ it("IT-CONSOLE-402-034: a restored conversation already at the cap appends NOTHI
   }
 });
 
-// ─── #466: the backward walk ────────────────────────────────────────────────
+// ─── the backward walk ────────────────────────────────────────────────────────
 // Control objectives: AU-2/AU-3 (audit-trail fidelity of recovered history),
 // AC-6 (exact-key stitching in either completeness), SOC2 CC6.1 (honest
-// rendering of unavailable history). Option A (#466): a
+// rendering of unavailable history). Option A: a
 // failed walk's retained stamps bury the un-walked remainder below the next
 // mount's floor; the marker is the honest standing note.
 
@@ -1220,8 +1220,8 @@ it("IT-CONSOLE-466-006: unmount mid-walk stops the fetch chain and commits nothi
   expect(localStorage.getItem(keys006.snapshot)).toBe(persistedBefore);
 });
 
-it("IT-CONSOLE-466-007: the unload flush's marker authority is the hook's SYNCHRONOUS ref, not the stored value (riding 1)", async () => {
-  // Named defect (riding 1): the flush previously OMITTED historyIncomplete,
+it("IT-CONSOLE-466-007: the unload flush's marker authority is the hook's SYNCHRONOUS ref, not the stored value", async () => {
+  // Named defect: the flush previously OMITTED historyIncomplete,
   // so the store carried the STALE stored value — a tab closed before the
   // save effect landed would persist stamped walk appends with no marker
   // (burial without a note). The stale-stored state is simulated by writing
