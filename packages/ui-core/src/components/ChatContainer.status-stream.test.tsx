@@ -2553,6 +2553,19 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Settle before the negative (cell 002's discipline).
     await act(async () => { await drainMicrotasks(4); });
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The AC-12 journey tail: the re-armed round DECIDES (the enabled
+    // buttons alone do not prove the journey completes — the disabled
+    // state is also satisfied by the in-flight latch).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
+    expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v2:${"aa".repeat(32)}` });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
   // A SAME-TOKEN re-arm — the card's

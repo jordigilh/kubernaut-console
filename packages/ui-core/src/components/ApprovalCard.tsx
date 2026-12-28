@@ -88,6 +88,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   // result), so a rejection here is a wiring bug — a re-enabled card
   // surfaces it via
   // the owner's guards instead of dead-ending behind a stuck latch.
+
   // Decision-neutral default: this single field feeds *either* onApprove or
   // onDecline (whichever button gets clicked), so it must never presuppose
   // which one that'll be. A prior version defaulted to `Approved by
