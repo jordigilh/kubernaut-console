@@ -719,6 +719,16 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // attributable outcome is determinate). The rendered multiset of an
   // unflagged exchange is identical under every consistent matching.
   const ambiguousGroups = new Map<string, Set<string>>();
+  // Pairing's session eligibility as a predicate — mirrors
+  // candidateScopeOf's arms (the sessionless arm's dual membership): an
+  // outcome can only claim attempts its own pairing scope reaches. A
+  // no-op under crossBucketSafe; for consumed consumers the scope
+  // contains their group by construction.
+  const sessionEligible = (outcome: AuditEventRecord, attempt: AuditEventRecord): boolean => {
+    if (crossBucketSafe) return true;
+    if (outcome.mcpSessionId === undefined) return (attempt.mcpSessionId ?? "") === "";
+    return attempt.mcpSessionId === outcome.mcpSessionId;
+  };
   {
     const attemptsByKey = new Map<string, AuditEventRecord[]>();
     const consumersByKey = new Map<string, AuditEventRecord[]>();
@@ -770,10 +780,29 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
     // inflate the consumer side and suppress another exchange's honest
     // warning). Against parseable attempts every unparseable-time outcome
     // is ineligible by construction; the both-unparseable corner keeps
-    // the comparator contract's one-way string order.
+    // the comparator contract's one-way string order. Two further gates
+    // hold the demand to real attribution pressure: pairing's SESSION
+    // eligibility (the group key merges omitted and empty session ids,
+    // the pairing scope does not — a ""-session outcome cannot claim
+    // omitted-session attempts on a multi-session trail) and the
+    // DETERMINATE-CLAIM capacity rule (an outcome that can only claim
+    // attempts already determinately matched adds no pressure;
+    // independent eligibility is not additional matching capacity).
+    // The scope keeps CONSUMED attempts available — blank-consumed
+    // attempts stay valid evidence.
+    const determinateClaims = new Set<string>();
+    for (const [queryId, { outcome, pairedById }] of consumedBy) {
+      const query = queriesById.get(queryId);
+      if (query === undefined) continue;
+      // An exchange-id link is determinate by construction; a FIFO
+      // pairing is determinate only under text equality (a blank's or
+      // textless guess is the disclosure's subject, never determinate).
+      if (pairedById || (query.question !== undefined && outcome.question === query.question)) determinateClaims.add(queryId);
+    }
     for (const { event } of unmatchedTextOutcomes) {
       const attempts = attemptsByKey.get(groupKey(event));
-      if (attempts === undefined || !attempts.some((attempt) => notAfter(attempt, event))) continue;
+      if (attempts === undefined) continue;
+      if (!attempts.some((attempt) => sessionEligible(event, attempt) && notAfter(attempt, event) && !determinateClaims.has(attempt.id))) continue;
       push(consumersByKey, groupKey(event), event);
     }
     for (const [key, attempts] of attemptsByKey) {
@@ -800,12 +829,21 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   const outcomeAmbiguous = (outcome: AuditEventRecord, query: AuditEventRecord): boolean => {
     const eligibleAttemptIds = ambiguousGroups.get(groupKey(query));
     if (eligibleAttemptIds === undefined) return false;
-    return Array.from(eligibleAttemptIds)
-      .filter((attemptId) => {
-        // #442: queriesById lookup (formerly orderedQueries.find per attempt).
-        const attempt = queriesById.get(attemptId);
-        return attempt !== undefined && notAfter(attempt, outcome);
-      }).length > 1;
+    // Short-circuit after the second eligible attempt: the check needs
+    // only "more than one", never the full count — allocating a filtered
+    // list per consumed outcome made previously-linear trails quadratic
+    // at the scan bound. sessionEligible bounds the count to attempts
+    // the outcome's own pairing scope could reach (a no-op for consumed
+    // consumers, whose scope contains their group by construction).
+    let eligible = 0;
+    for (const attemptId of eligibleAttemptIds) {
+      const attempt = queriesById.get(attemptId);
+      if (attempt !== undefined && sessionEligible(outcome, attempt) && notAfter(attempt, outcome)) {
+        eligible += 1;
+        if (eligible > 1) return true;
+      }
+    }
+    return false;
   };
   for (const [queryId, { outcome, exchangeIndex, pairedById }] of consumedBy) {
     const query = queriesById.get(queryId);

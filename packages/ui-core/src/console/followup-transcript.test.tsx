@@ -1593,4 +1593,113 @@ describe("UT-CONSOLE-415-016: the void-link door — a failed exchange-id link e
   });
 });
 
+describe("UT-CONSOLE-415-017: pairing's session eligibility gates unmatched demand — a \"\"-session outcome cannot claim omitted-session attempts (AU-2/AU-3)", () => {
+  it("the multi-session trail retains the valid answer's and leftover query's warnings; the \"\"-session answer stays determinately session-orphaned", () => {
+    // The bot's trace: the group key merges omitted and \"\" session ids,
+    // the pairing scope does not — counting the \"\"-session answer as
+    // demand for omitted-session attempts suppressed warnings the merge
+    // base retained. The disposed event makes the trail multi-session
+    // (crossBucketSafe false), which is what separates the scopes.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z", mcpSessionId: undefined }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z", mcpSessionId: undefined }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "valid answer", time: "2026-02-01T10:03:00Z", mcpSessionId: undefined }),
+      followupEvent("evt-d", FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: "2026-02-01T10:04:00Z", mcpSessionId: "sess-other" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "empty-session answer", time: "2026-02-01T10:05:00Z", mcpSessionId: "" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const valid = read.exchanges.find((e) => e.anchorEventId === "evt-a1");
+    const emptySession = read.exchanges.find((e) => e.anchorEventId === "evt-a2");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(valid).toBeDefined();
+    expect(valid?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBe(true);
+    // Determinately session-orphaned: its pairing scope reaches none of
+    // the group's attempts, so its attribution is not underdetermined.
+    expect(emptySession).toBeDefined();
+    expect(emptySession?.attributionAmbiguous).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-018: the determinate-claim capacity rule — an unmatched outcome claiming only determinately-matched attempts never inflates demand", () => {
+  it("the q1, a1, orphan, q2, q3, a2 trace retains the late answer's and leftover attempt's warnings; the orphan stays unflagged", () => {
+    // The bot's capacity trace: a1 and the orphan can both answer only
+    // q1 — counting the orphan as another consumer made 3 consumers vs
+    // 3 eligible attempts and suppressed warnings the merge base
+    // retained. q1 is determinately claimed by a1's text match, so the
+    // orphan adds no attribution pressure.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first answer", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-orphan", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "orphan answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:05:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "late answer", time: "2026-02-01T10:06:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-orphan");
+    const late = read.exchanges.find((e) => e.anchorEventId === "evt-a2");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(orphan).toBeDefined();
+    expect(orphan?.attributionAmbiguous).toBeUndefined();
+    expect(late).toBeDefined();
+    expect(late?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBe(true);
+  });
+
+  it("the refusal arm of the same capacity rule", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-r1", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "outside the terminal context", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-orphan-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "outside the terminal context", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:05:00Z" }),
+      followupEvent("evt-r2", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "outside the terminal context", time: "2026-02-01T10:06:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-orphan-r");
+    const late = read.exchanges.find((e) => e.anchorEventId === "evt-r2");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(orphan).toBeDefined();
+    expect(orphan?.attributionAmbiguous).toBeUndefined();
+    expect(late).toBeDefined();
+    expect(late?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBe(true);
+  });
+});
+
+describe("UT-CONSOLE-415-019: the ambiguity check stays linear on the pathological same-text trail (the scan-bound guard)", () => {
+  it("n same-text queries, n textless answers, one same-text unmatched answer — projected within the pathological-regression bound", () => {
+    // The bot's probe shape: the pre-short-circuit check allocated a
+    // filtered list per consumed outcome and measured ~2,981 ms at
+    // n=4000 (merge base 24 ms). Post-fix the check exits at the second
+    // eligible attempt; n=2000 with a generous bound holds ~20x
+    // headroom over the linear path (the single-retry saturation
+    // policy of the 442 bench lane applies).
+    const n = 2_000;
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: trailTime(10, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { answer: `answer ${i}`, time: trailTime(20, i) }));
+    }
+    events.push(followupEvent("a-unmatched", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "unmatched answer", time: trailTime(21, n) }));
+    const read = projectWithReceipt(events, 500, "UT-CONSOLE-415-019: 4,001-event same-text ambiguity trail");
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(n + 1);
+    // The unmatched answer's evidence keeps the group ambiguous; its
+    // own exchange flags (n attempts precede it).
+    const unmatched = read.exchanges.find((e) => e.anchorEventId === "a-unmatched");
+    expect(unmatched?.attributionAmbiguous).toBe(true);
+  });
+});
+
 afterEach(() => cleanup());
