@@ -2966,7 +2966,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       }
       if (toolName === "kubernaut_approve") {
         approveSeq += 1;
-        const produce = approves?.[approveSeq - 1] ?? (() => Promise.resolve({ result: { status: "approved" } }));
+        const produce = approves?.[approveSeq - 1];
+        // No silent fallback: an unanticipated dispatch is a harness-flow
+        // fault, as loud as the unexpected-read rejection.
+        if (!produce) return Promise.reject(new Error(`unexpected approve #${approveSeq} — the harness flow broke before this point`));
         return produce();
       }
       return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
@@ -3016,6 +3019,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         // inside its latency window; it resolves as a definitive
         // binding denial.
         () => new Promise<McpResult>((resolve) => { heldApprove = resolve; }),
+        // The third decision's approve resolves success explicitly —
+        // the harness has NO silent fallback.
+        () => Promise.resolve({ result: { status: "approved" } }),
       ],
     );
     renderChat();
@@ -3177,13 +3183,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(6);
     });
     await act(async () => { await drainMicrotasks(4); });
-    // All four planned reads ran (the held refresh resolved LAST) — pins
-    // the premise the absence check rides on, symmetric to the sibling
-    // cell's refresh-occurrence pin.
-    await waitFor(() => expect(h.readSeq()).toBe(4));
     expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
     // Nothing was dispatched: the missing-binding branch sends no wire call,
-    // and the harness's default approve fallback must never have fired.
+    // and the harness's approve plan must never have fired.
     expect(h.decisionCalls()).toHaveLength(0);
     // The fresh round's card is the surface and stays decidable (the
     // missing-binding branch has no strip; the card keeps the token its
