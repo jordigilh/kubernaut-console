@@ -1839,8 +1839,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     const roundCurrentAtCall = (approvalRoundByRarRef.current[rarName] ?? 0) === round;
     setMessages((prev) => {
       if ((approvalRoundByRarRef.current[rarName] ?? 0) === round) {
+        // Stamp every same-name marker EXCEPT ones already carrying another
+        // round's resolution: the CURRENT round's decision must not rewrite
+        // prior-round history on distinct markers (an approve-then-decline
+        // displayed as two declines). The dispatched marker is always
+        // re-stamped (same-turn re-decisions stamp the shared marker the
+        // prior round resolved); unresolved retained markers still receive
+        // the decision (the retained-marker contract).
         return prev.map((msg) =>
-          msg.approvalRef?.ref === rarName
+          msg.approvalRef?.ref === rarName && (markerId === undefined || msg.id === markerId || msg.approvalResolution === undefined)
             ? { ...msg, approvalResolution: resolution }
             : msg,
         );

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import type { ApprovalRequest, ApprovalResolution } from "../hooks/useChat";
 import {
   formatConfidenceLevel,
@@ -65,6 +65,29 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
     return new Date(request.requiredBy).getTime() - Date.now();
   });
   const [submitted, setSubmitted] = useState(false);
+  // The CURRENT request by ref: releaseLatch and the fresh-round reset run
+  // from a settled promise continuation — the click-render's `request` prop
+  // is a STALE closure when a same-token re-arm read lands before the
+  // response settles (the fresh deadline must win, never the old one).
+  // Effect-written (render-time ref writes are forbidden).
+  const requestRef = useRef(request);
+  useEffect(() => { requestRef.current = request; }, [request]);
+  // The last request object this card's latch was aligned to: a fresh read
+  // landing a NEW object (every read constructs one) means a new round —
+  // reset the latch and the countdown so the surviving same-token instance
+  // offers the successor round's controls without a remount. Gated on
+  // !decisionPending: a read landing mid-decision (the missing-binding
+  // refresh) must not churn the latch; the reset RETRIES when the pending
+  // guard clears (a fresh Pending read is server evidence the round is
+  // decidable; the next dispatch forwards the current token regardless).
+  const lastSeenRequestRef = useRef(request);
+  useEffect(() => {
+    if (request === lastSeenRequestRef.current) return;
+    if (decisionPending) return;
+    lastSeenRequestRef.current = request;
+    setTimeRemaining(new Date(request.requiredBy).getTime() - Date.now());
+    setSubmitted(false);
+  }, [request, decisionPending]);
   // Decision-neutral default: this single field feeds *either* onApprove or
   // onDecline (whichever button gets clicked), so it must never presuppose
   // which one that'll be. A prior version defaulted to `Approved by
@@ -97,7 +120,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
     // holds a stale positive value and an EXPIRED request would briefly
     // re-enable both buttons until the next tick.
     const releaseLatch = () => {
-      setTimeRemaining(new Date(request.requiredBy).getTime() - Date.now());
+      setTimeRemaining(new Date(requestRef.current.requiredBy).getTime() - Date.now());
       setSubmitted(false);
     };
     // Promise.resolve().then(...) — NOT Promise.resolve(dispatch(reason)) —
