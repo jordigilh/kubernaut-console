@@ -2756,6 +2756,72 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(resolutions[0].compareDocumentPosition(resolutions[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
+  // RESIDUAL PIN — the read-start ordering the review asked to replay: a
+  // same-token replacement read STARTS before the click (its Pending
+  // snapshot predates the decision), LANDS during the request, and the
+  // confirmed success arrives LAST. The client cannot distinguish this
+  // same-round retry read from a genuine re-arm at landing time (the wire
+  // carries no instance identity — kubernaut#2953), so the round guard
+  // treats it as a new round: the stamp skips and the card stays decidable
+  // for an already-decided round until a fresh read lands. This pins the
+  // DD's re-land residual: protecting a potentially re-armed round is the
+  // safe direction; the server's record is authoritative.
+  it("UT-CONSOLE-475-009: a replacement read landing mid-request keeps the card decidable for the recorded round (pinned residual)", async () => {
+    // Control objectives: AC-12 (documented residual shape), SOC2 CC6.1.
+    const h = wireRoundDiscriminatorHarness({ sameToken: true });
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(h.readSeq()).toBe(1);
+
+    // The replacement read STARTS before the click: the re-arm phase
+    // change fires the fetch, held by the harness.
+    h.holdNextReads();
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // NOW the operator clicks Approve: the dispatch captures round 1 (the
+    // held read's snapshot — Pending, pre-decision — has not landed yet).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // The held read LANDS during the request: its snapshot predates the
+    // server's recording, so it reports Pending; the round bumps and the
+    // card remounts (fresh latch, fresh countdown). Both buttons stay
+    // disabled while the round-1 dispatch is in flight — the owner's
+    // duplicate-dispatch guard, correct behavior in this ordering.
+    await act(async () => {
+      h.resolveHeldRead();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // The confirmed success arrives LAST: the round guard sees round 2 and
+    // skips the stamp — the resolution never reaches the marker, the guard
+    // settles, and the card is decidable for the recorded round (the
+    // accepted residual; a fresh read or the server's binding check
+    // governs the next dispatch).
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(3);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+  });
+
   // RESIDUAL PIN (fixture-building charter
   // pass, Dec 27 2026; owner-dispositioned). The DISTINCT-MARKER variant
   // of the deferred-updater window: cell 003's later-turn re-armed-round marker
