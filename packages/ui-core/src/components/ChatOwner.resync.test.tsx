@@ -1045,6 +1045,10 @@ it("IT-CONSOLE-466-003: mid-walk failing exits — the per-page smaller-tail ret
   const cappedRaw = await readRawPersistedSnapshot();
   expect(cappedRaw.historyIncomplete).toBeUndefined();
   const cappedAppended = (cappedRaw.messages as Array<{ text?: string; serverMessageId?: string }>).filter((m) => (m.text ?? "").startsWith("wcap tail turn"));
+  // The length guard first — `every` on an empty array is vacuously true,
+  // so a stamp-stripping regression that dropped the appends entirely would
+  // pass without it. The R7 scenario keeps exactly the budget (9).
+  expect(cappedAppended).toHaveLength(9);
   expect(cappedAppended.every((m) => m.serverMessageId === undefined)).toBe(true);
   armC.unmount();
 
@@ -1158,10 +1162,12 @@ it("IT-CONSOLE-466-004: bounded-walk arms — the page cap stops the walk with t
   const armB = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("stuck turn")).toBeInTheDocument());
   await settleResync();
-  // The guard fires at the no-progress candidate: one walk page per effect
-  // run (StrictMode doubles the aborted first run), never a loop.
+  // The guard fires at the no-progress candidate: exactly ONE walk page is
+  // fetched before the repeat candidate ends the walk — never a loop, and
+  // never a silent no-descent abort (a regression that skips the walk
+  // entirely issues ZERO cursor calls and fails this exact bound).
   const cursorCallsB = fetchMock.mock.calls.filter(([u]) => String(u).includes("cursor=")).length;
-  expect(cursorCallsB).toBeLessThanOrEqual(2);
+  expect(cursorCallsB).toBe(1);
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
   expect((await readRawPersistedSnapshot()).historyIncomplete).toBe(true);
   armB.unmount();
