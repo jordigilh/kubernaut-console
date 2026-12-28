@@ -305,15 +305,17 @@ export interface RestoredChatHistory {
    */
   stitchingProvenance?: "bridge";
   /**
-   * Set when a resync's backward walk failed to complete (a 404 honest
-   * limit — restart/retention — or a transient failure after the per-page
-   * retry): the merged stamps bury the
-   * un-walked remainder below the next mount's floor, and the
-   * incomplete-history note renders from this across remounts,
-   * independent of later reads' completeness. Markers set before the
-   * walk existed (buried
-   * before the walk existed) are equally permanent: the cursor cannot
-   * cross the after floor, which composes first.
+   * Set when a resync's backward walk failed to complete AND the failure
+   * buried content: a 404 honest limit (restart/retention) or a transient
+   * failure after the per-page retry, with the merge having appended
+   * (zero-delta failures bury nothing) and the tail NOT capped by the
+   * eviction guard (the R7 strip kept the floor, so withheld events stay
+   * re-fetchable and the per-mount note renders instead). The merged
+   * stamps bury the un-walked remainder below the next mount's floor, and
+   * the incomplete-history note renders from this across remounts,
+   * independent of later reads' completeness. Markers set before the walk
+   * existed are equally permanent: the cursor cannot cross the after
+   * floor, which composes first.
    */
   historyIncomplete?: true;
   /**
