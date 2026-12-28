@@ -78,7 +78,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // errors ALONGSIDE the cell's own primary failure (both display), and the
     // prefix prevents any single-error reporter from misdirecting the debug.
     if (heldFaultRegistry.length > 0) {
-      throw new Error(`Harness flow fault (afterEach): ${heldFaultRegistry[0].message}`);
+      // Rethrow the ORIGINAL fault (message prefixed in place) so its stack
+      // trace survives — a wrapped Error would discard it.
+      const fault = heldFaultRegistry[0];
+      fault.message = `Harness flow fault (afterEach): ${fault.message}`;
+      throw fault;
     }
   });
 
@@ -2775,12 +2779,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(resolutions[0].compareDocumentPosition(resolutions[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
-  // RESIDUAL PIN — the read-start ordering the review asked to replay: a
+  // RESIDUAL PIN — the read-start ordering: a
   // same-token replacement read STARTS before the click (its Pending
   // snapshot predates the decision), LANDS during the request, and the
   // confirmed success arrives LAST. The client cannot distinguish this
   // same-round retry read from a genuine re-arm at landing time (the wire
-  // carries no instance identity — kubernaut#2953), so the round guard
+  // carries no instance identity — the wire-identity residual), so the round guard
   // treats it as a new round: the stamp skips and the card stays decidable
   // for an already-decided round until a fresh read lands. This pins the
   // DD's re-land residual: protecting a potentially re-armed round is the
@@ -2806,7 +2810,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(h.readSeq()).toBe(2));
 
-    // NOW the operator clicks Approve: the dispatch captures round 1 (the
+    // NOW the operator clicks Approve: the dispatch captures the prior
+    // round (the
     // held read's snapshot — Pending, pre-decision — has not landed yet).
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
@@ -2816,7 +2821,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // The held read LANDS during the request: its snapshot predates the
     // server's recording, so it reports Pending; the round bumps and the
     // card remounts (fresh latch, fresh countdown). Both buttons stay
-    // disabled while the round-1 dispatch is in flight — the owner's
+    // disabled while the prior-round dispatch is in flight — the owner's
     // duplicate-dispatch guard, correct behavior in this ordering.
     await act(async () => {
       h.resolveHeldRead();
@@ -2824,13 +2829,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
     });
     // PIN the mid-flight disabled state the comment above claims: the
-    // remounted round-2 card has a FRESH latch (and a fresh countdown), so
+    // remounted fresh-round card has a FRESH latch (and a fresh countdown), so
     // this disabled state is decisionPending (R18-4, container-held) — the
     // owner's duplicate-dispatch guard, not the card-local `submitted`.
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
 
-    // The confirmed success arrives LAST: the round guard sees round 2 and
+    // The confirmed success arrives LAST: the round guard sees the fresh
+    // round and
     // skips the stamp — the resolution never reaches the marker, the guard
     // settles, and the card is decidable for the recorded round (the
     // accepted residual; a fresh read or the server's binding check
