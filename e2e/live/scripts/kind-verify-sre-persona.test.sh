@@ -542,7 +542,7 @@ run_case "string-typed groups claim" 1 "no sre group" -- \
 # 8. One tool answers no → the preflight fails naming the tool, with the
 #    upstream re-file pointer. KCTL_EXPECT_TOKEN pins that the can-i probe
 #    forwards the exact JWT the curl stub served.
-run_case "one tool denied (named)" 1 "denied 1 of 10 consumed tools: kubernaut_get_approval_request" -- \
+run_case "one tool denied (named)" 1 "denied 1 of 11 consumed tools: kubernaut_get_approval_request" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes \
   KCTL_CANI_ONE=no KCTL_CANI_ONE_TOOL=kubernaut_get_approval_request KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 run_case "denial carries the upstream re-file pointer" 1 "re-filing against kubernaut#1869 / kubernaut-operator#278" -- \
@@ -552,7 +552,7 @@ run_case "denial carries the upstream re-file pointer" 1 "re-filing against kube
 # 8m. Multi-denial report-all: two tools denied → BOTH named in one failure
 #     (the complete-failure-set precedent; a fail-on-first loop names only
 #     one and fails this cell).
-run_case "two tools denied (report-all)" 1 "denied 2 of 10 consumed tools: kubernaut_investigate kubernaut_get_approval_request" -- \
+run_case "two tools denied (report-all)" 1 "denied 2 of 11 consumed tools: kubernaut_investigate kubernaut_get_approval_request" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes \
   KCTL_CANI_ONE=no KCTL_CANI_ONE_TOOL="kubernaut_investigate kubernaut_get_approval_request" KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
@@ -560,7 +560,7 @@ run_case "two tools denied (report-all)" 1 "denied 2 of 10 consumed tools: kuber
 #     still probed — the can-i log must carry every tool, proving the loop
 #     did not stop at the first denial. (A fail-on-first loop stops the
 #     probes and fails this cell even if its failure message matches.)
-run_case "loop continues past a denial" 1 "denied 1 of 10 consumed tools" -- \
+run_case "loop continues past a denial" 1 "denied 1 of 11 consumed tools" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes \
   KCTL_CANI_ONE=no KCTL_CANI_ONE_TOOL=kubernaut_investigate KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 # grep -c already prints "0" on a zero-match log (exit 1), so the fallback
@@ -568,15 +568,15 @@ run_case "loop continues past a denial" 1 "denied 1 of 10 consumed tools" -- \
 # defaults to 0.
 CANI_INVOCATIONS="$(grep -c 'auth can-i use tools.kubernaut.ai/' "$KCTL_CANI_LOG" 2>/dev/null)" || true
 CANI_INVOCATIONS="${CANI_INVOCATIONS:-0}"
-if [[ $RUN_CASE_OK -eq 1 && "$CANI_INVOCATIONS" -eq 10 ]]; then
-  PASS=$((PASS+1)); echo "PASS: all 10 tools probed despite the early denial"
+if [[ $RUN_CASE_OK -eq 1 && "$CANI_INVOCATIONS" -eq 11 ]]; then
+  PASS=$((PASS+1)); echo "PASS: all 11 tools probed despite the early denial"
 else
-  FAIL=$((FAIL+1)); FAILED_NAMES+=("all 10 tools probed despite the early denial")
-  echo "FAIL: all 10 tools probed despite the early denial — case ok=${RUN_CASE_OK}, can-i invocations: ${CANI_INVOCATIONS}"
+  FAIL=$((FAIL+1)); FAILED_NAMES+=("all 11 tools probed despite the early denial")
+  echo "FAIL: all 11 tools probed despite the early denial — case ok=${RUN_CASE_OK}, can-i invocations: ${CANI_INVOCATIONS}"
 fi
 
 # 9. All tools granted + attributed → the preflight PASSES.
-run_case "all granted (happy path)" 0 "holds all 10 consumed tool grants — attributed as sre-user" \
+run_case "all granted (happy path)" 0 "holds all 11 consumed tool grants — attributed as sre-user" \
   --stdin "$EXPECTED_STDIN_BODY" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
@@ -634,9 +634,9 @@ run_case "whoami wrong user (attribution failure)" 1 "not positively attributabl
 
 # 8g. whoami oidc:<user> and keycloak/<user>: the accepted identity shapes
 #     (single colon / slash prefix).
-run_case "whoami prefixed identity accepted" 0 "holds all 10 consumed tool grants" -- \
+run_case "whoami prefixed identity accepted" 0 "holds all 11 consumed tool grants" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=prefixed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "whoami slashed identity accepted" 0 "holds all 10 consumed tool grants" -- \
+run_case "whoami slashed identity accepted" 0 "holds all 11 consumed tool grants" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=slashed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 8g2. whoami username "" (present but empty): matches no accepted shape.
@@ -706,12 +706,12 @@ run_case "no host in keycloak URL" 1 "carries no host" -- \
 {
   SRE_ENV=(LIVE_E2E_KEYCLOAK_USERNAME="sre-user" LIVE_E2E_KEYCLOAK_PASSWORD=$'sre-pass\nsecond-line\n' LIVE_E2E_SRE_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
   EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=sre-user&password=sre-pass%0Asecond-line%0A'
-  run_case "newline-bearing password (embedded + trailing)" 0 "holds all 10 consumed tool grants" \
+  run_case "newline-bearing password (embedded + trailing)" 0 "holds all 11 consumed tool grants" \
     --stdin "$EXPECTED_STDIN_BODY" -- \
     CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
   SRE_ENV=(LIVE_E2E_KEYCLOAK_USERNAME="sre-user" LIVE_E2E_KEYCLOAK_PASSWORD='sre-pass-123!' LIVE_E2E_SRE_CLIENT_SECRET='e2e+secret&')  # pre-commit:allow-sensitive — encode probe, not a real secret
   EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e%2Bsecret%26&username=sre-user&password=sre-pass-123%21'
-  run_case "special-char client secret (stdin encode)" 0 "holds all 10 consumed tool grants" \
+  run_case "special-char client secret (stdin encode)" 0 "holds all 11 consumed tool grants" \
     --stdin "$EXPECTED_STDIN_BODY" -- \
     CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
   SRE_ENV=(LIVE_E2E_KEYCLOAK_USERNAME="sre-user" LIVE_E2E_KEYCLOAK_PASSWORD='sre-pass-123!' LIVE_E2E_SRE_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
@@ -720,7 +720,7 @@ run_case "no host in keycloak URL" 1 "carries no host" -- \
 
 # 8g3. Glob metacharacters in the persona name: the quoted case patterns
 #      must match LITERALLY.
-run_case "metachar persona name accepted" 0 "holds all 10 consumed tool grants" -- \
+run_case "metachar persona name accepted" 0 "holds all 11 consumed tool grants" -- \
   LIVE_E2E_KEYCLOAK_USERNAME="sre-*user" CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=yes KCTL_WHOAMI=ok KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 run_case "metachar persona glob-near-miss rejected" 1 "not positively attributable to the sre persona" -- \

@@ -72,11 +72,12 @@ SRE_PASSWORD="${LIVE_E2E_KEYCLOAK_PASSWORD:-}"  # pre-commit:allow-sensitive —
 SRE_CLIENT_SECRET="${LIVE_E2E_SRE_CLIENT_SECRET:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
 [[ -n "${SRE_USERNAME}" && -n "${SRE_PASSWORD}" && -n "${SRE_CLIENT_SECRET}" ]] || usage
 
-# The ten tools the live suite consumes as the sre persona (#489 R5; a spec
-# consuming a NEW sre-session tool must add it here). Excluded with the
-# setup SAR receipts from run 52269367342's log: the cluster-reader,
-# remediation-case-reader and execution-reader tools are each SAR-verified
-# by the harness setup with their own ✅ line.
+# The eleven tools the live suite consumes as the sre persona (#489 R5; a
+# spec consuming a NEW sre-session tool must add it here). kubernaut_remediate
+# is the autonomous-fix.spec.ts fire-and-forget path, same logged-in sre
+# persona. Excluded with the setup SAR receipts from run 52269367342's log:
+# the cluster-reader, remediation-case-reader and execution-reader tools are
+# each SAR-verified by the harness setup with their own ✅ line.
 REQUIRED_TOOLS=(
   kubernaut_investigate
   kubernaut_investigate_alert
@@ -88,6 +89,7 @@ REQUIRED_TOOLS=(
   kubernaut_complete_no_action
   kubernaut_list_workflows
   kubernaut_get_workflow
+  kubernaut_remediate
 )
 
 # 1. The persona authenticates against the same realm (token endpoint).

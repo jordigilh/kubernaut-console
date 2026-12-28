@@ -67,7 +67,7 @@ instead of hours of opaque 300s suite timeouts.
    `kubernaut_investigate`, `kubernaut_investigate_alert`, `kubernaut_discover_workflows`,
    `kubernaut_select_workflow`, `kubernaut_present_decision`,
    `kubernaut_get_approval_request`, `kubernaut_approve`, `kubernaut_complete_no_action`,
-   `kubernaut_list_workflows`, `kubernaut_get_workflow`. `kubernaut_investigate` is
+   `kubernaut_list_workflows`, `kubernaut_get_workflow`, `kubernaut_remediate` (the autonomous-fix.spec.ts fire-and-forget path, ensemble-verified). `kubernaut_investigate` is
    re-verified despite setup's SAR check because the Dec 28 drift evidence (rules
    reconciled only at teardown) shows grants can drift between setup and suite time.
    Excluded, with the setup SAR receipts from run 52269367342's log:
