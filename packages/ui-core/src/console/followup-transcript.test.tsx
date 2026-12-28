@@ -1235,4 +1235,588 @@ describe("UT-CONSOLE-442-003: all-FIFO trail at the scan bound pairs linearly �
   });
 });
 
+// The empty-string payload ruling (docs/tests/415/IMPLEMENTATION_PLAN.md):
+// "" is a preserved record anomaly consumed by name; presence, emptiness
+// and demand are separate rules (plan §1). Control objectives:
+// FedRAMP AU-2/AU-3, AC-6, SI-10; SOC2 CC7.2; OWASP ASVS V5.1.
+
+describe("UT-CONSOLE-415-002: an outcome's \"\" question is not carried text — it pairs chronologically, and the query's text wins (AU-2/AU-3)", () => {
+  it("a \"\"-question answer pairs its real-text query: one exchange, the asked question, no fabricated answerNotRecorded", () => {
+    // Pre-fix defect: the text-match arm gated pairing on
+    // requireQuestionText "" and refused the query's real
+    // text — the answered question rendered unanswered and the exchange's
+    // question masqueraded as the carried "".
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "scaled to 3", time: "2026-02-01T10:01:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({
+      question: "what changed?",
+      answer: "scaled to 3",
+      anchorEventId: "evt-a",
+    });
+    expect(read.exchanges[0].answerNotRecorded).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-003: the refusal arm mirrors the pairing fix and flags its empty reason (AC-6)", () => {
+  it("a \"\"-question refusal with refusal_reason \"\" pairs its query and carries refusalReasonEmptyOnRecord", () => {
+    // Pre-fix defect: the refusal arm had no empty-reason flag —
+    // asymmetric with answerEmptyOnRecord — and the
+    // "" question broke pairing exactly like the answer arm's.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "", refusalReason: "", time: "2026-02-01T10:01:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({
+      question: "can you restart prod?",
+      refused: true,
+      refusalReason: "",
+      refusalReasonEmptyOnRecord: true,
+      anchorEventId: "evt-r",
+    });
+    expect(read.exchanges[0].answerNotRecorded).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-004: an unpaired \"\"-question outcome keeps its own \"\" — named at render, never masked as absent", () => {
+  it("an orphan \"\"-question answer renders 'Question: empty on the record' beside its answer", () => {
+    const events = [
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "scaled to 3" }),
+    ];
+    const read = projectFollowupTranscript(events);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    // exchangeQuestionOf("", undefined) → "": the anomaly stays named.
+    expect(read.exchanges[0].question).toBe("");
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Question: empty on the record")).toBeVisible();
+    expect(screen.getByText("Answer: scaled to 3")).toBeVisible();
+    expect(screen.queryByText(/No answer is recorded/)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-415-005: the refusal-empty prose survives the flag-driven rewrite (AC-6)", () => {
+  it("refusal_reason \"\" renders 'Refused: the refusal reason is empty on the record.' with kind refused", () => {
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "" }),
+    ];
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    const prose = screen.getByText("Refused: the refusal reason is empty on the record.");
+    expect(prose).toBeVisible();
+    expect(prose.closest("li")?.getAttribute("data-followup-exchange")).toBe("refused");
+  });
+
+  it("an ORPHAN \"\"-question refusal keeps its own \"\" — named at render, never masked as absent (ensemble round 2, run2 probe gap)", () => {
+    // The refusal twin of UT-CONSOLE-415-004's answer orphan:
+    // exchangeQuestionOf("", undefined) → "" on the refusal arm too.
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "", refusalReason: "" }),
+    ];
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Question: empty on the record")).toBeVisible();
+    expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
+    expect(screen.queryByText(/No answer is recorded/)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-415-006: demand requires text equality — a \"\"-question outcome never suppresses another consumer's disclosure (AU-2/AU-3)", () => {
+  it("the balanced group: a-blank pairs chronologically, a-real text-matches, both exchanges flag, nothing renders unanswered", () => {
+    // The balanced-group trace: presence-based demand let
+    // a-blank count as a "what changed?" consumer (2 attempts ≤ 2
+    // consumers) and silently suppressed the ambiguity flags this trail
+    // fires today. Under the equality rule a-blank is not demand; the
+    // group stays ambiguous and BOTH outcome exchanges flag.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a-blank", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "blank's answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-a-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "real's answer", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const blank = read.exchanges.find((e) => e.anchorEventId === "evt-a-blank");
+    const real = read.exchanges.find((e) => e.anchorEventId === "evt-a-real");
+    expect(blank?.question).toBe("what changed?");
+    expect(real?.question).toBe("what changed?");
+    expect(blank?.attributionAmbiguous).toBe(true);
+    expect(real?.attributionAmbiguous).toBe(true);
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-007: the P18-mirror residual — a \"\"-question outcome consuming a different-text group's attempts stays unflagged", () => {
+  it("a \"\"-question answer FIFO-pairs one of two identical-text attempts; neither exchange flags (the textless-residual class)", () => {
+    // Plan residual §5.4: excluded from a different-text group's demand
+    // by the equality rule, the ""-outcome is exactly the P18
+    // owner-dispositioned textless-residual class — pinned so it cannot
+    // silently become flag-suppressing or flag-fabricating.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const answered = read.exchanges.find((e) => e.answer === "scaled to 3");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(answered?.question).toBe("what changed?");
+    expect(answered).toBeDefined();
+    expect(answered?.attributionAmbiguous).toBeUndefined();
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-008: the flag keys on the resolved value — reason \"\" with refusal_reason absent flags and renders the empty-reason prose (AC-6)", () => {
+  it("projects and renders the reason-\"\" fallback shape", () => {
+    // A raw-column flag would leave this shape unflagged and flip the
+    // prose to the outside-context line.
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: undefined, reason: "" }),
+    ];
+    const read = projectFollowupTranscript(events);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges[0].refusalReason).toBe("");
+    expect(read.exchanges[0].refusalReasonEmptyOnRecord).toBe(true);
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-415-009: whitespace-only question text stays server-owned text — the \"\" anomaly class is exactly the empty string", () => {
+  it("a \" \"-question outcome keeps the text-match arm: it does not FIFO-pair a different-text query", () => {
+    // Pins the ruling's out-of-scope boundary (plan §1, r6490775600
+    // precedent: opaque server-owned values compared as received, never
+    // trimmed): " " is TEXT, so the outcome orphans exactly like a
+    // mistyped real text — it never falls to the chronological arm the
+    // "" anomaly takes.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: " ", answer: "scaled to 3", time: "2026-02-01T10:01:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-a");
+    expect(orphan?.question).toBe(" ");
+    expect(orphan?.answerNotRecorded).toBeUndefined();
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)?.question).toBe("what changed?");
+  });
+});
+
+describe("UT-CONSOLE-415-010: the exchange-id arm's \"\"-question outcome — the linked query's text wins", () => {
+  it("an id-paired outcome carrying question \"\" renders its linked query's text, never the masqueraded \"\"", () => {
+    // The id-paired arm also flows through exchangeQuestionOf — the
+    // former derivation rendered event.question ?? query
+    // (the "" masquerade); pinned so the arm cannot regress.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "linked question", time: "2026-02-01T10:00:00Z", followupExchangeId: "ex-Q" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "scaled to 3", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-Q" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({
+      question: "linked question",
+      answer: "scaled to 3",
+      anchorEventId: "evt-a",
+    });
+    expect(read.exchanges[0].answerNotRecorded).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-011: unmatched text-bearing outcomes keep their text evidence in the ambiguity decision (AU-2/AU-3)", () => {
+  it("two blank-question outcomes consume both attempts; the later text-bearing outcome's evidence still flags the guesses", () => {
+    // The bot-review trace: the merge base left the blank outcomes
+    // unmatched, matched the text-bearing outcome, and warned; the
+    // chronological pairing must not silently drop that warning — the
+    // blanks' exchanges disclose their guesses via the group the
+    // unmatched outcome's text evidence keeps ambiguous.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-blank-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "first blank's answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-blank-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "second blank's answer", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "text-bearing answer", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(3);
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+    const blank1 = read.exchanges.find((e) => e.anchorEventId === "evt-blank-1");
+    const blank2 = read.exchanges.find((e) => e.anchorEventId === "evt-blank-2");
+    expect(blank1?.attributionAmbiguous).toBe(true);
+    expect(blank2?.attributionAmbiguous).toBe(true);
+    const real = read.exchanges.find((e) => e.anchorEventId === "evt-real");
+    expect(real?.question).toBe("what changed?");
+    // The unmatched outcome's own exchange flags under the same
+    // per-exchange rule: which attempt it answers is underdetermined
+    // (both attempts could have preceded it, both were claimed by blanks).
+    expect(real?.attributionAmbiguous).toBe(true);
+  });
+});
+
+describe("UT-CONSOLE-415-012: a notAfter-ineligible orphan never inflates demand — it cannot suppress another exchange's warning (AU-2/AU-3)", () => {
+  it("an orphan predating every attempt is determinately orphaned; the matched consumer and the leftover attempt still flag", () => {
+    // The suppression trace: counting the unreachable orphan as demand
+    // made consumers 2 vs eligible attempts 2 — silently unflagging the
+    // genuinely ambiguous matched outcome and unanswered attempt.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-orphan-early", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "orphan predating every attempt", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "matched answer", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-orphan-early");
+    const real = read.exchanges.find((e) => e.anchorEventId === "evt-real");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(orphan).toBeDefined();
+    expect(orphan?.attributionAmbiguous).toBeUndefined();
+    expect(real).toBeDefined();
+    expect(real?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBe(true);
+  });
+});
+
+describe("UT-CONSOLE-415-013: the refusal branch of the unmatched-text machinery — same demand gate, same per-exchange flag (AC-6)", () => {
+  it("two blank-question refusals consume both attempts; the unmatched text-bearing refusal flags under the same rule", () => {
+    // Both outcome branches push to the unmatched collection; the
+    // refusal arm must behave identically to the answer arm the
+    // sibling cells pin (the two-blank trace leaves the text-bearing
+    // refusal nothing to match).
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-blank-r-1", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "", refusalReason: "outside the terminal context", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-blank-r-2", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "", refusalReason: "outside the terminal context", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-real-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "outside the terminal context", time: "2026-02-01T10:05:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+    const blankRefusals = read.exchanges.filter((e) => e.anchorEventId.startsWith("evt-blank-r"));
+    expect(blankRefusals).toHaveLength(2);
+    for (const exchange of blankRefusals) {
+      expect(exchange.attributionAmbiguous).toBe(true);
+    }
+    const realRefusal = read.exchanges.find((e) => e.anchorEventId === "evt-real-r");
+    expect(realRefusal).toBeDefined();
+    expect(realRefusal?.attributionAmbiguous).toBe(true);
+    expect(realRefusal?.question).toBe("can you restart prod?");
+  });
+});
+
+describe("UT-CONSOLE-415-014: one attempt, two claimants — the blank pairs, the text-bearing outcome orphans; no flag (the single-attempt class)", () => {
+  it("renders two answered exchanges unflagged; the ambiguity flag's scope is attempt-attribution, not outcome-authenticity", () => {
+    // With ONE attempt there is nothing underdetermined about WHICH
+    // attempt each outcome answers (the flag's pinned scope); which
+    // OUTCOME is the real answer is a different axis, unflagged in the
+    // merge base too. Pinned so the shape cannot silently drift; named
+    // as a plan residual for the owner.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-blank", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "blank's answer", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "real's answer", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+    const blank = read.exchanges.find((e) => e.anchorEventId === "evt-blank");
+    expect(blank?.question).toBe("what changed?");
+  });
+});
+
+describe("UT-CONSOLE-415-015: an incomplete trail renders the ambiguity notes scoped to the loaded trail — no unloaded-page fabrication, no on-the-record overclaim", () => {
+  it("the all-outcome-flag shape (011's trail) renders three loaded-trail-scoped ambiguity notes under trailIncomplete", () => {
+    // The all-outcome-flag population has no unanswered entry to carry
+    // the incomplete hedge — the note's own prose must scope honestly.
+    const events = [
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-blank-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "first blank's answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-blank-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "second blank's answer", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "text-bearing answer", time: "2026-02-01T10:05:00Z" }),
+    ];
+    const { container } = render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess trailIncomplete read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    const notes = container.querySelectorAll('[data-followup-ambiguity="true"]');
+    expect(notes).toHaveLength(3);
+    for (const note of notes) {
+      expect(note.textContent).toMatch(/determinately answered in the loaded trail/);
+    }
+    expect(screen.getAllByText(/not derivable from the loaded trail/)).toHaveLength(3);
+    expect(screen.queryByText(/The trail is not fully loaded/)).toBeNull();
+  });
+});
+
+describe("UT-CONSOLE-415-016: the void-link door — a failed exchange-id link excludes the outcome from demand; the group's flag is suppressed (residual 5.7)", () => {
+  it("the 011 trail with the text outcome's id duplicated across outcomes fires ZERO flags where the id-less twin fires three", () => {
+    // The corruption arm of the zero-consumer class: the duplicate id
+    // fails BOTH linked outcomes closed (the symmetric duplicate-id
+    // fail-closed rule), and
+    // the id-bearing exclusion keeps them out of the unmatched-demand
+    // collection — the blanks' FIFO guesses render as determinate
+    // answers. Pinned so the shape cannot silently drift; the demand
+    // extension is owner-gated (plan residual 5.7).
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-blank-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "first blank's answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-blank-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "second blank's answer", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-real-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first linked answer", time: "2026-02-01T10:05:00Z", followupExchangeId: "ex-D" }),
+      followupEvent("evt-real-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second linked answer", time: "2026-02-01T10:06:00Z", followupExchangeId: "ex-D" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(4);
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+    for (const exchange of read.exchanges) {
+      expect(exchange.attributionAmbiguous).toBeUndefined();
+    }
+  });
+});
+
+describe("UT-CONSOLE-415-017: pairing's session eligibility gates unmatched demand — a \"\"-session outcome cannot claim omitted-session attempts (AU-2/AU-3)", () => {
+  it("the multi-session trail retains the valid answer's and leftover query's warnings; the \"\"-session answer stays determinately session-orphaned", () => {
+    // The bot's trace: the group key merges omitted and \"\" session ids,
+    // the pairing scope does not — counting the \"\"-session answer as
+    // demand for omitted-session attempts suppressed warnings the merge
+    // base retained. The disposed event makes the trail multi-session
+    // (crossBucketSafe false), which is what separates the scopes.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z", mcpSessionId: undefined }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z", mcpSessionId: undefined }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "valid answer", time: "2026-02-01T10:03:00Z", mcpSessionId: undefined }),
+      followupEvent("evt-d", FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: "2026-02-01T10:04:00Z", mcpSessionId: "sess-other" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "empty-session answer", time: "2026-02-01T10:05:00Z", mcpSessionId: "" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const valid = read.exchanges.find((e) => e.anchorEventId === "evt-a1");
+    const emptySession = read.exchanges.find((e) => e.anchorEventId === "evt-a2");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(valid).toBeDefined();
+    expect(valid?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBe(true);
+    // Determinately session-orphaned: its pairing scope reaches none of
+    // the group's attempts, so its attribution is not underdetermined.
+    expect(emptySession).toBeDefined();
+    expect(emptySession?.attributionAmbiguous).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-018: the determinate-claim capacity rule — an unmatched outcome claiming only determinately-matched attempts never inflates demand", () => {
+  it("the q1, a1, orphan, q2, q3, a2 trace retains the late answer's and leftover attempt's warnings; the orphan stays unflagged", () => {
+    // The bot's capacity trace: a1 and the orphan can both answer only
+    // q1 — counting the orphan as another consumer made 3 consumers vs
+    // 3 eligible attempts and suppressed warnings the merge base
+    // retained. q1 is determinately claimed by a1's text match, so the
+    // orphan adds no attribution pressure.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-a1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first answer", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-orphan", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "orphan answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:05:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "late answer", time: "2026-02-01T10:06:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-orphan");
+    const late = read.exchanges.find((e) => e.anchorEventId === "evt-a2");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(orphan).toBeDefined();
+    expect(orphan?.attributionAmbiguous).toBeUndefined();
+    expect(late).toBeDefined();
+    expect(late?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBe(true);
+  });
+
+  it("the refusal arm of the same capacity rule", () => {
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-r1", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "outside the terminal context", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-orphan-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "outside the terminal context", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:05:00Z" }),
+      followupEvent("evt-r2", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "outside the terminal context", time: "2026-02-01T10:06:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-orphan-r");
+    const late = read.exchanges.find((e) => e.anchorEventId === "evt-r2");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(orphan).toBeDefined();
+    expect(orphan?.attributionAmbiguous).toBeUndefined();
+    expect(late).toBeDefined();
+    expect(late?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBe(true);
+  });
+});
+
+describe("UT-CONSOLE-415-019: the ambiguity check stays linear on the pathological same-text trail (the scan-bound guard)", () => {
+  it("n same-text queries, n textless answers, one same-text unmatched answer — projected within the pathological-regression bound", () => {
+    // The bot's probe shape: the pre-short-circuit check allocated a
+    // filtered list per consumed outcome and measured ~2,981 ms at
+    // n=4000 (merge base 24 ms). Post-fix the check exits at the second
+    // eligible attempt; n=2000 with a generous bound holds ~20x
+    // headroom over the linear path (the single-retry saturation
+    // policy of the 442 bench lane applies).
+    const n = 2_000;
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: trailTime(10, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { answer: `answer ${i}`, time: trailTime(20, i) }));
+    }
+    events.push(followupEvent("a-unmatched", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "unmatched answer", time: trailTime(21, n) }));
+    const read = projectWithReceipt(events, 500, "UT-CONSOLE-415-019: 4,001-event same-text ambiguity trail");
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(n + 1);
+    // The unmatched answer's evidence keeps the group ambiguous; its
+    // own exchange flags (n attempts precede it).
+    const unmatched = read.exchanges.find((e) => e.anchorEventId === "a-unmatched");
+    expect(unmatched?.attributionAmbiguous).toBe(true);
+  });
+
+  it("the all-determinate-claimed hostile shape stays within the bound (the demand gate's fail path)", () => {
+    // n attempts all determinately claimed by text matches, then n
+    // unmatched same-text answers — every demand-gate check scans the
+    // full attempt list and fails. The O(1) determinate-check-first
+    // conjunct order keeps the fail path cheap (the full scan is
+    // set-lookups, never re-pairing).
+    const n = 1_500;
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: trailTime(10, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `answer ${i}`, time: trailTime(20, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`u-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `unmatched ${i}`, time: trailTime(21, i) }));
+    }
+    const read = projectWithReceipt(events, 500, "UT-CONSOLE-415-019b: all-determinate hostile trail");
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    // Every attempt is determinately text-matched; the unmatched
+    // outcomes add no demand and nothing flags.
+    expect(read.exchanges).toHaveLength(2 * n);
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+    expect(read.exchanges.find((e) => e.attributionAmbiguous === true)).toBeUndefined();
+  });
+
+  it("the scan-bound 3-way hostile split stays within the 442 pathological bound (the O(n*m) fail path is set-lookups)", () => {
+    // The demand gate's fail path: a per-group claimable flag (O(1)
+    // rejection when every attempt is determinately claimed) plus the
+    // time-sorted break (the pairing loop's own receipt: ineligibility
+    // propagates through the sorted order) bound each scan. Probe
+    // receipts at n=6,000 (18,000 events): 46.3 ms post-fix vs
+    // 831.4 ms pre-fix — the quadratic is gone; a slow regression
+    // here flips this RED.
+    const n = 6_000;
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: trailTime(10, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`a-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `answer ${i}`, time: trailTime(20, i) }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`u-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `unmatched ${i}`, time: trailTime(21, i) }));
+    }
+    const read = projectWithReceipt(events, 1_500, "UT-CONSOLE-415-019c: scan-bound 3-way hostile split");
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2 * n);
+    expect(read.exchanges.find((e) => e.attributionAmbiguous === true)).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-020: the session-scoped claimable index — the session-ineligible fail path is O(1), never a full-list scan (the scan-bound guard)", () => {
+  it("n omitted-session queries + n empty-session outcomes on a multi-session trail projects within the bound", () => {
+    // The bot's measured probe: the unindexed gate scanned every
+    // claimable attempt before the session rejection — 4,143 ms at
+    // n=6,000 (merge base 48 ms). The session-scoped lists reject at
+    // O(1): the empty-session outcome's scope list is absent (only the
+    // omitted-session scope was populated), so no scan runs at all.
+    const n = 6_000;
+    const events: AuditEventRecord[] = [];
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`q-${i}`, FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: trailTime(10, i), mcpSessionId: undefined }));
+    }
+    for (let i = 0; i < n; i += 1) {
+      events.push(followupEvent(`u-${i}`, FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: `unmatched ${i}`, time: trailTime(20, i), mcpSessionId: "" }));
+    }
+    events.push(followupEvent("evt-d", FOLLOWUP_EVENT_TYPES.sessionDisposed, { time: trailTime(21, n), mcpSessionId: "other" }));
+    const read = projectWithReceipt(events, 500, "UT-CONSOLE-415-020: session-ineligible fail path");
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    // Every empty-session outcome is determinately session-orphaned:
+    // no demand, no flags, no unanswered (the queries are consumed by
+    // nothing — they render unanswered).
+    expect(read.exchanges.find((e) => e.attributionAmbiguous === true)).toBeUndefined();
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeDefined();
+  });
+});
+
+describe("UT-CONSOLE-415-021: distinct-claim reservation — two unmatched outcomes that can only claim the SAME attempt do not double the matching capacity", () => {
+  it("the q1, blank, orphan1, orphan2, q2, q3, a2 trace retains a2's and the leftover attempt's warnings; both orphans stay unflagged", () => {
+    // The bot's follow-up trace: orphan1 and orphan2 can each only claim
+    // q1 (q2 and q3 postdate them) — admitting both made 3 consumers vs
+    // 3 eligible attempts and suppressed the warnings the merge base
+    // retained, though no perfect matching exists (both orphans need
+    // q1). The reservation admits ONE claim per attempt: orphan1
+    // reserves q1; orphan2 finds no unreserved capacity in its prefix
+    // and stays out.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-blank", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "blank's answer", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-orphan-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first orphan", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-orphan-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second orphan", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:05:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:06:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "late answer", time: "2026-02-01T10:07:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const orphan1 = read.exchanges.find((e) => e.anchorEventId === "evt-orphan-1");
+    const orphan2 = read.exchanges.find((e) => e.anchorEventId === "evt-orphan-2");
+    const late = read.exchanges.find((e) => e.anchorEventId === "evt-a2");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    // The orphans' own exchanges stay unflagged (each can claim only one
+    // attempt); the late answer's and leftover attempt's attribution is
+    // the ambiguity the flag discloses.
+    expect(orphan1).toBeDefined();
+    expect(orphan1?.attributionAmbiguous).toBeUndefined();
+    expect(orphan2).toBeDefined();
+    expect(orphan2?.attributionAmbiguous).toBeUndefined();
+    expect(late).toBeDefined();
+    expect(late?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBe(true);
+  });
+});
+
 afterEach(() => cleanup());

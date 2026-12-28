@@ -155,6 +155,9 @@ function followupString(value: unknown): string | undefined {
   // followup-typed rows — an upstream bug writing "" answers is a record
   // anomaly the projection flags (answerEmptyOnRecord), never silently
   // dropped to "absent" (which would masquerade as version skew).
+  // The empty-string ruling (docs/tests/415/IMPLEMENTATION_PLAN.md §1):
+  // the projection consumes "" by name per arm — pairing treats it as
+  // not-text; null/undefined stay honestly absent.
   return value;
 }
 
