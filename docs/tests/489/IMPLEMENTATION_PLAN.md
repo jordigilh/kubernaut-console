@@ -35,42 +35,78 @@ instead of hours of opaque 300s suite timeouts.
 ## Requirements
 
 1. **R1 — sre token**: obtain an `sre-user` access token from the demo realm by the same
-   direct-grant path the deny-persona preflight uses (`LIVE_E2E_KEYCLOAK_USERNAME` /
-   `LIVE_E2E_KEYCLOAK_PASSWORD` are already job-level env; client secret scoped to the
-   preflight step exactly as #459 scoped `LIVE_E2E_DENY_CLIENT_SECRET`).
+   direct-grant path the deny-persona preflight uses. Verified against the pinned upstream
+   realm fixture (`kubernaut/test/infrastructure/keycloak-realm-demo.json`): `sre-user`
+   exists (line 418) with password credentials, the `offline_access` realm role (the #484
+   `not_allowed` class is covered) and group `/sre` (line 431); the
+   `kubernaut-apifrontend` client carries `directAccessGrantsEnabled: true` (line 130).
+   Credentials ride job-level `LIVE_E2E_KEYCLOAK_USERNAME` / `LIVE_E2E_KEYCLOAK_PASSWORD`
+   (verified at `e2e-live.yml:1017-1018`); the client secret is step-scoped (R6).
 2. **R2 — group claim**: the token's `groups` claim must carry `sre` (whole-element match,
-   the #465 slashed-group lesson). Missing group → fail naming realm drift.
+   the #465 slashed-group lesson). The expected literal is pinned by the fixture: group
+   `/sre` + the realm mapper's `full.path:false` emits the bare name `sre`. Missing group
+   → fail naming realm drift.
 3. **R3 — tool grants**: `kubectl auth can-i use tools.kubernaut.ai/<tool>` must answer
    `yes` for every tool the live suite consumes as the sre persona, probed via a
-   bearer-only kubeconfig (the #459 cert-shadowing lesson). Any `no` → fail naming the
-   denied tool and pointing at `kubernaut-system-tool-sre`. Any tool error / Unauthorized →
-   fail-closed, never a silent pass.
+   bearer-only kubeconfig (the #459 cert-shadowing lesson). `can-i` prints `no` with exit
+   1, so each probe runs under `set +e` with captured stdout/stderr (`can-i` stdout is the
+   contract — the deny script's own lesson). The loop probes ALL tools and reports the
+   complete denied set before failing (kind-preflight's report-the-complete-failure-set
+   precedent), so one run names every drifted grant, not just the first. Any tool error /
+   Unauthorized → fail-closed with the same taxonomy as the deny script, never a silent
+   pass. SAR aggregates across all bound roles, so the assertion is "some role grants the
+   sre persona this tool" — it does not pin which role.
 4. **R4 — positive attribution**: the probe identity is positively attributed via
    `kubectl auth whoami` (bare username or single prefix segment), so a `yes` from any
-   other identity (e.g. kubeconfig client cert) cannot pass the gate.
-5. **R5 — tool list**: the verified set is enumerated from the live specs' sre-persona MCP
-   tool surface (expected: `kubernaut_investigate`, `kubernaut_discover_workflows`,
+   other identity (e.g. kubeconfig client cert) cannot pass the gate. Attribution runs
+   once, after the tool loop, so an unauthenticatable token is caught by the first can-i
+   probe's Unauthorized branch with whoami never reached (the deny harness's ordering
+   pin).
+5. **R5 — tool list**: the verified set is enumerated from the live specs' sre-persona
+   MCP tool surface and pinned in one place in the script:
+   `kubernaut_investigate`, `kubernaut_investigate_alert`, `kubernaut_discover_workflows`,
+   `kubernaut_select_workflow`, `kubernaut_present_decision`,
    `kubernaut_get_approval_request`, `kubernaut_approve`, `kubernaut_complete_no_action`,
-   `kubernaut_list_workflows`, `kubernaut_get_workflow`) and pinned in one place in the
-   script; harness-owned-role tools (`kubernaut_list_remediation_cases` etc.) stay out —
-   setup already SAR-verifies those.
+   `kubernaut_list_workflows`, `kubernaut_get_workflow`. `kubernaut_investigate` is
+   re-verified despite setup's SAR check because the Dec 28 drift evidence (rules
+   reconciled only at teardown) shows grants can drift between setup and suite time.
+   Excluded, with the setup SAR receipts from run 52269367342's log:
+   `kubernaut_list_remediation_cases` / `kubernaut_get_remediation_case`
+   (remediation-case-reader), `kubernaut_list_fleet_clusters` /
+   `kubernaut_get_fleet_cluster` / `kubernaut_read_policy_context` (cluster-reader),
+   `kubernaut_list_workflow_executions` / `kubernaut_get_workflow_execution`
+   (execution-reader) — each is SAR-verified by the harness setup with its own ✅ line.
+   Any future spec consuming a NEW sre-session tool must add it to the pinned list.
 6. **R6 — wiring**: the new script runs in the e2e-live.yml preflight step immediately
    after `kind-verify-deny-persona.sh`, both lanes, both personas gated before any fixture
-   or suite step spends time.
+   or suite step spends time. The sre script's direct-grant secret rides a
+   persona-correctly-named step env `LIVE_E2E_SRE_CLIENT_SECRET` (sourced from the same
+   repo var as the deny secret — it is the same realm client `kubernaut-apifrontend`),
+   NOT a reuse of the deny-named variable.
 
 ## Design
 
 - New `e2e/live/scripts/kind-verify-sre-persona.sh` — sibling of
   `kind-verify-deny-persona.sh`, reusing its shape: token fetch → JWT group check →
-  bearer-only kubeconfig build (keep server+CA, strip credentials) → per-tool can-i loop →
-  whoami attribution. Failure taxonomy mirrors the deny script's: realm drift / upstream
-  OIDC gap (Unauthorized-shaped) / tool error / denied tool — each its own message.
-- New `e2e/live/scripts/kind-verify-sre-persona.test.sh` + stub-kubectl test entry
-  (mirroring `test-kind-verify-deny-persona.sh`'s stub and cell structure) covering:
-  happy path, missing sre group, per-tool `no` (names the tool), can-i tool error,
-  Unauthorized-shaped failure, whoami misattribution, bearer isolation pins.
-- One workflow edit: the preflight step in `e2e-live.yml` gains the invocation + step-scoped
-  secret env. No dual mode, no feature flag: the gate always runs on both lanes.
+  bearer-only kubeconfig build (keep server+CA, strip credentials) → per-tool can-i loop
+  (`set +e` per probe, probe-all-and-report) → whoami attribution. Failure taxonomy
+  mirrors the deny script's: realm drift / upstream OIDC gap (Unauthorized-shaped) / tool
+  error / denied tool — each its own message. A comment pins the token-audience
+  expectation: the fixture's `kubernaut-apifrontend-audience` scope keeps
+  `kubernaut-console` in the token's `aud`, which the hub apiserver's OIDC authenticator
+  validates — an audience-scope change in the fixture surfaces as Unauthorized, named by
+  the upstream-gap message rather than a silent pass.
+- New `e2e/live/scripts/kind-verify-sre-persona.test.sh` (the stub-curl/stub-kubectl
+  execution probe) plus its CI entry `test-kind-verify-sre-persona.sh`, both mirroring the
+  deny pair's file roles. The cell taxonomy is INHERITED BY REFERENCE from
+  `kind-verify-deny-persona.test.sh` (JWT decode variants, URL shapes, unset/empty env,
+  rejected legacy flags, credential-stdin exact-match, can-i-first/whoami-never-reached
+  ordering) plus the sre-specific cells: per-tool `no` (names the tool), a
+  tool-N+1-denied-after-tool-N-passed cell proving loop continuation, and the multi-denial
+  report-all cell.
+- One workflow edit: the preflight step in `e2e-live.yml` gains the invocation + the
+  step-scoped `LIVE_E2E_SRE_CLIENT_SECRET` env. No dual mode, no feature flag: the gate
+  always runs on both lanes.
 
 ## Acceptance cells
 
@@ -92,7 +128,7 @@ instead of hours of opaque 300s suite timeouts.
 - The upstream root cause (why `kubernaut-system-tool-sre` lost its tool resourceNames /
   the deny persona gained writer) is NOT fixed here; owner-gated upstream re-file per the
   issue checklist.
-- The sre direct-grant client capability must be confirmed against the pinned realm
-  fixture (`test/infrastructure/keycloak-realm-demo.json`) during implementation; if
-  sre-user has no direct-grant path, that is an upstream fixture gap that blocks R1 and
-  escalates to the owner rather than a workaround in this repo.
+- The R1 direct-grant and R2 group-literal residuals were RESOLVED during pre-review with
+  fixture receipts (kubernaut `test/infrastructure/keycloak-realm-demo.json` lines 130,
+  418, 431): `sre-user` authenticates via the `kubernaut-apifrontend` direct-grant client
+  and carries the fixture group `/sre` (mapper emits bare `sre`).
