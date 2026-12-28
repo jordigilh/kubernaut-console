@@ -77,19 +77,24 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   // The last request object this card's latch was aligned to: a fresh read
   // landing a NEW object (every read constructs one) means a new round —
   // reset the latch and the countdown so the surviving same-token instance
-  // offers the successor round's controls without a remount. Gated on
-  // !decisionPending (a read landing mid-decision — the missing-binding
-  // refresh — must not churn the latch; this gate RETRIES when the pending
-  // guard clears, because decisionPending is a dep) and on a card-local
-  // dispatch marker (the click-to-dispatch microtask window: submitted is
-  // already latched synchronously while the owner's pending set has not
-  // flipped yet; this gate does NOT retry — the marker clears only at
-  // settle, by which time the decision governs the latch) and on the read
-  // reporting Pending (a DECIDED fresh read is not server evidence the
-  // round is decidable — the resolution path governs those; the gate does
-  // not consume the alignment so a later Pending round still resets).
+  // offers the successor round's controls without a remount. Gates: the
+  // owner's pending flag (retries on clear — it is a dep); the card-local
+  // dispatch marker (the click-to-dispatch microtask window; no retry — it
+  // clears at settle); the kept-latch marker (an UNKNOWN-OUTCOME settle's
+  // Pending read is stale-ambiguous — the reset must not re-enable a
+  // possibly-recorded approve; recovery is the remount path); and a STRICT
+  // Pending decision field (an omitted field is a malformed/legacy shape,
+  // not decidable evidence). None of the gates consume the alignment, so a
+  // later clean round still resets.
   const lastSeenRequestRef = useRef(request);
   const dispatchInFlightRef = useRef(false);
+  // Kept-latch state: an UNKNOWN-OUTCOME settle (the handler returned
+  // undefined — the approve may have recorded server-side) deliberately
+  // keeps the latch. A subsequent Pending read is STALE-AMBIGUOUS relative
+  // to that approve (the read may predate the server's recording), so the
+  // reset must NOT fire — recovery is the remount path, same as the
+  // pre-existing stuck-latch recovery.
+  const keptUnknownRef = useRef(false);
   // Decision-neutral default: this single field feeds *either* onApprove or
   // onDecline (whichever button gets clicked), so it must never presuppose
   // which one that'll be. A prior version defaulted to `Approved by
@@ -101,8 +106,10 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   const [reason, setReason] = useState(() => `Reviewed by ${userName || "operator"}`);
   useEffect(() => {
     if (request === lastSeenRequestRef.current) return;
-    if (decisionPending || dispatchInFlightRef.current) return;
-    if (request.decision !== undefined && request.decision !== "Pending") return;
+    if (decisionPending || dispatchInFlightRef.current || keptUnknownRef.current) return;
+    // STRICT Pending: an omitted decision field is a distinct (malformed/
+    // legacy) shape, not evidence the round is decidable.
+    if (request.decision !== "Pending") return;
     lastSeenRequestRef.current = request;
     setTimeRemaining(new Date(request.requiredBy).getTime() - Date.now());
     setSubmitted(false);
@@ -137,6 +144,7 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
     // re-enable both buttons until the next tick.
     const releaseLatch = () => {
       dispatchInFlightRef.current = false;
+      keptUnknownRef.current = false;
       setTimeRemaining(new Date(requestRef.current.requiredBy).getTime() - Date.now());
       setSubmitted(false);
     };
@@ -145,7 +153,18 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
     // handler instead of propagating out of the click and stranding the
     // latch (round-5 review).
     Promise.resolve().then(() => dispatch(reason)).then(
-      (accepted) => { if (accepted === false) releaseLatch(); else dispatchInFlightRef.current = false; },
+      (accepted) => {
+        if (accepted === false) releaseLatch();
+        else {
+          // `true` = recorded for the current round — the latch's job is
+          // done; the card renders resolved. `undefined` = unknown outcome
+          // — the latch is KEPT (the approve may have recorded) and the
+          // kept-latch marker blocks the fresh-round reset until a clean
+          // release (remount or an explicit refusal path).
+          dispatchInFlightRef.current = false;
+          if (accepted === undefined) keptUnknownRef.current = true;
+        }
+      },
       () => releaseLatch(),
     );
   };
