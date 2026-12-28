@@ -1781,4 +1781,42 @@ describe("UT-CONSOLE-415-020: the session-scoped claimable index — the session
   });
 });
 
+describe("UT-CONSOLE-415-021: distinct-claim reservation — two unmatched outcomes that can only claim the SAME attempt do not double the matching capacity", () => {
+  it("the q1, blank, orphan1, orphan2, q2, q3, a2 trace retains a2's and the leftover attempt's warnings; both orphans stay unflagged", () => {
+    // The bot's follow-up trace: orphan1 and orphan2 can each only claim
+    // q1 (q2 and q3 postdate them) — admitting both made 3 consumers vs
+    // 3 eligible attempts and suppressed the warnings the merge base
+    // retained, though no perfect matching exists (both orphans need
+    // q1). The reservation admits ONE claim per attempt: orphan1
+    // reserves q1; orphan2 finds no unreserved capacity in its prefix
+    // and stays out.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-blank", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "blank's answer", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-orphan-1", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "first orphan", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-orphan-2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "second orphan", time: "2026-02-01T10:04:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:05:00Z" }),
+      followupEvent("evt-q3", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:06:00Z" }),
+      followupEvent("evt-a2", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "late answer", time: "2026-02-01T10:07:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    const orphan1 = read.exchanges.find((e) => e.anchorEventId === "evt-orphan-1");
+    const orphan2 = read.exchanges.find((e) => e.anchorEventId === "evt-orphan-2");
+    const late = read.exchanges.find((e) => e.anchorEventId === "evt-a2");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    // The orphans' own exchanges stay unflagged (each can claim only one
+    // attempt); the late answer's and leftover attempt's attribution is
+    // the ambiguity the flag discloses.
+    expect(orphan1).toBeDefined();
+    expect(orphan1?.attributionAmbiguous).toBeUndefined();
+    expect(orphan2).toBeDefined();
+    expect(orphan2?.attributionAmbiguous).toBeUndefined();
+    expect(late).toBeDefined();
+    expect(late?.attributionAmbiguous).toBe(true);
+    expect(unanswered).toBeDefined();
+    expect(unanswered?.attributionAmbiguous).toBe(true);
+  });
+});
+
 afterEach(() => cleanup());
