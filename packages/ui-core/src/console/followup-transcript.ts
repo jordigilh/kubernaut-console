@@ -782,8 +782,9 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // consumedBy keys are query ids; #442: the query row comes from the
       // per-call queriesById index (formerly orderedQueries.find per entry).
       const query = queriesById.get(queryId);
-      // A consumed query always exists in orderedQueries (takeQuery drew
-      // from it); undefined only if ids collided, which the dedup prevents.
+      // Defensive: the dedup prevents id collisions, so a consumed query
+      // always resolves here — but a corrupt trail must not crash the
+      // pass; the unresolvable entry simply contributes no accounting.
       if (query === undefined) continue;
       // #438: an EXCHANGE-ID pairing is determinate — the server supplied
       // the exact link, so it is never ambiguity and never counts as text
