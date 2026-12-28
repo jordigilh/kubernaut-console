@@ -1341,7 +1341,7 @@ describe("UT-CONSOLE-415-006: demand requires text equality — a \"\"-question 
   });
 });
 
-describe("UT-CONSOLE-415-007: the P18-mirror residual — a \"\"-question outcome among repeated different-text attempts stays unflagged", () => {
+describe("UT-CONSOLE-415-007: the P18-mirror residual — a \"\"-question outcome consuming a different-text group's attempts stays unflagged", () => {
   it("a \"\"-question answer FIFO-pairs one of two identical-text attempts; neither exchange flags (the textless-residual class)", () => {
     // Plan residual §5.4: excluded from a different-text group's demand
     // by the equality rule, the ""-outcome is exactly the P18
@@ -1377,6 +1377,27 @@ describe("UT-CONSOLE-415-008: the flag keys on the resolved value — reason \"\
     expect(read.exchanges[0].refusalReasonEmptyOnRecord).toBe(true);
     render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
     expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
+  });
+});
+
+describe("UT-CONSOLE-415-009: whitespace-only question text stays server-owned text — the \"\" anomaly class is exactly the empty string", () => {
+  it("a \" \"-question outcome keeps the text-match arm: it does not FIFO-pair a different-text query", () => {
+    // Pins the ruling's out-of-scope boundary (plan §1, r6490775600
+    // precedent: opaque server-owned values compared as received, never
+    // trimmed): " " is TEXT, so the outcome orphans exactly like a
+    // mistyped real text — it never falls to the chronological arm the
+    // "" anomaly takes.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: " ", answer: "scaled to 3", time: "2026-02-01T10:01:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const orphan = read.exchanges.find((e) => e.anchorEventId === "evt-a");
+    expect(orphan?.question).toBe(" ");
+    expect(orphan?.answerNotRecorded).toBeUndefined();
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)?.question).toBe("what changed?");
   });
 });
 

@@ -724,13 +724,13 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // the exact link, so it is never ambiguity and never counts as text
       // group demand (counting it would suppress the flag for the remaining
       // genuinely ambiguous attempts).
-      // Defect 2: only outcomes CARRYING their own question text are
-      // demand — a textless consumer's exchange still flags below.
-      // #415 (adversarial round 0, finding 1): demand requires text
-      // EQUALITY with the consumed attempt — a ""-question consumer of a
-      // different-text group is the P18 textless-residual class, never
-      // demand (presence-based counting let it suppress another
-      // consumer's ambiguity disclosure).
+      // Defect 2 + #415 (adversarial round 0, finding 1): demand requires
+      // the consumer's question text to EQUAL the consumed attempt's — a
+      // textless (undefined) consumer and a ""-question consumer of a
+      // different-text group are both the never-demand P18
+      // textless-residual class (presence-based counting let the latter
+      // suppress another consumer's ambiguity disclosure); a non-demand
+      // consumer's exchange still flags below when the group is ambiguous.
       if (query !== undefined && !pairedById && query.question !== undefined && outcome.question === query.question) {
         push(consumersByKey, groupKey(query), outcome);
       }
