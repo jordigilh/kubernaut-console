@@ -58,6 +58,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     sessionStorage.clear();
     _resetSession();
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    // Per-test deadline freeze: each test's first read captures its own
+    // required_by against THIS test's fake clock.
+    requiredByFrozenRef.value = undefined;
     mockStreamA2A.mockReset();
     mockSubscribeStatus.mockReset();
     mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
@@ -2158,10 +2161,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // Pending with its OWN token (v<readSeq>), so a decision must bind to the
   // CURRENT round's read; the sameToken option deliberately repeats the
   // prior round's token (the surviving-card-instance window). The default
-  // deadline is frozen at FIRST READ (one value shared by every round —
-  // captured inside the test run, not at module import). Flat wire shape
-  // (the pinned kubernaut_get_approval_request DTO): the request's decision
-  // state travels in the top-level `decision` field.
+  // deadline is frozen at each TEST's first read (reset in the beforeEach —
+  // fake clocks restart per test, so a value frozen in an earlier test
+  // would age against this test's clock). Flat wire shape (the pinned
+  // kubernaut_get_approval_request DTO): the request's decision state
+  // travels in the top-level `decision` field.
   const requiredByFrozenRef = { value: undefined as string | undefined };
   const pendingBindingRead = (token: string) => ({
     result: {

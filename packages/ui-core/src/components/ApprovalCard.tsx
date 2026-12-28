@@ -88,6 +88,14 @@ export function ApprovalCard({ request, resolution, onApprove, onDecline, userNa
   // result), so a rejection here is a wiring bug — a re-enabled card
   // surfaces it via
   // the owner's guards instead of dead-ending behind a stuck latch.
+  // Decision-neutral default: this single field feeds *either* onApprove or
+  // onDecline (whichever button gets clicked), so it must never presuppose
+  // which one that'll be. A prior version defaulted to `Approved by
+  // ${userName}` unconditionally — clicking Decline without editing the
+  // field then sent that literal "Approved by..." text as the *rejection*
+  // reason, producing a self-contradictory audit trail (RAR condition:
+  // "Rejected by X: Approved by X"). Confirmed live against a real cluster,
+  // 2026-08-10 (kubernaut #2061/#2064 decline-path re-validation).
   const [reason, setReason] = useState(() => `Reviewed by ${userName || "operator"}`);
   const submitDecision = (dispatch: (reason: string) => ApprovalAcceptance) => {
     if (decisionPending) return;
