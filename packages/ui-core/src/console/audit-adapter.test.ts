@@ -783,3 +783,33 @@ describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser 
     expect(read.message).toBe("The audit lifecycle read returned an unknown state.");
   });
 });
+
+// #415 (docs/tests/415/IMPLEMENTATION_PLAN.md §1): the empty-string
+// boundary arms the round-3/round-4 pair oscillated over, pinned together —
+// "" is a preserved record anomaly; null/undefined stay honestly absent.
+// Control objectives: FedRAMP AU-2/AU-3, SI-10; OWASP ASVS V5.1.
+describe("UT-CONSOLE-415-001: the empty-string boundary arms — \"\" preserved, null absent", () => {
+  it("maps a followup row with question \"\", answer null, context_as_of \"\" onto preserved-\"\"/absent-null fields", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{
+        ...apiEvent,
+        id: "evt-fu-blank",
+        type: "apifrontend.followup.answer_delivered",
+        question: "",
+        answer: null,
+        context_as_of: "",
+        mcp_session_id: "sess-fu-1",
+      }],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0]).toMatchObject({
+      question: "",
+      contextAsOf: "",
+      mcpSessionId: "sess-fu-1",
+    });
+    // The absent arm: null is an honestly unset column, never "" — only
+    // the exact empty string is the preserved anomaly.
+    expect(read.lifecycle?.events[0].answer).toBeUndefined();
+  });
+});

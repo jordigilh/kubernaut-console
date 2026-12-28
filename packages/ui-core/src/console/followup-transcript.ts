@@ -52,6 +52,13 @@ export interface FollowupExchange {
   /** True when the question was refused (out_of_scope_refused). */
   refused?: boolean;
   refusalReason?: string;
+  /**
+   * #415: true when the RESOLVED refusal reason (refusal_reason, falling
+   * back to the generic reason column) is "" — the preserved record
+   * anomaly, flagged (mirroring answerEmptyOnRecord), never silently
+   * degraded to the generic outside-context prose.
+   */
+  refusalReasonEmptyOnRecord?: true;
   /** The as-of-terminal context label recorded with the answer/refusal. */
   contextAsOf?: string;
   /** The AF follow-up MCP session the exchange ran in (AC-4 binding). */
@@ -134,6 +141,15 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
   const id = event.followupExchangeId;
   return typeof id === "string" && id.length > 0 ? id : undefined;
 };
+
+/**
+ * #415: the exchange's rendered question. An outcome's "" question is the
+ * preserved anomaly, not the text that was asked — the paired query's text
+ * wins; an unpaired outcome keeps its own "" so the anomaly renders named
+ * (audit-screen.tsx), never masked as absent.
+ */
+const exchangeQuestionOf = (outcomeQuestion: string | undefined, queryQuestion: string | undefined): string | undefined =>
+  outcomeQuestion === "" ? (queryQuestion ?? outcomeQuestion) : (outcomeQuestion ?? queryQuestion);
 
 /**
  * PAIRING-COMPARATOR CONTRACT (authoritative statement: docs/tests/417/IMPLEMENTATION_PLAN.md §1).
@@ -529,10 +545,17 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (query !== undefined) consumedQueries.add(query.id);
       return { query, pairedById: query !== undefined };
     }
+    // #415 (round-4 medium, sigs c4a74513/010e2e11): an outcome's ""
+    // question is the PRESERVED record anomaly, never carried text — the
+    // exact-match arm gated on "" refused the query's real text and
+    // fabricated a phantom answerNotRecorded while the answer sat
+    // orphaned. "" pairs by the chronological rule, exactly like an
+    // absent question; only a NONEMPTY question keeps the text-match arm
+    // (whitespace-only stays server-owned text, the r6490775600
+    // exchange-id precedent).
+    const carriedQuestionText = event.question !== undefined && event.question !== "" ? event.question : undefined;
     return {
-      query: event.question === undefined
-        ? takeQuery(event)
-        : takeQuery(event, event.question),
+      query: carriedQuestionText !== undefined ? takeQuery(event, carriedQuestionText) : takeQuery(event),
       pairedById: false,
     };
   };
@@ -543,10 +566,11 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // question text is self-contained — it must not consume an unrelated
       // query row (a pending earlier question would otherwise be silently
       // answered by it and render as unanswered). Only an outcome WITHOUT
-      // its question text pairs with a recorded query. Round-12: whatever it
-      // consumes feeds the group-ambiguity accounting below.
+      // question TEXT — absent, or the #415 "" anomaly (see
+      // resolveOutcomeQuery) — pairs with a recorded query. Round-12:
+      // whatever it consumes feeds the group-ambiguity accounting below.
       const { query, pairedById } = resolveOutcomeQuery(event);
-      const question = event.question ?? query?.question;
+      const question = exchangeQuestionOf(event.question, query?.question);
       // Grounded round-10: the resolved session id hoisted ONCE — the
       // branch and its disposed-flag derivation share it, no re-evaluation
       // drift.
@@ -576,9 +600,16 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       const session = event.mcpSessionId ?? query?.mcpSessionId;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
       exchanges.push({
-        question: event.question ?? query?.question,
+        question: exchangeQuestionOf(event.question, query?.question),
         refused: true,
         refusalReason: event.refusalReason ?? event.reason,
+        // #415 (round-4 low, sig 16fe66d5): the answer arm's
+        // empty-flagging, mirrored — a resolved-empty refusal reason is a
+        // named record anomaly, never silently degraded to the
+        // outside-context prose. The flag keys on the RESOLVED value so
+        // the reason-"" fallback shape cannot split flag from prose
+        // (adversarial round 0, finding 2).
+        ...((event.refusalReason ?? event.reason) === "" ? { refusalReasonEmptyOnRecord: true as const } : {}),
         contextAsOf: event.contextAsOf,
         mcpSessionId: session,
         anchorEventId: event.id,
@@ -690,7 +721,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // genuinely ambiguous attempts).
       // Defect 2: only outcomes CARRYING their own question text are
       // demand — a textless consumer's exchange still flags below.
-      if (query !== undefined && !pairedById && query.question !== undefined && outcome.question !== undefined) {
+      // #415 (adversarial round 0, finding 1): demand requires text
+      // EQUALITY with the consumed attempt — a ""-question consumer of a
+      // different-text group is the P18 textless-residual class, never
+      // demand (presence-based counting let it suppress another
+      // consumer's ambiguity disclosure).
+      if (query !== undefined && !pairedById && query.question !== undefined && outcome.question === query.question) {
         push(consumersByKey, groupKey(query), outcome);
       }
     }

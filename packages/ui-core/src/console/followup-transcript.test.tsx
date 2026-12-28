@@ -1235,4 +1235,149 @@ describe("UT-CONSOLE-442-003: all-FIFO trail at the scan bound pairs linearly �
   });
 });
 
+// #415 (docs/tests/415/IMPLEMENTATION_PLAN.md): the empty-string payload
+// ruling — "" is a preserved record anomaly consumed by name; presence,
+// emptiness and demand are separate rules (plan §1). Control objectives:
+// FedRAMP AU-2/AU-3, AC-6, SI-10; SOC2 CC7.2; OWASP ASVS V5.1.
+
+describe("UT-CONSOLE-415-002: an outcome's \"\" question is not carried text — it pairs chronologically, and the query's text wins (AU-2/AU-3)", () => {
+  it("a \"\"-question answer pairs its real-text query: one exchange, the asked question, no fabricated answerNotRecorded", () => {
+    // Defect (round-4 medium, sigs c4a74513/010e2e11): the text-match arm
+    // gated pairing on requireQuestionText "" and refused the query's real
+    // text — the answered question rendered unanswered and the exchange's
+    // question masqueraded as the carried "".
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "scaled to 3", time: "2026-02-01T10:01:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({
+      question: "what changed?",
+      answer: "scaled to 3",
+      anchorEventId: "evt-a",
+    });
+    expect(read.exchanges[0].answerNotRecorded).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-003: the refusal arm mirrors the pairing fix and flags its empty reason (AC-6)", () => {
+  it("a \"\"-question refusal with refusal_reason \"\" pairs its query and carries refusalReasonEmptyOnRecord", () => {
+    // Defect (round-4 low, sig 16fe66d5): the refusal arm had no
+    // empty-reason flag — asymmetric with answerEmptyOnRecord — and the
+    // "" question broke pairing exactly like the answer arm's.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "can you restart prod?", time: "2026-02-01T10:00:00Z" }),
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "", refusalReason: "", time: "2026-02-01T10:01:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    expect(read.exchanges[0]).toMatchObject({
+      question: "can you restart prod?",
+      refused: true,
+      refusalReason: "",
+      refusalReasonEmptyOnRecord: true,
+      anchorEventId: "evt-r",
+    });
+    expect(read.exchanges[0].answerNotRecorded).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-004: an unpaired \"\"-question outcome keeps its own \"\" — named at render, never masked as absent", () => {
+  it("an orphan \"\"-question answer renders 'Question: empty on the record' beside its answer", () => {
+    const events = [
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "scaled to 3" }),
+    ];
+    const read = projectFollowupTranscript(events);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(1);
+    // exchangeQuestionOf("", undefined) → "": the anomaly stays named.
+    expect(read.exchanges[0].question).toBe("");
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Question: empty on the record")).toBeVisible();
+    expect(screen.getByText("Answer: scaled to 3")).toBeVisible();
+    expect(screen.queryByText(/No answer is recorded/)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-415-005: the refusal-empty prose survives the flag-driven rewrite (AC-6)", () => {
+  it("refusal_reason \"\" renders 'Refused: the refusal reason is empty on the record.' with kind refused", () => {
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: "" }),
+    ];
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    const prose = screen.getByText("Refused: the refusal reason is empty on the record.");
+    expect(prose).toBeVisible();
+    expect(prose.closest("li")?.getAttribute("data-followup-exchange")).toBe("refused");
+  });
+});
+
+describe("UT-CONSOLE-415-006: demand requires text equality — a \"\"-question outcome never suppresses another consumer's disclosure (AU-2/AU-3)", () => {
+  it("the balanced group: a-blank pairs chronologically, a-real text-matches, both exchanges flag, nothing renders unanswered", () => {
+    // Adversarial round 0, finding 1's trace: presence-based demand let
+    // a-blank count as a "what changed?" consumer (2 attempts ≤ 2
+    // consumers) and silently suppressed the ambiguity flags this trail
+    // fires today. Under the equality rule a-blank is not demand; the
+    // group stays ambiguous and BOTH outcome exchanges flag.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a-blank", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "blank's answer", time: "2026-02-01T10:03:00Z" }),
+      followupEvent("evt-a-real", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "what changed?", answer: "real's answer", time: "2026-02-01T10:04:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const blank = read.exchanges.find((e) => e.anchorEventId === "evt-a-blank");
+    const real = read.exchanges.find((e) => e.anchorEventId === "evt-a-real");
+    expect(blank?.question).toBe("what changed?");
+    expect(real?.question).toBe("what changed?");
+    expect(blank?.attributionAmbiguous).toBe(true);
+    expect(real?.attributionAmbiguous).toBe(true);
+    expect(read.exchanges.find((e) => e.answerNotRecorded === true)).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-007: the P18-mirror residual — a \"\"-question outcome among repeated different-text attempts stays unflagged", () => {
+  it("a \"\"-question answer FIFO-pairs one of two identical-text attempts; neither exchange flags (the textless-residual class)", () => {
+    // Plan residual §5.4: excluded from a different-text group's demand
+    // by the equality rule, the ""-outcome is exactly the P18
+    // owner-dispositioned textless-residual class — pinned so it cannot
+    // silently become flag-suppressing or flag-fabricating.
+    const read = projectFollowupTranscript([
+      followupEvent("evt-q1", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:01:00Z" }),
+      followupEvent("evt-q2", FOLLOWUP_EVENT_TYPES.queryReceived, { question: "what changed?", time: "2026-02-01T10:02:00Z" }),
+      followupEvent("evt-a", FOLLOWUP_EVENT_TYPES.answerDelivered, { question: "", answer: "scaled to 3", time: "2026-02-01T10:03:00Z" }),
+    ]);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges).toHaveLength(2);
+    const answered = read.exchanges.find((e) => e.answer === "scaled to 3");
+    const unanswered = read.exchanges.find((e) => e.answerNotRecorded === true);
+    expect(answered?.question).toBe("what changed?");
+    expect(answered?.attributionAmbiguous).toBeUndefined();
+    expect(unanswered?.attributionAmbiguous).toBeUndefined();
+  });
+});
+
+describe("UT-CONSOLE-415-008: the flag keys on the resolved value — reason \"\" with refusal_reason absent flags and renders the empty-reason prose (AC-6)", () => {
+  it("projects and renders the reason-\"\" fallback shape", () => {
+    // Adversarial round 0, finding 2: a raw-column flag would leave this
+    // shape unflagged and flip the prose to the outside-context line.
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: undefined, reason: "" }),
+    ];
+    const read = projectFollowupTranscript(events);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges[0].refusalReason).toBe("");
+    expect(read.exchanges[0].refusalReasonEmptyOnRecord).toBe(true);
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
+  });
+});
+
 afterEach(() => cleanup());

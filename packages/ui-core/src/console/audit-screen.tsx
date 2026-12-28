@@ -330,15 +330,16 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
           : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
       );
     case "refused": {
-      // Grounded round-5: the adapter PRESERVES an empty-string refusal
-      // reason as a record anomaly — the `||` fallback collapsed it back to
-      // the generic prose and masked the anomaly. Mirror the answer arm's
-      // honesty: a present-but-empty reason gets its own named note.
-      if (exchange.refusalReason !== undefined && exchange.refusalReason !== "") {
-        return <p role="alert">Refused: {exchange.refusalReason}</p>;
-      }
-      if (exchange.refusalReason === "") {
+      // Grounded round-5 + #415: the projection flags the resolved-empty
+      // refusal reason (refusalReasonEmptyOnRecord — the answer arm's
+      // answerEmptyOnRecord mirrored); the ladder consumes the typed flag
+      // (flag ⟺ refusalReason === "" on the exchange), never re-deriving
+      // emptiness from the string.
+      if (exchange.refusalReasonEmptyOnRecord === true) {
         return <p role="alert">Refused: the refusal reason is empty on the record.</p>;
+      }
+      if (exchange.refusalReason !== undefined) {
+        return <p role="alert">Refused: {exchange.refusalReason}</p>;
       }
       return <p role="alert">Refused: the question is outside the recorded as-of-terminal context.</p>;
     }
