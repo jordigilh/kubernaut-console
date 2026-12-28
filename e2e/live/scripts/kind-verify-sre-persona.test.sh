@@ -563,7 +563,11 @@ run_case "two tools denied (report-all)" 1 "denied 2 of 10 consumed tools: kuber
 run_case "loop continues past a denial" 1 "denied 1 of 10 consumed tools" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes \
   KCTL_CANI_ONE=no KCTL_CANI_ONE_TOOL=kubernaut_investigate KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-CANI_INVOCATIONS="$(grep -c 'auth can-i use tools.kubernaut.ai/' "$KCTL_CANI_LOG" 2>/dev/null || echo 0)"
+# grep -c already prints "0" on a zero-match log (exit 1), so the fallback
+# must not echo a second count; a missing log yields an empty capture that
+# defaults to 0.
+CANI_INVOCATIONS="$(grep -c 'auth can-i use tools.kubernaut.ai/' "$KCTL_CANI_LOG" 2>/dev/null)" || true
+CANI_INVOCATIONS="${CANI_INVOCATIONS:-0}"
 if [[ $RUN_CASE_OK -eq 1 && "$CANI_INVOCATIONS" -eq 10 ]]; then
   PASS=$((PASS+1)); echo "PASS: all 10 tools probed despite the early denial"
 else
