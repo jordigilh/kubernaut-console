@@ -3072,13 +3072,15 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // delete and the strip removed the fresh token): its OWN refresh
     // lands and its banner PROCEEDS on the held baseline — the proceed
     // arm, the symmetric proof that the guard does not over-suppress.
+    // The assertion anchors the re-read arm's text so the other
+    // missing-binding variants cannot satisfy it.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
       await Promise.resolve();
     });
     await waitFor(() => {
-      expect(screen.getByText(/No decision was sent/i)).toBeInTheDocument();
+      expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request was not in hand/i)).toBeInTheDocument();
       expect(screen.getByText("Third round")).toBeInTheDocument();
     });
 
@@ -3135,7 +3137,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByText("Second round")).toBeInTheDocument());
 
     // The decision on the tokenless card takes the missing-binding path:
-    // its refresh starts and is HELD.
+    // its refresh starts and is HELD. The click is gate-checked like its
+    // sibling cell's (a click on a still-latched button is a silent no-op).
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
@@ -3178,6 +3182,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // cell's refresh-occurrence pin.
     await waitFor(() => expect(h.readSeq()).toBe(4));
     expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
+    // Nothing was dispatched: the missing-binding branch sends no wire call,
+    // and the harness's default approve fallback must never have fired.
+    expect(h.decisionCalls()).toHaveLength(0);
     // The fresh round's card is the surface and stays decidable (the
     // missing-binding branch has no strip; the card keeps the token its
     // read landed with, and decidability is token-independent anyway).
@@ -5202,11 +5209,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // poll could false-fail on the first pass): the access-changed
     // recovery notice is the missing-binding site's denied arm — it must
     // PROCEED (the guard's not-landed baseline matches: the denial never
-    // bumps the round).
+    // bumps the round). The assertion anchors the full sent-arm prefix so
+    // the recorded sibling arm cannot satisfy it.
     await waitFor(() => {
       expect(screen.getByTestId("approval-access-note")).toBeInTheDocument();
       expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
-      expect(screen.getByText(/your access to this approval request was denied/i)).toBeInTheDocument();
+      expect(screen.getByText(/No decision was sent: your access to this approval request was denied/i)).toBeInTheDocument();
     });
     const approveCalls = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve");
     expect(approveCalls).toHaveLength(0);
