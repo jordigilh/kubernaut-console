@@ -156,7 +156,10 @@ function asString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-function asNullableString(value: unknown): string | null {
+// Exported for the approval-request-dto mapping: the same wire family's
+// string-bearing fields that feed direct JSX children must normalize a
+// truthy non-string to the abstain/default spelling (#473, ASVS V5.1).
+export function asNullableString(value: unknown): string | null {
   return typeof value === "string" ? (value.length > 0 ? value : null) : null;
 }
 

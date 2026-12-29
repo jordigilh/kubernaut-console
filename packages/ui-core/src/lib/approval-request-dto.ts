@@ -6,6 +6,7 @@
  * literal `null`) maps to "no data", never a throw (#254).
  */
 import type { ApprovalRequest } from "../hooks/useChat";
+import { asNullableString } from "./approval-live";
 
 /** A parsed JSON payload is only usable as a record; any scalar maps to null. */
 function asRecordOrNull(parsed: unknown): Record<string, unknown> | null {
@@ -45,14 +46,18 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     remediationRequestName: (data.remediationRequestRef as { name?: string })?.name
       ?? (data.remediation_request as string) ?? (data.remediationRequest as string) ?? undefined,
     confidence: (data.confidence as number) ?? 0,
-    confidenceLevel: (data.confidence_level as string) ?? (data.confidenceLevel as string) ?? "Medium",
-    reason: (data.reason as string) ?? (data.whyApprovalRequired as string)
-      ?? (data.why_approval_required as string) ?? "Workflow execution requires human approval.",
-    whyApprovalRequired: (data.whyApprovalRequired as string) ?? (data.why_approval_required as string) ?? undefined,
+    confidenceLevel: asNullableString(data.confidence_level) ?? asNullableString(data.confidenceLevel) ?? "Medium",
+    reason: asNullableString(data.reason) ?? asNullableString(data.whyApprovalRequired)
+      ?? asNullableString(data.why_approval_required) ?? "Workflow execution requires human approval.",
+    whyApprovalRequired: asNullableString(data.whyApprovalRequired) ?? asNullableString(data.why_approval_required) ?? undefined,
     recommendedWorkflow: (data.recommendedWorkflow ?? data.recommended_workflow) as ApprovalRequest["recommendedWorkflow"],
     recommendedActions: (data.recommendedActions ?? data.recommended_actions) as ApprovalRequest["recommendedActions"],
     alternativesConsidered: (data.alternativesConsidered ?? data.alternatives_considered) as ApprovalRequest["alternativesConsidered"],
-    investigationSummary: (data.investigationSummary as string) ?? (data.investigation_summary as string) ?? undefined,
+    // The string-bearing fields feeding direct JSX children in
+    // ApprovalCard normalize a truthy non-string to the abstain/default
+    // spelling (asNullableString, the wire family's standing convention)
+    // — a blind cast would render the object and throw (#473, ASVS V5.1).
+    investigationSummary: asNullableString(data.investigationSummary) ?? asNullableString(data.investigation_summary) ?? undefined,
     evidenceCollected: (data.evidenceCollected ?? data.evidence_collected) as string[] | undefined,
     policyEvaluation: (data.policyEvaluation ?? data.policy_evaluation) as ApprovalRequest["policyEvaluation"],
     requiredBy: (data.requiredBy as string) ?? (data.required_by as string) ?? new Date(Date.now() + 300_000).toISOString(),
