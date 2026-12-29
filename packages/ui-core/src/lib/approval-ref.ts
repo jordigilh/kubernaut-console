@@ -96,6 +96,17 @@ export function verifyApprovalRefAgainstApprovalsList(
 }
 
 /**
+ * The single construction site for the live-rar marker literal (#470,
+ * #406 post-merge cleanup): the live A2A status stream's
+ * `approval_request` artifact writes its RAR name through this factory
+ * so the source-stamping has one home beside the marker model. The
+ * candidate stays UNTRUSTED input (see `ApprovalRefMarker.ref`).
+ */
+export function liveRarApprovalRef(ref: string): ApprovalRefMarker {
+  return { ref, source: "live-rar" };
+}
+
+/**
  * Projects the marker from a session-events resync payload (pinned spec
  * `SessionEventPayload`): `approval_ref` is an OPTIONAL string — absent
  * marker = no candidate, never a fabricated one.

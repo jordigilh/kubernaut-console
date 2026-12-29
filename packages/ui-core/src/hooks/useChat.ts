@@ -17,7 +17,7 @@ import { CONVERSATION_ID_SLOT, type PageChatSession } from "../lib/page-chat-ses
 import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, type RestoredChatHistory } from "../lib/chat-history-store";
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
-import type { ApprovalRefMarker } from "../lib/approval-ref";
+import { liveRarApprovalRef, type ApprovalRefMarker } from "../lib/approval-ref";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
 import {
   FOLLOWUP_MAX_QUESTION_BYTES,
@@ -1915,7 +1915,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // CR #6 sibling: writing this RAR's marker drops any prior
               // RAR's resolution (the dedup above means the target's ref is
               // absent or different — never this RAR's preserved pair).
-              ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" }, approvalResolution: undefined }
+              ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: undefined }
               : m));
           });
         } catch {
@@ -1960,7 +1960,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // on the turn message while the marker later lands elsewhere —
             // the ref+resolution same-message match (sideCardResolution,
             // AgentBubble) never converges.
-            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" }, approvalResolution: parsed } : m));
+            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: parsed } : m));
           });
         } catch {
           // Non-JSON approval_request_resolved payload

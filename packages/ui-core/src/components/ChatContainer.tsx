@@ -4,6 +4,7 @@ import { A2A_DISPATCH_FAILED_MESSAGE, FRESH_CONTEXT_ERROR, FOLLOWUP_DISPATCH_FAI
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isBodyQuotingMcpError, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
+import { liveRarApprovalRef } from "../lib/approval-ref";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
 import { DEFAULT_SHOW_RAW_THINKING } from "../lib/preferences";
@@ -782,7 +783,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // CR #6: a DIFFERENT RAR's marker — the prior RAR's resolution is
           // not this RAR's history. Dropping it mirrors the side card's
           // name-guard; the ref-unchanged early return above preserves it.
-          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: { ref: approvalData.name, source: "live-rar" }, approvalResolution: undefined };
+          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: liveRarApprovalRef(approvalData.name), approvalResolution: undefined };
           return updated;
         }
         // role is always "agent": the A2A stream is the sole contract for
@@ -799,7 +800,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           text: "",
           timestamp: Date.now(),
           rrId: effectiveRrId,
-          approvalRef: { ref: approvalData.name, source: "live-rar" },
+          approvalRef: liveRarApprovalRef(approvalData.name),
         }];
       });
       // The verified read feeds the permission-gated side card (the

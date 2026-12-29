@@ -1,8 +1,11 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   approvalRefMarkerFromSessionEventPayload,
   isApprovalRefCandidate,
   isApprovalRefMarker,
+  liveRarApprovalRef,
   verifyApprovalRefAgainstApprovalsList,
 } from "./approval-ref";
 import type { ApprovalListItem } from "./approval-review";
@@ -15,8 +18,12 @@ import type { ApprovalListItem } from "./approval-review";
 // EXISTENCE only, never decision attribution (owner-accepted adjacency
 // residual).
 
-function listItem(parentRequestId: string | null, id: string): ApprovalListItem {
-  return {
+// The single-construction-site assertion's source reader (#470).
+function readProductionSource(relative: string): string {
+  return readFileSync(resolve(process.cwd(), relative), "utf8");
+}
+
+function listItem(parentRequestId: string | null, id: string): ApprovalListItem {  return {
     id,
     namespace: null,
     parentRequestId,
@@ -93,7 +100,32 @@ describe("approvalRefMarkerFromSessionEventPayload", () => {
   });
 });
 
+describe("liveRarApprovalRef (single construction site, #470)", () => {
+  it("UT-CONSOLE-470-001: the factory stamps a well-formed live-rar marker — valid shape, ref passed through unnormalized (opaque identity, AS-RECEIVED contract)", () => {
+    const marker = liveRarApprovalRef("rar-1");
+    expect(marker).toEqual({ ref: "rar-1", source: "live-rar" });
+    expect(isApprovalRefMarker(marker)).toBe(true);
+  });
+
+  it("UT-CONSOLE-470-002: the `source: \"live-rar\"` literal has ONE production construction site — approval-ref.ts; the marker-write consumers carry no inline literal", () => {
+    // Control objectives: SOC2 CC6.1 — the marker's source-stamping is
+    // the trust surface that drives which authoritative read verifies a
+    // candidate; a stray inline literal could stamp an unverified source.
+    // Pre-refactor receipt: useChat.ts:1918/:1963 and
+    // ChatContainer.tsx:785/:802 constructed the literal inline.
+    const sources: Record<string, string> = {
+      "approval-ref": readProductionSource("src/lib/approval-ref.ts"),
+      "useChat": readProductionSource("src/hooks/useChat.ts"),
+      "ChatContainer": readProductionSource("src/components/ChatContainer.tsx"),
+    };
+    const literal = /source:\s*"live-rar"/;
+    const hits = Object.entries(sources).filter(([, src]) => literal.test(src));
+    expect(hits.map(([name]) => name)).toEqual(["approval-ref"]);
+  });
+});
+
 describe("isApprovalRefMarker (persisted/restored shape)", () => {
+
   it("UT-CONSOLE-406-018: validates the marker a tampered snapshot may carry — only a well-formed {ref, source} survives restore", () => {
     expect(isApprovalRefMarker({ ref: "rar-1", source: "live-rar" })).toBe(true);
     expect(isApprovalRefMarker({ ref: "rr-1", source: "session-approval-ref" })).toBe(true);
