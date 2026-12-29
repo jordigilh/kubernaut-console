@@ -903,4 +903,19 @@ describe("streamA2A error-detail wire string (#497)", () => {
     expect(onError).toHaveBeenCalledOnce();
     expect((onError.mock.calls[0][0] as Error).message).toBe("Received an error response from the server.");
   });
+
+  it("UT-CONSOLE-497-005g: an empty-string message abstains to the same fallback (the boundary arm of 005e)", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "" },
+    })]));
+    await streamA2A(buildStreamRequest("gate-msg-empty"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toBe("Received an error response from the server.");
+  });
 });

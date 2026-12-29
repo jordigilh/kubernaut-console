@@ -3,7 +3,7 @@ import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isRecord } from "./type-guards";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
-import { asNullableString } from "./wire-string";
+import { asNullableString, WIRE_ERROR_FALLBACK } from "./wire-string";
 
 // kubernaut-console#90 (F-12): every SSE frame was treated as a valid
 // JsonRpcResponse via a bare type assertion. A frame that is valid JSON but
@@ -220,7 +220,7 @@ async function attemptStream(
         if (isTransient) {
           return "retryable";
         }
-        options.onError(new Error(msg || "Received an error response from the server."));
+        options.onError(new Error(msg || WIRE_ERROR_FALLBACK));
         return "fatal";
       }
       if (rpc.result) {

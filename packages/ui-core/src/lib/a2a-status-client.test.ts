@@ -571,6 +571,40 @@ describe("subscribeRRStatus", () => {
     }));
   });
 
+  it("UT-CONSOLE-STATUS-497-008: scalar JSON frames degrade to continue — skipped, never thrown on; a following valid frame still processes", async () => {
+    // JSON.parse can return scalars; every field read on the frame is
+    // optional access, so a scalar frame is skipped, never thrown on.
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+    const onClosing = vi.fn();
+    let onTerminal: ((phase: string) => void) | undefined;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        // Raw scalar frames — the sseFrame helper types to objects, but
+        // the wire can carry any JSON value.
+        "data: 42\n\n",
+        'data: "not-an-object"\n\n',
+        "data: null\n\n",
+        sseFrame({
+          jsonrpc: "2.0", id: "1", method: "status/update",
+          params: { phase: "Completed", metadata: {} },
+        }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", {
+      onPhaseChange, onError, onClosing,
+      onTerminal: (p) => onTerminal?.(p),
+      maxRetries: 0,
+    });
+
+    // Only the valid frame processed; the scalars were skipped silently.
+    expect(onPhaseChange).toHaveBeenCalledTimes(1);
+    expect(onPhaseChange).toHaveBeenCalledWith("Completed", {});
+    expect(onClosing).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("UT-CONSOLE-STATUS-497-006: malformed code shapes reachable on the JSON wire abstain to undefined", async () => {
     // JSON cannot carry NaN/Infinity (they serialize to null) — the
     // reachable malformed shapes are null and the string spellings; the

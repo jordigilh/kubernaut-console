@@ -2,7 +2,7 @@ import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isRecord } from "./type-guards";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
-import { asNullableString } from "./wire-string";
+import { asNullableString, WIRE_ERROR_FALLBACK } from "./wire-string";
 
 export type RRPhase =
   | "Pending" | "Processing" | "Analyzing" | "Investigating"
@@ -130,6 +130,10 @@ async function attemptSubscription(
     response.body!,
     (parsed) => {
       if (!(options.isCurrent?.() ?? true)) return "stale";
+      // A scalar/null JSON frame is not this contract — skip it, never
+      // throw on property access (the streamA2A sibling validates its
+      // envelope; this choke point now does too).
+      if (!isRecord(parsed)) return "continue";
       if (parsed.error) {
         // #497: the WHOLE error envelope at this choke point, not just the
         // field a finding named: message and code are untrusted wire
@@ -140,15 +144,17 @@ async function attemptSubscription(
         const msg = asNullableString(err.message) ?? "";
         const code = typeof err.code === "number" && Number.isFinite(err.code) ? err.code : undefined;
         if (isAuthenticationRejectionMessage(msg)) {
+          // The match itself requires a keyword in msg, so msg is
+          // non-empty here — no fallback arm needed.
           return handleAuthenticationRejection(
             options,
-            new StatusStreamError(msg || "Authentication required", code),
+            new StatusStreamError(msg, code),
           );
         }
         if (code === RR_NOT_FOUND_CODE) {
           return "not_found";
         }
-        options.onError(new StatusStreamError(msg || "Received an error response from the server.", code));
+        options.onError(new StatusStreamError(msg || WIRE_ERROR_FALLBACK, code));
         return "fatal";
       }
 
