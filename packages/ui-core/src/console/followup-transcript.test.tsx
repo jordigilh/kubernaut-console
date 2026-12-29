@@ -1344,7 +1344,7 @@ describe("UT-CONSOLE-496-001: the empty-anomaly arm is trim-aware — a whitespa
     expect(refusalText(undefined)).toBe("Refused: the question is outside the recorded as-of-terminal context.");
   });
 
-  it("a whitespace-only refusal reason renders the anomaly prose on the audit surface; the projection keeps the raw value and the \"\"-only flag", () => {
+  it("a whitespace-only refusal reason renders the anomaly prose on the audit surface; the projection keeps the raw value and flags trim-empty in lockstep", () => {
     const events = [
       followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: " " }),
     ];
@@ -1352,7 +1352,7 @@ describe("UT-CONSOLE-496-001: the empty-anomaly arm is trim-aware — a whitespa
     expect(read.status).toBe("ready");
     if (read.status !== "ready") return;
     expect(read.exchanges[0].refusalReason).toBe(" ");
-    expect(read.exchanges[0].refusalReasonEmptyOnRecord).toBeUndefined();
+    expect(read.exchanges[0].refusalReasonEmptyOnRecord).toBe(true);
     render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
     expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
   });

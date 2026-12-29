@@ -52,10 +52,13 @@ export function refusalText(refusalReason: string | undefined): string {
 - A whitespace-only reason (`" "`, `"\t\n"`) renders the anomaly by name, never the dangling
   prefix.
 - A reason with any non-whitespace content renders verbatim, unchanged.
-- The transcript projection's `refusalReasonEmptyOnRecord` flag (set only for `""`) is
-  UNCHANGED — the flag is the projection-side record-anomaly marker; `refusalText`'s
-  trim-aware arm is the render-side honesty rule, and the audit render passes the raw
-  resolved reason through to the same home, so both surfaces agree.
+- **Amendment (ensemble round 4, 3-cluster parity pass):** the transcript projection's
+  `refusalReasonEmptyOnRecord` flag is TRIM-AWARE in lockstep with the render arm
+  (`resolvedReason.trim() === ""`), superseding this plan's original ""-only pin — the flag
+  and refusalText share one emptiness rule so the flag can never contradict the rendered
+  prose. The rendered behavior is identical either way (the flag's sole consumer routes
+  through refusalText); the answer arm's `answerEmptyOnRecord` keeps its pre-existing
+  undefined-or-`""` semantics (residual 5.3).
 
 ## §2 Acceptance cells
 
