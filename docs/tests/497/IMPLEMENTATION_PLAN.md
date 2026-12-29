@@ -1,0 +1,135 @@
+# #497 — Sweep the remaining untrusted-wire blind casts (DD / plan of record)
+
+Closes jordigilh/kubernaut-console#497. Bounded spec; nothing else lives
+here. Ratification record goes on the issue.
+
+## Defect
+
+Blind `as string` / `as string[]` casts on untrusted wire payloads
+(`event.metadata`, `statusMetadata`, JSON-RPC error `data`, artifact
+metadata) feed typed `ChatMessage` fields and render surfaces. A truthy
+non-string passes the cast at runtime: template interpolation renders
+`[object Object]`, `new Date(object)` stamps NaN, and JSX-rendered fields
+reach the React-child crash class (#473's family).
+
+## Preflight receipts (current HEAD d8eebe96, branch fix/497-wire-cast-sweep)
+
+### Live blind casts — in scope
+
+| Site (current lines) | Cast | Feeds |
+|---|---|---|
+| `ChatContainer.tsx:267-279` | `statusMetadata?.{alert_name,signal_name,namespace,target_namespace,target,resource,cluster_id} as string \| undefined` (7 casts) | chat-surface display fields |
+| `ChatContainer.tsx:877-879` | `meta.{kind,target,resource,alert_name,signal_name}` → `buildDeferredContext` target/resource/alert_name | next-session deferred context |
+| `useChat.ts:1832-1834` | `event.metadata.{alert_name,namespace,cluster_id} as string` → `rrUpdate` | typed `ChatMessage` fields |
+| `useChat.ts:1837-1838` | `event.metadata.{kind,target}` → `formatResourceDisplay` | `ChatMessage.resource` |
+| `useChat.ts:1857` | `phaseMap[event.metadata.phase as string]` | `ChatMessage.phase` |
+| `useChat.ts:1866-1868` | `event.metadata.started_at as string` → `new Date` | `verifyingStartedAt` (NaN stamp path) |
+| `useChat.ts:2069-2071` | `event.metadata.cluster_id as string` → decision `updates.clusterId` | typed `ChatMessage` field |
+| `a2a-client.ts:208` | `data?.error as string` → `detail` | auth-rejection / transient detection + error text |
+| `PhaseIndicator.tsx:71-74` | `metadata.{ea_phase,stabilization_deadline,started_at} as string \| undefined` | rendered sub-status string |
+
+All `event.metadata` / `statusMetadata` sources are
+`Record<string, unknown> | undefined` (`a2a-types.ts:10`,
+`useRRStatus.ts:14`) — the casts are the only "validation".
+
+### Already guarded on main — verified, NO change (the issue's table rows are stale for these)
+
+- `policy-scope-read.ts:339` — `body.state` typeof-validated at `:307`;
+  `:164` matchedRules element-validated at `:158-163` (guards date to the
+  file's #224 origin commit; not a recent merge).
+- `policy-context-read.ts:349` — validated at `:331`; `:179` validated at
+  `:169-174`.
+- `executions-read.ts:591-592` — `validOptionalDate` gate at `:559`
+  (string + RFC3339, fail-closed).
+- `execution-history-read.ts:1129` — inline `typeof body.message === "string"`
+  at `:1128`.
+- `workflows-read.ts:110` — `typeof actionType.description !== "string"`
+  fail-closed at `:109`.
+
+These are post-validation narrowing casts, not blind casts; the defect
+class cannot fire there. Churn-free by line-level economy.
+
+## Requirements
+
+- R1 (REUSE): consume `asNullableString` from
+  `packages/ui-core/src/lib/wire-string.ts` — the validator the issue
+  names. **Dependency note (owner decision):** `wire-string.ts` exists
+  only on open PR #499 (unmerged at d8eebe96). This branch carries the
+  file VERBATIM from pr-499 (identical content, no new validator
+  invented); whichever PR merges first, the other reconciles to the same
+  bytes. Alternative rejected: per-file private helper (duplicates the
+  validator, contradicts the issue's REUSE directive).
+- R2: every in-scope site normalizes — a truthy non-string AND an empty
+  string abstain to the field's default/undefined spelling. `a2a-client`
+  abstains `detail` to `""` (its standing falsy spelling); the
+  auth-rejection and transient regexes then test the envelope message
+  only, exactly as they do today for an absent `detail`.
+- R3 (N/A, receipted): the matchedRules array-of-strings filter — both
+  matchedRules sites are already element-validated (preflight); no
+  filter is added where validation exists.
+- R4 (decline-first default): same-class siblings NOT in the issue's
+  table route to a follow-up issue, one line each, no owner ping needed
+  beyond this plan's ratification:
+  - `useChat.ts:1618` (artifact `rr_id`), `:1713-1741` (execution_progress
+    payload cast), `:1981-1988` (verification_step step/detail),
+    `:2126-2134` (decision options mapping), `:1745`/`:1863`
+    (`swRaw as string | number`).
+  - `ChatContainer.tsx:668/:938/:1514` (`approval_request_name`) are
+    #499's territory (already normalized on pr-499) — excluded to avoid
+    colliding with that open PR.
+
+## Acceptance cells
+
+Cell ID prefix `UT-CONSOLE-497-`, in each file's existing test home:
+`ChatContainer.status-stream.test.tsx`, `useChat.stream-arms.test.tsx`
+(+ `useChat.integration.test.ts` where the arm lives there),
+`a2a-client.test.ts`, `PhaseIndicator.test.tsx`.
+
+- UT-CONSOLE-497-001 (RED, ChatContainer display fallbacks): a status
+  event whose metadata carries truthy non-string
+  `alert_name`/`namespace`/`target`/`cluster_id` — the derived display
+  values abstain (undefined), never the object; a valid string passes
+  verbatim. Control objectives: OWASP ASVS V5.1 (render-time input
+  validation on untrusted payloads).
+- UT-CONSOLE-497-002 (ChatContainer terminal deferred context): terminal
+  phase with non-string `meta.kind/target/resource/alert_name` →
+  `buildDeferredContext` receives the abstain spelling.
+- UT-CONSOLE-497-003 (RED, useChat rr_update): `rr_update` metadata with
+  non-string `alert_name`/`namespace`/`cluster_id`/`kind`/`target` →
+  `rrUpdate` fields abstain; non-string `phase` maps to
+  `"investigation"` (the standing default); non-string `started_at`
+  stamps no `verifyingStartedAt`.
+- UT-CONSOLE-497-004 (useChat decision): decision event with non-string
+  `cluster_id` → `updates.clusterId` abstains.
+- UT-CONSOLE-497-005 (a2a-client): JSON-RPC error with
+  `data.error: {}` → auth/transient tests see no detail text (abstain
+  `""`); a valid string detail passes into the rejection/transient
+  regexes verbatim.
+- UT-CONSOLE-497-006 (PhaseIndicator): `verifying` phase with non-string
+  `ea_phase` (and non-string `stabilization_deadline`/`started_at`) →
+  sub-status falls back to the elapsed string; valid strings render the
+  `ea_phase · elapsed / total` form.
+- UT-CONSOLE-497-007 (no-regression): valid wire strings pass through
+  unchanged at every touched site (verbatim mapping).
+
+## Probes
+
+- P1 (RED receipts): UT-CONSOLE-497-001/-003/-005/-006 observed failing
+  pre-fix (the objects/NaN stamp through today) — quoted in the GREEN
+  commit message.
+- P2: full existing suites for the four touched files stay green.
+
+## Gates
+
+vitest (`cd packages/ui-core && pnpm exec vitest run`), repo-root
+`pnpm lint` (0 errors), `pnpm exec tsc -b` (zero new-error files vs the
+main baseline), coverage ≥90% changed lines/branches, REFACTOR gate per
+the standing machine-verified form, OCR gate loop to the standing exit,
+push only at zero actionable items.
+
+## Residuals
+
+- R4's follow-up issue holds the out-of-table siblings (decline-first,
+  receipted).
+- `wire-string.ts` provenance: carried verbatim from pr-499; if #499
+  merges first this PR's copy is byte-identical at rebase.
