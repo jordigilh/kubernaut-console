@@ -49,9 +49,12 @@ export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
  * (useChat.ts): the ruled empty-anomaly message, the absent-reason
  * fallback, and the verbatim reason each resolve here, so neither the
  * prose nor the "Refused: " prefix can drift between the surfaces.
+ * #496: the empty-anomaly arm is TRIM-AWARE — a whitespace-only reason
+ * renders the anomaly by name (never the dangling "Refused: " prefix),
+ * while a reason with real content stays verbatim, untrimmed.
  */
 export function refusalText(refusalReason: string | undefined): string {
-  if (refusalReason === "") return "Refused: the refusal reason is empty on the record.";
+  if (refusalReason !== undefined && refusalReason.trim() === "") return "Refused: the refusal reason is empty on the record.";
   if (refusalReason === undefined) return "Refused: the question is outside the recorded as-of-terminal context.";
   return `Refused: ${refusalReason}`;
 }

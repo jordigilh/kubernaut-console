@@ -808,6 +808,19 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     );
   });
 
+  // #496 finding 1: a whitespace-only live refusal reason is the
+  // dangling-prefix defect class #480 set out to fix — the parser preserves
+  // " " as text (UT-CONSOLE-480-004) and the render names the anomaly
+  // (owner-ratified supersession of #498's verbatim-render disposition).
+  // FedRAMP SI-10 / AU-2.
+  it("UT-CONSOLE-496-002: refused:true + whitespace-only refusal_reason renders the empty-on-the-record prose, never the dangling prefix", async () => {
+    await driveRefusedFollowup(
+      { refusal_reason: " " },
+      /Refused: the refusal reason is empty on the record\./,
+      /Refused: the question is outside the recorded as-of-terminal context/,
+    );
+  });
+
   it("the typed lifetime_cap_expired reaper refusal renders verbatim and the composer stays enabled (both reaper arms pinned)", async () => {
     // Plan §4b: the AF reaper's 4h lifetime cap refuses lazily at tool-call
     // time with the typed lifetime_cap_expired refusal while the session

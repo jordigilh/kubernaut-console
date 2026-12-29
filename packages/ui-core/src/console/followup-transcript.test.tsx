@@ -6,7 +6,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { AuditTrailScreen } from "./audit-screen";
 import type { AuditEventRecord } from "./audit-screen";
-import { FOLLOWUP_EVENT_TYPES, projectFollowupTranscript } from "./followup-transcript";
+import { FOLLOWUP_EVENT_TYPES, projectFollowupTranscript, refusalText } from "./followup-transcript";
 import { parseConsoleRoute } from "./routes";
 
 const followupEvent = (id: string, type: string, overrides: Partial<AuditEventRecord> = {}): AuditEventRecord => ({
@@ -1324,6 +1324,32 @@ describe("UT-CONSOLE-415-005: the refusal-empty prose survives the flag-driven r
     expect(screen.getByText("Question: empty on the record")).toBeVisible();
     expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
     expect(screen.queryByText(/No answer is recorded/)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-496-001: the empty-anomaly arm is trim-aware — a whitespace-only refusal reason never renders the dangling prefix (SI-10)", () => {
+  // #496 finding 1: a whitespace-only reason is the dangling-prefix defect
+  // class #480 set out to fix; the render names the anomaly (owner-ratified
+  // supersession of #498's verbatim-render disposition — the parser's
+  // preservation pin, UT-CONSOLE-480-004, is untouched).
+  it("the refusalText ladder: \" \" / \"\\t\\n\" name the empty anomaly; \" x \" stays verbatim; undefined keeps the fallback", () => {
+    expect(refusalText(" ")).toBe("Refused: the refusal reason is empty on the record.");
+    expect(refusalText("\t\n")).toBe("Refused: the refusal reason is empty on the record.");
+    expect(refusalText(" outside context ")).toBe("Refused:  outside context ");
+    expect(refusalText(undefined)).toBe("Refused: the question is outside the recorded as-of-terminal context.");
+  });
+
+  it("a whitespace-only refusal reason renders the anomaly prose on the audit surface; the projection keeps the raw value and the \"\"-only flag", () => {
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: " " }),
+    ];
+    const read = projectFollowupTranscript(events);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges[0].refusalReason).toBe(" ");
+    expect(read.exchanges[0].refusalReasonEmptyOnRecord).toBeUndefined();
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
   });
 });
 
