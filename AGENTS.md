@@ -51,6 +51,12 @@ facts it references. Never assume these for other repositories.
   unreachable path, and the cells that pin the parts). The bot leaving thread
   resolution to the owner does NOT lower this bar — unresolved threads stay
   open for the owner to resolve after the receipts land.
+- **Every CodeRabbit comment is addressed strictly under the
+  `coderabbit-review-loop` skill — or escalated to the owner; there is no
+  third path. Any commit added to a review loop that did not follow the
+  skill (skipped plan review, skipped probes, skipped mutation checks,
+  unreceipted findings, inspection-only dispositions) WILL BE REVERTED.
+  Full stop. When in doubt on any step, escalate before committing.
 - **Do-not-reflag residuals (owner-dispositioned):** the breaking
   `retargetKeys` contract from #379 (conversation id REQUIRED on key change);
   the #380 owner-accepted unfenced-deletion residual (receipt:
