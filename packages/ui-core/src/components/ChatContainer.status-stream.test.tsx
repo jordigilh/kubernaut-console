@@ -1337,13 +1337,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       vi.advanceTimersByTime(100);
     });
 
+    // Non-vacuous proof first (subscription established, phase
+    // delivered), then the abstain asserted AFTER the asynchronous fetch
+    // path has had its chance to fire (mirroring 013b's waitFor).
+    await waitFor(() => {
+      expect(mockSubscribeStatus).toHaveBeenCalled();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
     // The malformed name never becomes a fetch key or a marker ref.
-    const approvalReads = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request");
-    expect(approvalReads).toHaveLength(0);
-    // Non-vacuous proof: the subscription WAS established and the phase
-    // change delivered — the abstain assertions above cannot pass because
-    // the mock never fired.
-    expect(mockSubscribeStatus).toHaveBeenCalled();
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(0);
     expect(screen.queryByTestId("approval-countdown")).not.toBeInTheDocument();
   });
 
@@ -1391,10 +1395,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       vi.advanceTimersByTime(100);
     });
     // Subscription established and phase delivered — the abstain is the
-    // normalization's, not a dead harness.
-    expect(mockSubscribeStatus).toHaveBeenCalled();
+    // normalization's, not a dead harness. The flush mirrors 013b: the
+    // fetch path is asynchronous, so the zero-read assertion runs after
+    // it has had its chance to fire.
     await waitFor(() => {
-      expect(mockSubscribeStatus.mock.calls.length).toBeGreaterThan(0);
+      expect(mockSubscribeStatus).toHaveBeenCalled();
+    });
+    await act(async () => {
+      await Promise.resolve();
     });
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(0);
     expect(screen.queryByTestId("approval-countdown")).not.toBeInTheDocument();

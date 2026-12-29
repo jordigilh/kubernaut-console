@@ -33,9 +33,12 @@ function productionSources(dir: string): Array<{ name: string; source: string }>
   for (const entry of readdirSync(dir)) {
     const full = resolve(dir, entry);
     if (statSync(full).isDirectory()) {
-      // Scaffolding directory spellings, case-insensitive: a helper file
-      // placed in any of them is never production source.
-      if (["test", "tests", "__tests__", "__mocks__", "mocks", "fixtures"].includes(entry.toLowerCase())) continue;
+      // Scaffolding, dependency, and dot directories are never
+      // production source (case-insensitive; symlink loops impossible
+      // via the dot/node_modules skips on any real layout).
+      const lower = entry.toLowerCase();
+      if (lower.startsWith(".") || lower === "node_modules"
+        || ["test", "tests", "__tests__", "__mocks__", "mocks", "fixtures"].includes(lower)) continue;
       out.push(...productionSources(full));
     } else if (/\.(ts|tsx)$/.test(entry) && !/\.(test|spec|stories)\./.test(entry)) {
       out.push({ name: relative(srcRoot, full), source: readFileSync(full, "utf8") });
