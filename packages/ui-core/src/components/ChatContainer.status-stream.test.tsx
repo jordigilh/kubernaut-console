@@ -2821,8 +2821,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     renderChat();
     await sendFromComposer("investigate");
-    // The same-name status read lands; the marker keeps its ref but loses
-    // the wire-minted uid.
+    // The same-name status read lands; a CURRENT round's identity survives
+    // it (only an identity unchanged since the LAST read is cleared).
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-c"));
 
@@ -2887,6 +2887,171 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected"));
+  });
+
+  // A same-name status read must NOT drop a CURRENT round's wire identity:
+  // the re-armed marker's uid was minted by this round's own artifact, so a
+  // late PRIOR-round resolution abstains against it — the pending card
+  // stays decidable. Control objectives: AC-12, SOC2 CC6.1.
+  it("UT-CONSOLE-494-003: a current-round wire uid survives the same-name status read — a late prior-round resolution never disables the pending card", async () => {
+    let emit: ((event: unknown) => void) | undefined;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      const request = (rarUid: string) => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+          name: "rar-e", rarUid, confidence: 0.9, confidenceLevel: "High", reason: "Wire-identity round",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] } },
+        metadata: { type: "approval_request" },
+      });
+      opts.onEvent?.(request("uid-1"));
+      opts.onEvent?.(request("uid-2"));
+      opts.onComplete?.();
+      emit = opts.onEvent;
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-e" });
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return Promise.resolve({
+          result: { content: [{ type: "text", text: JSON.stringify({
+            name: "rar-e", namespace: "kubernaut-system", review_token: `v1:${"aa".repeat(32)}`,
+            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
+            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
+          }) }] },
+        });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-e"));
+
+    // The late PRIOR-round resolution must abstain against the fresh
+    // marker's uid-2 — the card stays pending and decidable.
+    await act(async () => {
+      emit?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-e", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com",
+        }) }] } },
+        metadata: { type: "approval_request_resolved" },
+      });
+      await drainMicrotasks(4);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+  });
+
+  // A binding-denial refresh PROVES the server round moved (delete/recreate):
+  // the successful refresh invalidates the marker's proven-stale uid, so the
+  // CURRENT round's resolution stamps the marker and resolves the card.
+  // The marker is minted on a LATER TURN than the initial read, so the
+  // status path never cleared its uid. Control objectives: AC-12, CC6.1.
+  it("UT-CONSOLE-494-004: a successful post-denial binding refresh invalidates the stale marker uid — the current round's resolution stamps", async () => {
+    let emit: ((event: unknown) => void) | undefined;
+    let readSeq = 0;
+    let sendCount = 0;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      sendCount += 1;
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `t${sendCount}`,
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      if (sendCount === 2) {
+        // A LATER turn's artifact mints the marker with the pre-recreate
+        // round's identity — after the initial status read already landed.
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: "t2",
+          contextId: "ctx-1",
+          status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+            name: "rar-f", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Pre-recreate round",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          }) }] } },
+          metadata: { type: "approval_request" },
+        });
+      }
+      opts.onComplete?.();
+      emit = opts.onEvent;
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-f" });
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        return Promise.resolve({
+          result: { content: [{ type: "text", text: JSON.stringify({
+            name: "rar-f", namespace: "kubernaut-system", review_token: `v${readSeq}:${"aa".repeat(32)}`,
+            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
+            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
+          }) }] },
+        });
+      }
+      if (toolName === "kubernaut_approve") {
+        return Promise.resolve({ error: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" } });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    expect(readSeq).toBe(1);
+    // The send-lock settle window (the multi-turn pattern).
+    await new Promise((r) => setTimeout(r, 600));
+    await sendFromComposer("follow-up");
+    await waitFor(() => expect(screen.getAllByTestId("approval-ref-marker").at(-1)!.textContent).toContain("rar-f"));
+
+    // The dispatch gets a binding denial — the server already recreated the
+    // RAR; the refresh re-reads the CURRENT round.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(readSeq).toBe(2));
+
+    // The CURRENT round's resolution (arriving before its request artifact)
+    // must stamp the marker and resolve the card.
+    await act(async () => {
+      emit?.({
+        kind: "status-update",
+        taskId: "t2",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-f", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com",
+        }) }] } },
+        metadata: { type: "approval_request_resolved" },
+      });
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
   // A SAME-TOKEN re-arm — the card's
