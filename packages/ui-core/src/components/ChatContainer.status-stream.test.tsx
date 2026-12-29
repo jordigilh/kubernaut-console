@@ -1313,6 +1313,36 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.queryByText(/don't have permission to view/i)).not.toBeInTheDocument();
   });
 
+  it("UT-CONSOLE-473-013: a truthy non-string approval_request_name abstains — no approval read, no card (#473 class, fresh-eyes sibling)", async () => {
+    // Control objectives: ASVS V5.1 — the status-stream metadata is
+    // untrusted; pre-fix the blind cast passed an object into rarName,
+    // stamping it into the marker/fetch path.
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: { evil: 1 } });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    // The malformed name never becomes a fetch key or a marker ref.
+    const approvalReads = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request");
+    expect(approvalReads).toHaveLength(0);
+    expect(screen.queryByTestId("approval-countdown")).not.toBeInTheDocument();
+  });
+
   it("IT-CONSOLE-BANNER-012: duplicate approval card is not injected when the chat stream already rendered one for the same RR [console#115]", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;

@@ -17,7 +17,11 @@ function asRecordOrNull(parsed: unknown): Record<string, unknown> | null {
  * Normalizes the wire's string-list evidence field: only an array keeps
  * the field, and only string items survive — a non-string item would
  * render as a direct JSX child in ApprovalCard's evidence list (#473
- * sweep, ASVS V5.1).
+ * sweep, ASVS V5.1). An EMPTY array abstains like the empty string does
+ * for scalar fields (the mapper's established convention, #473 plan R2a):
+ * it falls through to the alternate wire spelling, and absent-both maps
+ * to undefined — an explicit "no evidence" is indistinguishable from
+ * malformed at the mapping boundary, by design.
  */
 function asEvidenceCollected(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -152,6 +156,12 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     // spelling on a malformed shape, and the camel/snake fallbacks
     // normalize FIRST so a malformed camel value falls through to a valid
     // snake value — a blind cast would pass objects into typed fields.
+    // Empty strings and empty arrays fall through the same way (the
+    // valid-wire ""-receipts live in the #473 plan R2a). The two
+    // "no data" list spellings differ by design: evidenceCollected
+    // abstains to undefined, policyEvaluation.matchedRules stamps []
+    // (the type requires the field; the render's length guard treats
+    // both identically).
     investigationSummary: asNullableString(data.investigationSummary) ?? asNullableString(data.investigation_summary) ?? undefined,
     evidenceCollected: asEvidenceCollected(data.evidenceCollected) ?? asEvidenceCollected(data.evidence_collected),
     policyEvaluation: asPolicyEvaluation(data.policyEvaluation) ?? asPolicyEvaluation(data.policy_evaluation),

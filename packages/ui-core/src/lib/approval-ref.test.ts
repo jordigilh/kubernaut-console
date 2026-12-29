@@ -141,7 +141,9 @@ describe("liveRarApprovalRef (single construction site, #470)", () => {
     // ChatContainer.tsx:785/:802 constructed the literal inline. The
     // census walks ALL production source (not a remembered file list)
     // and matches single- and double-quoted spellings.
-    const literal = /source:\s*["'`]\s*live-rar\s*["'`]/;
+    // Census scope: literal spellings of the marker's source value in a
+    // key position, this package's production src only.
+    const literal = /source["'`]?\s*[:=]\s*["'`]\s*live-rar\s*["'`]/;
     const hits = productionSources(srcRoot)
       .filter(({ source }) => literal.test(source))
       // Relative path, not bare name: a same-named file in another src

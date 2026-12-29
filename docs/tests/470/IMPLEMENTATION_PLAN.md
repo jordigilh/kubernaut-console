@@ -38,7 +38,12 @@ there). Completeness baseline: #406's marker-write sweep table (11
   single construction site for the literal. No other new exported
   symbols (the issue's guardrail).
 - R2: the four write sites consume the factory. Behavior-identical,
-  mechanical, net-neutral-or-negative (the issue's guardrails).
+  mechanical; the four call sites are line-neutral one-for-one
+  replacements that each LOSE the inline literal; the slice as a whole
+  is +13 production lines (factory + imports — the single construction
+  site the issue asks for; conformance-review receipt, 2026-12-29).
+  No other new exported symbols beyond the factory (the issue's
+  guardrails).
 - R3: the session-approval-ref construction
   (`approval-ref.ts:108`) is a different source literal and is not
   folded.
@@ -59,9 +64,7 @@ existing home).
   Control objectives: SOC2 CC6.1 (change-management pin on the marker's
   trust-stamping surface).
 
-## Probes
-
-- P1: the full existing marker-write coverage (useChat/ChatContainer
+## Probes- P1: the full existing marker-write coverage (useChat/ChatContainer
   suites, `chat-history-store` round-trips) stays green —
   behavior-identical receipt.
 - P2: UT-CONSOLE-470-002 observed failing pre-refactor (the literals
@@ -82,5 +85,6 @@ standing exit.
 
 REUSE-then-EXTEND: the factory lands in the module that already owns
 the marker model and the sibling-source projection — no new module, no
-new abstraction; the four call sites each LOSE a literal. Net-negative
-per the issue's guardrail.
+new abstraction; the four call sites each LOSE a literal and are
+line-neutral; the slice adds only the factory's ~13 lines (the single
+construction site the issue mandates).

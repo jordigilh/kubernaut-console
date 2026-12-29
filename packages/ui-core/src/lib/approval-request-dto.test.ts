@@ -75,6 +75,11 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     // Exact-boundary: [] and an all-malformed array take the SAME abstain
     // path — a wrong implementation returning [] would fail here.
     expect(toApprovalRequest({ evidenceCollected: [] }, "rar-1").evidenceCollected).toBeUndefined();
+    // An empty camel array falls through to a valid snake value — the
+    // mapper's established empty-string convention (plan R2a): explicit
+    // "no evidence" and malformed are indistinguishable at the boundary.
+    const emptyCamel = toApprovalRequest({ evidenceCollected: [], evidence_collected: ["log-1"] }, "rar-1");
+    expect(emptyCamel.evidenceCollected).toEqual(["log-1"]);
     // Mixed spelling: a malformed camel value must fall through to a valid
     // snake value (normalize first, then fall through).
     const mixed = toApprovalRequest({ evidenceCollected: 42, evidence_collected: ["log-1"] }, "rar-1");
@@ -190,4 +195,3 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(toApprovalRequest({ investigation_summary: "" }, "rar-1").investigationSummary).toBeUndefined();
   });
 });
-
