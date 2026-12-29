@@ -21,7 +21,7 @@
 import { useId, useMemo, useState } from "react";
 import { validAuditEventReference } from "./audit-adapter";
 import { groupAuditEventsByPhase } from "./audit-phases";
-import { projectFollowupTranscript, refusalText, type FollowupExchange } from "./followup-transcript";
+import { isTrimEmptyReason, projectFollowupTranscript, refusalText, type FollowupExchange } from "./followup-transcript";
 import { NotLiveReadyScreen } from "./console-screens";
 import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
 import { screenHeadings } from "./screen-content";
@@ -89,11 +89,14 @@ function Field({ label, value }: { label: string; value?: string }) {
   return <p>{label}: {value || "Unknown"}</p>;
 }
 
-// Grounded round-7 (F7) / round-9: ONE rule for follow-up payload fields —
-// undefined skips the field (the caller's guard), "" names the record
-// anomaly, anything else renders verbatim. Shared by the event-detail
-// sweep and the transcript exchange so neither can drift.
-const followupValue = (value: string): string => (value === "" ? "empty on the record" : value);
+// ONE rule for follow-up payload fields — undefined skips the field
+// (the caller's guard), "" names the record anomaly, anything else
+// renders verbatim. Shared by the event-detail sweep and the
+// transcript exchange so neither can drift. The refusal_reason field
+// is the single deliberate exception: it keys on the trim-aware
+// isTrimEmptyReason (its own row below) per the ratified supersession.
+const EMPTY_ON_RECORD = "empty on the record";
+const followupValue = (value: string): string => (value === "" ? EMPTY_ON_RECORD : value);
 
 function AuditEventFields({ event }: { event: AuditEventRecord }) {
   return <>
@@ -127,7 +130,12 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     {event.answer !== undefined && <Field label="Follow-up answer" value={followupValue(event.answer)} />}
     {event.contextAsOf !== undefined && <Field label="Context as of" value={followupValue(event.contextAsOf)} />}
     {event.mcpSessionId !== undefined && <Field label="Follow-up session" value={followupValue(event.mcpSessionId)} />}
-    {event.refusalReason !== undefined && <Field label="Refusal reason" value={followupValue(event.refusalReason)} />}
+    {/* The refusal reason is the one payload field whose emptiness rule
+     * is TRIM-AWARE (isTrimEmptyReason) — it shows the raw
+     * refusal_reason column and must not disagree with the resolved
+     * "Refused:" alert on the same record value; every other field
+     * keeps the ""-only rule of followupValue. */}
+    {event.refusalReason !== undefined && <Field label="Refusal reason" value={isTrimEmptyReason(event.refusalReason) ? EMPTY_ON_RECORD : event.refusalReason} />}
     {event.boundPrincipal !== undefined && <Field label="Bound principal" value={followupValue(event.boundPrincipal)} />}
     {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={followupValue(event.requestedRrId)} />}
     {/* #438 (OCR round escalation, sibling sweep): the eighth follow-up
@@ -333,14 +341,11 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
           : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
       );
     case "refused": {
-      // The projection flags the resolved-empty refusal reason
-      // (refusalReasonEmptyOnRecord — the answer arm's
-      // answerEmptyOnRecord mirrored); the flag takes precedence, with
-      // the string comparison as the type-boundary backstop — a
-      // hand-constructed exchange carrying refusalReason "" without the
-      // flag still renders named, never "Refused: ". refusalText owns
-      // the full ladder prose.
-      return <p role="alert">{refusalText(exchange.refusalReasonEmptyOnRecord ? "" : exchange.refusalReason)}</p>;
+      // refusalText owns the full ladder prose — including a
+      // hand-constructed exchange carrying a trim-empty reason without
+      // the projection flag (the flag is the projection-side marker,
+      // never a render gate).
+      return <p role="alert">{refusalText(exchange.refusalReason)}</p>;
     }
     case "empty":
       return <p role="alert">The answer content is empty on the record.</p>;
