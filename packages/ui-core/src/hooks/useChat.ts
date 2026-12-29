@@ -1883,14 +1883,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               const sw = parseDuration(swRaw as string | number);
               if (sw > 0) rrUpdate.stabilizationWindow = sw;
             }
-            if (event.metadata.started_at) {
-              // The normalized value gates the parse — an abstained
-              // non-string never reaches Date at all.
-              const startedAt = asNullableString(event.metadata.started_at);
-              if (startedAt) {
-                const ts = new Date(startedAt).getTime();
-                if (!Number.isNaN(ts)) rrUpdate.verifyingStartedAt = ts;
-              }
+            // The normalized value gates the parse — an abstained
+            // non-string never reaches Date at all (the inner check is
+            // the only guard; an outer raw-value truthiness check would
+            // be redundant).
+            const startedAt = asNullableString(event.metadata.started_at);
+            if (startedAt) {
+              const ts = new Date(startedAt).getTime();
+              if (!Number.isNaN(ts)) rrUpdate.verifyingStartedAt = ts;
             }
           }
         }

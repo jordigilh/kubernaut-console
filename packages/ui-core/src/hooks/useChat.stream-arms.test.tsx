@@ -699,18 +699,21 @@ describe("useChat stream-event untrusted-metadata casts (#497)", () => {
     expect(agent?.resource).toBeUndefined();
   });
 
-  it("UT-CONSOLE-497-003f: a valid target with a truthy non-string kind renders the target unprefixed", async () => {
+  it("UT-CONSOLE-497-003f: a slash-free target with a truthy non-string kind renders the target unprefixed", async () => {
+    // "Pod/my-pod" would short-circuit formatResourceDisplay before kind is
+    // consulted — the slash-free target makes the kind-abstain DISCRIMINATE:
+    // a blind-cast kind would prefix "[object Object]/my-pod".
     mockStream(({ onEvent, onComplete }) => {
       onEvent(statusEvent({
         type: "rr_update", rr_id: "rr-497f", phase: "Investigating",
-        kind: { bad: 1 }, target: "Pod/my-pod",
+        kind: { bad: 1 }, target: "my-pod",
       }));
       onComplete();
     });
     const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("test"); });
 
-    expect(lastAgent(result)?.resource).toBe("Pod/my-pod");
+    expect(lastAgent(result)?.resource).toBe("my-pod");
   });
 
   it("UT-CONSOLE-497-004: a decision event with a non-string cluster_id abstains the typed field", async () => {
