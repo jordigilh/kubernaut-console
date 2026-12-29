@@ -96,6 +96,7 @@ jobs:
     # regress between live runs — shellcheck plus a stubbed, cluster-free
     # regression test of the generated mock-llm ConfigMap.
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -126,6 +127,16 @@ jobs:
         # shipped because nothing executed the script; this lane closes
         # that gap). Requires real jq (preinstalled on ubuntu-latest).
         run: bash e2e/live/scripts/kind-verify-deny-persona.test.sh
+
+      - name: Regression-test sre-persona preflight grant + tool loop
+        # #489: direct-grant client, stdin body, SubjectAccessReview over
+        # every consumed tool (list derived via --list-tools), complete
+        # denied set, fail-closed.
+        run: bash e2e/live/scripts/test-kind-verify-sre-persona.sh
+
+      - name: Regression-test sre-persona preflight probe
+        # #489: the full failure taxonomy, cluster-free. Requires real jq.
+        run: bash e2e/live/scripts/kind-verify-sre-persona.test.sh
 
       - name: Self-test the artifact credential scanner
         # The scanner is an upload gate: verify it still catches real

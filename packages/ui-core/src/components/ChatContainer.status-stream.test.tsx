@@ -3162,7 +3162,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // one. The late prior-round resolution then stamps via the name-only
   // fallback and the card resolves. The OPPOSITE horn (a genuinely stale
   // mint MUST clear — UT-CONSOLE-494-004) is client-indistinguishable;
-  // causal separation closes with the #495 DTO identity.
+  // causal separation closes with the DTO round-identity work tracked in
+  // the follow-up issue.
   // Control objectives: AC-12, SOC2 CC6.1.
   it("UT-CONSOLE-494-009: a uid-less token read falls back to the minted uid at the denial — the two-horn residual, pinned", async () => {
     const h = wireWireIdentityApprovalHarness({
