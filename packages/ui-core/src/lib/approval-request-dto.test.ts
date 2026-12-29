@@ -128,8 +128,10 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(mapped.decision).toBeUndefined();
     expect(mapped.decidedBy).toBeUndefined();
     // Valid strings pass verbatim; the "Pending" spelling survives (the
-    // consumer's pending branch keys on it).
-    const valid = toApprovalRequest({ reviewToken: "tok-1", decision: "Pending", decidedBy: "alice" }, "rar-1");
+    // consumer's pending branch keys on it). #495 R2: the DTO's canonical
+    // wire spelling is snake-only — one key per value; the camel reads are
+    // GONE (their acceptance was re-baselined to UT-CONSOLE-495-002).
+    const valid = toApprovalRequest({ review_token: "tok-1", decision: "Pending", decided_by: "alice" }, "rar-1");
     expect(valid.reviewToken).toBe("tok-1");
     expect(valid.decision).toBe("Pending");
     expect(valid.decidedBy).toBe("alice");
@@ -138,6 +140,36 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(empty.reviewToken).toBeUndefined();
     expect(empty.decision).toBeUndefined();
     expect(empty.decidedBy).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-495-001 (RED, #495 R1): rar_uid maps once at the boundary to camelCase rarUid — absent (omitempty) and malformed spellings abstain to undefined, never a wrong-state", () => {
+    // Control objectives: ASVS V5.1 (boundary normalization), AC-12/CC6.1
+    // (the round identity keys the decision guard).
+    // The DTO's top-level snake spelling (crd_tools.go:337) is the ONLY
+    // key read — one key per value (owner naming directive, #495).
+    expect(toApprovalRequest({ rar_uid: "uid-1" }, "rar-1").rarUid).toBe("uid-1");
+    // Absent (a current backend omits the key via omitempty for a uid-less
+    // RAR — and a pre-#2955 backend never sends it): the name-only fallback.
+    expect(toApprovalRequest({ reason: "x" }, "rar-1").rarUid).toBeUndefined();
+    // Malformed shapes normalize away — the guard never keys on garbage.
+    expect(toApprovalRequest({ rar_uid: 123 }, "rar-1").rarUid).toBeUndefined();
+    expect(toApprovalRequest({ rar_uid: "" }, "rar-1").rarUid).toBeUndefined();
+    expect(toApprovalRequest({ rar_uid: { evil: 1 } }, "rar-1").rarUid).toBeUndefined();
+    // The camel spelling is NOT read (one key per value): a camel-only
+    // payload abstains.
+    expect(toApprovalRequest({ rarUid: "uid-camel" }, "rar-1").rarUid).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-495-002 (RED, #495 R2): review_token and decided_by read snake ONLY — the snake+camel dual read is collapsed; a camelCase-only payload abstains", () => {
+    // Control objectives: ASVS V5.1; AU-3 (decidedBy attribution comes
+    // from the server's record — the snake wire spelling).
+    const camelOnly = toApprovalRequest({ reviewToken: "tok-camel", decidedBy: "reviewer@acme.com" }, "rar-1");
+    expect(camelOnly.reviewToken).toBeUndefined();
+    expect(camelOnly.decidedBy).toBeUndefined();
+    // The snake spelling maps through to the camelCase output fields.
+    const snake = toApprovalRequest({ review_token: "tok-1", decided_by: "reviewer@acme.com" }, "rar-1");
+    expect(snake.reviewToken).toBe("tok-1");
+    expect(snake.decidedBy).toBe("reviewer@acme.com");
   });
 
   it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-finite or non-number confidence takes the 0 default; a non-string, empty, or unparseable requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {
