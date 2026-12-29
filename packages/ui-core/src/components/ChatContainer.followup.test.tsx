@@ -777,29 +777,10 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
   }
 
   it("refused:true + refusal_reason renders verbatim (AC-6)", async () => {
-    const transport = followupTransport();
-    transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "the question is outside the recorded as-of-terminal context" });
-    vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_request, opts) => {
-      emitTerminalInvestigation(opts);
-    });
-
-    renderChat();
-    await driveToTerminal();
-    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
-
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "can you restart prod?" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await waitFor(() => expect(screen.getByText(/Refused: the question is outside the recorded as-of-terminal context/)).toBeVisible());
-    // The composer stays enabled: a new question can be typed and sent.
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "what did you check?" } });
-    });
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    await driveRefusedFollowup(
+      { refusal_reason: "the question is outside the recorded as-of-terminal context" },
+      /Refused: the question is outside the recorded as-of-terminal context/,
+    );
   });
 
   // A live refusal with an EMPTY refusal_reason renders the anomaly by
@@ -834,28 +815,10 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     // is pinned at UT-CONSOLE-397-002. The refusal renders verbatim and the
     // composer stays enabled for the next question (the session is dead but
     // the next explicit send re-initializes — no automatic replay).
-    const transport = followupTransport();
-    transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "lifetime_cap_expired" });
-    vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_request, opts) => {
-      emitTerminalInvestigation(opts);
-    });
-
-    renderChat();
-    await driveToTerminal();
-    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
-
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "one more question" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await waitFor(() => expect(screen.getByText(/Refused: lifetime_cap_expired/)).toBeVisible());
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "another question" } });
-    });
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    await driveRefusedFollowup(
+      { refusal_reason: "lifetime_cap_expired" },
+      /Refused: lifetime_cap_expired/,
+    );
   });
 
   // followupBlocked renders exactly ONCE — the composer-level
