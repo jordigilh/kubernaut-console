@@ -3022,8 +3022,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await sendFromComposer("investigate");
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
     expect(readSeq).toBe(1);
-    // The send-lock settle window (the multi-turn pattern).
-    await new Promise((r) => setTimeout(r, 600));
+    // The send-lock settle window (the file's multi-turn pattern).
+    await act(async () => { vi.advanceTimersByTime(600); });
     await sendFromComposer("follow-up");
     await waitFor(() => expect(screen.getAllByTestId("approval-ref-marker").at(-1)!.textContent).toContain("rar-f"));
 
