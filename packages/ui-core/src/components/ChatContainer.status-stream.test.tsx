@@ -1348,7 +1348,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
-    // The malformed name never becomes a fetch key or a marker ref.
+    // The malformed name never becomes a fetch key — and with no fetch,
+    // no downstream marker write (the status-path marker stamps only
+    // after a successful read).
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(0);
     expect(screen.queryByTestId("approval-countdown")).not.toBeInTheDocument();
   });
@@ -1371,9 +1373,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       vi.advanceTimersByTime(100);
     });
+    // "Exactly once" pinned BOTH ways: waitFor until the first read
+    // lands, then flush the async path and assert the count STAYS 1 — a
+    // duplicate-fetch regression fails here, not at the first call.
     await waitFor(() => {
       expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(1);
     });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(1);
     expect(mockSubscribeStatus).toHaveBeenCalled();
   });
 
