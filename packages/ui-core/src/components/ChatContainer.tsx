@@ -434,7 +434,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // (store-atomic); sync the ref AND state so a hidden-then-revealed
     // tab renders the note. Success-gated — a refused save persisted
     // nothing, so no loss happened.
-    if (saved && history.store.wasLastSaveTrimmedKeyged()) markHistoryIncomplete();
+    if (saved && history.store.wasLastSaveTrimmedKeyged?.()) markHistoryIncomplete();
     }
   }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded, historyIncompleteRef, cappedGapFloorRef, markHistoryIncomplete]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one

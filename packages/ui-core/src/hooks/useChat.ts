@@ -562,7 +562,10 @@ function rekeyStoreAfterRotation(
           // change-triggered save would leave the draft unsaved
           // indefinitely (a retained-but-unchanged draft fires no effect).
           // Same SC-28 minimization as the persist effect: an empty
-          // conversation with no draft is not persisted.
+          // conversation with no draft is not persisted. The skip is also
+          // the trim signal's no-op receipt: an empty transcript holds no
+          // COMPLETE pairs, so no signal can fire from a skipped
+          // successor save.
           const messages = persistState.messagesRef.current;
           const draft = history.getDraft();
           if (messages.length > 0 || draft !== "") {
@@ -587,7 +590,7 @@ function rekeyStoreAfterRotation(
             // save (store-atomic); sync ref+state via the callback so the
             // live mount renders the note. Success-gated like every
             // consumer — a refused save persisted nothing.
-            if (saved && store.wasLastSaveTrimmedKeyged()) persistState.markHistoryIncomplete();
+            if (saved && store.wasLastSaveTrimmedKeyged?.()) persistState.markHistoryIncomplete();
             if (!saved && mode === "automatic" && predecessor) {
               // Round 10: A was never removed (keepPredecessor) — the last
               // valid transcript is still at rest. Track it as the RETAINED

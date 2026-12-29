@@ -315,11 +315,12 @@ export interface RestoredChatHistory {
    */
   stitchingProvenance?: "bridge";
   /**
-   * Set when a truncated resync left a
-   * permanent gap (window-cut events the floor can no longer reach) —
-   * the incomplete-history note renders from this across remounts,
-   * independent of the latest read's completeness, until backward paging
-   * recovers the gap.
+   * Set when recorded progress was permanently lost: a truncated resync
+   * that left a gap the floor can no longer reach, a save-time byte-trim
+   * eviction of a COMPLETE bridge pair (store-atomic persist), or a capped
+   * gap a later floor passed (the checkpoint convert). The
+   * incomplete-history note renders from this across remounts, independent
+   * of the latest read's completeness.
    */
   historyIncomplete?: true;
   /**
@@ -2395,6 +2396,13 @@ export function createChatHistoryStore(options: {
           // so every loop exit carries it. The OR overrides every resolved
           // value including an explicit false; a consumer that passed
           // explicit false syncs its ref from the signal right after.
+          // clearHistory's fresh start is safe for a different reason: its
+          // explicit rotation's successor save is empty or pair-free (the
+          // messages.length > 0 || draft !== "" guard below at the call
+          // site), so no signal can fire there.
+          // trimToCountCap's keyed drops (the count-cap crossing) are the
+          // same burial class but pre-existing behavior that predates this
+          // PR — tracked as a follow-up issue, outside this change.
           const pairsBefore = messages.filter(isCompleteBridgePair).length;
           messages = evictOneByReplayability(messages);
           if (messages.filter(isCompleteBridgePair).length < pairsBefore) {
