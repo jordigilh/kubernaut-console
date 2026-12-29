@@ -2695,53 +2695,97 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
+  // Shared harness for the wire-identity status-path cells: wires the
+  // stream preamble (rr_update), optional per-turn approval_request
+  // artifacts, the AwaitingApproval subscription, and the Pending
+  // approval read (token v<readSeq>; read 2+ carries a DISTINCT reason so
+  // a refresh is UI-observable, never mock-count-asserted). Lazy
+  // accessors throw NAMED errors so a broken harness flow fails with its
+  // cause, not a TypeError (the 475 harness discipline).
+  function wireWireIdentityApprovalHarness(options: {
+    rarName: string;
+    artifactsByTurn?: Record<number, Array<Record<string, unknown>>>;
+    approveError?: { code: number; message: string };
+  }) {
+    let emit: ((event: unknown) => void) | undefined;
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
+    let sendCount = 0;
+    let readSeq = 0;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      sendCount += 1;
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: `t${sendCount}`,
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      for (const payload of options.artifactsByTurn?.[sendCount] ?? []) {
+        opts.onEvent?.({
+          kind: "status-update",
+          taskId: `t${sendCount}`,
+          contextId: "ctx-1",
+          status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify(payload) }] } },
+          metadata: { type: "approval_request" },
+        });
+      }
+      opts.onComplete?.();
+      emit = opts.onEvent;
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: `kubernaut-system/${options.rarName}` });
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        readSeq += 1;
+        return Promise.resolve({
+          result: { content: [{ type: "text", text: JSON.stringify({
+            name: options.rarName, namespace: "kubernaut-system", review_token: `v${readSeq}:${"aa".repeat(32)}`,
+            reason: readSeq === 1 ? "Production approval required" : "Recreated round content",
+            confidence: 0.95, confidence_level: "High",
+            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
+          }) }] },
+        });
+      }
+      if (toolName === "kubernaut_approve" && options.approveError) {
+        return Promise.resolve({ error: options.approveError });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+    return {
+      emit: () => {
+        if (!emit) throw new Error("stream was never dispatched — the harness flow broke before this point");
+        return emit;
+      },
+      phase: (phase: string) => {
+        if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
+        statusOpts.onPhaseChange(phase, phase === "AwaitingApproval" ? { approval_request_name: `kubernaut-system/${options.rarName}` } : {});
+      },
+      readCount: () => readSeq,
+    };
+  }
+
+  // The cells' SSE approval events, shaped once.
+  const sseApprovalEvent = (type: string, payload: Record<string, unknown>) => ({
+    kind: "status-update",
+    taskId: "t1",
+    contextId: "ctx-1",
+    status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify(payload) }] } },
+    metadata: { type },
+  });
+
   // The ChatContainer different-RAR marker rewrite clears the prior
   // RAR's rarUid — without the clear, the stale uid survives under the new
   // marker and useChat's uid-mismatch abstention misfires against the FRESH
   // RAR's own resolution. Control objectives: AC-12, SOC2 CC6.1.
   it("UT-CONSOLE-494-001: a different-RAR status-path read clears the prior RAR's rarUid — the new RAR's uid-carrying resolution stamps, never abstains", async () => {
-    let emit: ((event: unknown) => void) | undefined;
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      // The turn message gets its rrId, then RAR A's SSE artifact mints the
-      // marker WITH wire identity (uid-a) onto it.
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
-        metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
-      });
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
-          name: "rar-a", rarUid: "uid-a", armedAt: "2026-06-11T15:40:00Z",
-          confidence: 0.9, confidenceLevel: "High", reason: "Prior RAR",
-          requiredBy: new Date(Date.now() + 300_000).toISOString(),
-        }) }] } },
-        metadata: { type: "approval_request" },
-      });
-      opts.onComplete?.();
-      emit = opts.onEvent;
-    });
-    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-b" });
-    });
-    mockCallMcpTool.mockImplementation((toolName: string) => {
-      if (toolName === "kubernaut_get_approval_request") {
-        return Promise.resolve({
-          result: { content: [{ type: "text", text: JSON.stringify({
-            name: "rar-b", namespace: "kubernaut-system", review_token: `v1:${"aa".repeat(32)}`,
-            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
-            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
-          }) }] },
-        });
-      }
-      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-b",
+      artifactsByTurn: { 1: [{ name: "rar-a", rarUid: "uid-a", confidence: 0.9, confidenceLevel: "High", reason: "Prior RAR", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
     });
 
     renderChat();
@@ -2755,15 +2799,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // must stamp the (now uid-less) marker via the name-only fallback, not
     // abstain on a stale uid-a.
     await act(async () => {
-      emit?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
-          name: "rar-b", rarUid: "uid-b", decision: "Approved", decidedBy: "reviewer@acme.com",
-        }) }] } },
-        metadata: { type: "approval_request_resolved" },
-      });
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-b", rarUid: "uid-b", decision: "Approved", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
@@ -2776,47 +2812,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // name-only fallback instead of abstaining against a stale uid.
   // Control objectives: AC-12, SOC2 CC6.1.
   it("UT-CONSOLE-494-002: a same-name status-path read drops the marker's stale wire uid — the next round's resolution stamps, never abstains", async () => {
-    let emit: ((event: unknown) => void) | undefined;
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
-        metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
-      });
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
-          name: "rar-c", rarUid: "uid-c", confidence: 0.9, confidenceLevel: "High", reason: "Prior arming",
-          requiredBy: new Date(Date.now() + 300_000).toISOString(),
-        }) }] } },
-        metadata: { type: "approval_request" },
-      });
-      opts.onComplete?.();
-      emit = opts.onEvent;
-    });
-    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
-    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      statusOpts = opts;
-      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-c" });
-    });
-    mockCallMcpTool.mockImplementation((toolName: string) => {
-      if (toolName === "kubernaut_get_approval_request") {
-        return Promise.resolve({
-          result: { content: [{ type: "text", text: JSON.stringify({
-            name: "rar-c", namespace: "kubernaut-system", review_token: `v1:${"aa".repeat(32)}`,
-            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
-            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
-          }) }] },
-        });
-      }
-      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-c",
+      artifactsByTurn: { 1: [{ name: "rar-c", rarUid: "uid-c", confidence: 0.9, confidenceLevel: "High", reason: "Prior arming", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
     });
 
     renderChat();
@@ -2829,24 +2827,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // A pre-stamped resolution SURVIVES the same-name read (the keep branch
     // clears only the uid — transcript history is not lost).
     await act(async () => {
-      emit?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
-          name: "rar-c", rarUid: "uid-c", decision: "Approved", decidedBy: "reviewer@acme.com",
-        }) }] } },
-        metadata: { type: "approval_request_resolved" },
-      });
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-c", rarUid: "uid-c", decision: "Approved", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
     await act(async () => {
-      statusOpts!.onPhaseChange("Executing", {});
+      h.phase("Executing");
       await Promise.resolve();
     });
     await act(async () => {
-      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-c" });
+      h.phase("AwaitingApproval");
       await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
@@ -2856,17 +2846,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // read cleared it), the event carries uid-d — the name-only dedup
     // suppresses it, leaving exactly one marker with its kept resolution.
     await act(async () => {
-      emit?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
-          name: "rar-c", rarUid: "uid-d", confidence: 0.9, confidenceLevel: "High",
-          reason: "Fresh round artifact after the status read",
-          requiredBy: new Date(Date.now() + 300_000).toISOString(),
-        }) }] } },
-        metadata: { type: "approval_request" },
-      });
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-c", rarUid: "uid-d", confidence: 0.9, confidenceLevel: "High", reason: "Fresh round artifact after the status read", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
       await drainMicrotasks(2);
     });
     expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
@@ -2875,15 +2855,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // The NEXT round's resolution (different uid) REPLACES the kept one via
     // the name-only fallback — the stale uid-c never blocks it.
     await act(async () => {
-      emit?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
-          name: "rar-c", rarUid: "uid-d", decision: "Rejected", decidedBy: "reviewer@acme.com",
-        }) }] } },
-        metadata: { type: "approval_request_resolved" },
-      });
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-c", rarUid: "uid-d", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected"));
