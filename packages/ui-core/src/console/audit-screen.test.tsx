@@ -197,6 +197,35 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
     expect(screen.getByText("Requested RR ID: rr-42")).toBeVisible();
   });
 
+  it("UT-CONSOLE-496-003: a whitespace-only refusal_reason on the event detail names the empty anomaly, agreeing with the refusal alert on the same value", () => {
+    // CONTRACT: the Refusal reason row keys on isTrimEmptyReason — the
+    // same single rule as the refusal alert — so the two prose arms on
+    // one audit surface cannot disagree; every other payload field
+    // keeps the ""-only rule (the whitespace question below stays
+    // verbatim, pinned by its own cells). FedRAMP SI-10 / AU-2.
+    render(
+      <AuditEventScreen
+        route={eventRoute}
+        read={{
+          status: "ready",
+          event: {
+            ...approvalEvent,
+            type: "apifrontend.followup.out_of_scope_refused",
+            category: "followup",
+            question: " ",
+            refusalReason: " ",
+          },
+        }}
+        auditAccess
+      />,
+    );
+    expect(screen.getByText("Refusal reason: empty on the record")).toBeVisible();
+    // The other fields are NOT trim-aware: a whitespace-only question
+    // is server-owned text, never named as the empty anomaly (a
+    // trim-aware followupValue regression would flip this RED).
+    expect(screen.queryByText("Follow-up question: empty on the record")).toBeNull();
+  });
+
   it("renders the optional qualified-read context honestly when supplied, Unknown when absent", () => {
     render(
       <AuditEventScreen

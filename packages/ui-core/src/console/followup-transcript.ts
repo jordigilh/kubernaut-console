@@ -190,11 +190,13 @@ const isQuestionText = (question: string | undefined): question is string =>
 
 /**
  * True for a TRIM-EMPTY refusal reason: present but whitespace-only.
- * THE single emptiness rule for the refusal family — refusalText's
- * render arm and the projection's refusalReasonEmptyOnRecord flag both
- * key on it, so the flag can never contradict the rendered prose.
+ * THE single emptiness rule for the refusal reason — refusalText's
+ * alert ladder, the projection's refusalReasonEmptyOnRecord flag, and
+ * the event-detail "Refusal reason" row all key on it, so no refusal
+ * prose can contradict another about the same record value. Other
+ * payload fields keep their own ""-only record-anomaly rule.
  */
-const isTrimEmptyReason = (reason: string | undefined): reason is string =>
+export const isTrimEmptyReason = (reason: string | undefined): reason is string =>
   reason !== undefined && reason.trim() === "";
 
 /**
