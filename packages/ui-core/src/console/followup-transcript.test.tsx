@@ -1328,10 +1328,9 @@ describe("UT-CONSOLE-415-005: the refusal-empty prose survives the flag-driven r
 });
 
 describe("UT-CONSOLE-496-001: the empty-anomaly arm is trim-aware — a whitespace-only refusal reason never renders the dangling prefix (SI-10)", () => {
-  // #496 finding 1: a whitespace-only reason is the dangling-prefix defect
-  // class #480 set out to fix; the render names the anomaly (owner-ratified
-  // supersession of #498's verbatim-render disposition — the parser's
-  // preservation pin, UT-CONSOLE-480-004, is untouched).
+  // CONTRACT: a whitespace-only reason renders the anomaly by name, never
+  // the dangling "Refused: " prefix; the parser's preservation pin
+  // (UT-CONSOLE-480-004) is untouched by the render-side trim arm.
   it("the refusalText ladder: \" \" / \"\\t\\n\" name the empty anomaly; \" x \" stays verbatim; undefined keeps the fallback", () => {
     expect(refusalText(" ")).toBe("Refused: the refusal reason is empty on the record.");
     expect(refusalText("\t\n")).toBe("Refused: the refusal reason is empty on the record.");

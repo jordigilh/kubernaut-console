@@ -24,15 +24,16 @@ below reuses that driver, which is the finding's demanded end-state.
 
 ## §1 Design — the trim-aware empty-anomaly arm (finding 1)
 
-**Owner-ruling surface (flagged for ratification):** PR #498's disposition list item 1 states
+The owner-ruling surface (ratified on the issue thread, issuecomment-8187558183): the prior
+empty-refusal slice's disposition list item 1 (merged at d8eebe96) states
 "whitespace-only `refusal_reason` renders verbatim — the #415 plan §1 names whitespace-only
-values as server-owned text." Issue #496's finding 1 supersedes that disposition for the
+values as server-owned text." This slice's finding 1 supersedes that disposition for the
 refusal-reason RENDER: a whitespace-only reason renders as `Refused: ` — the dangling prefix —
 so it joins the `""` anomaly arm at render. The #415 whitespace-as-server-owned-text ruling
 REMAINS for every other field it governs (question text, exchange id, and the mcp-client
 parser's preservation — `UT-CONSOLE-480-004`'s pin that `" "` is parsed through as text is
-untouched). The #498 empty-refusal naming convention is reused verbatim, no new convention:
-the message stays `"Refused: the refusal reason is empty on the record."`
+untouched). The prior slice's empty-refusal naming convention is reused verbatim, no new
+convention: the message stays `"Refused: the refusal reason is empty on the record."`
 
 **Change (one site, the ladder's single home):**
 
@@ -78,5 +79,5 @@ preemption/fixture passes; PR `Closes #496`; owner merges.
 
 ## §4 Residuals
 
-None new. #498 disposition 1 is superseded per §1 (owner ratification requested on issue
-#496). Findings 2/3 closed by fact-refutation (§ Preflight).
+None new. The prior slice's disposition 1 is superseded per §1 (owner ratified on the issue
+thread, issuecomment-8187558183, 2026-12-29). Findings 2/3 closed by fact-refutation (§ Preflight).

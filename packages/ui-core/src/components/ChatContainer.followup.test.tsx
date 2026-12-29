@@ -808,11 +808,10 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     );
   });
 
-  // #496 finding 1: a whitespace-only live refusal reason is the
-  // dangling-prefix defect class #480 set out to fix — the parser preserves
-  // " " as text (UT-CONSOLE-480-004) and the render names the anomaly
-  // (owner-ratified supersession of #498's verbatim-render disposition).
-  // FedRAMP SI-10 / AU-2.
+  // CONTRACT: a whitespace-only live refusal reason renders the anomaly
+  // by name, never the dangling "Refused: " prefix — the parser preserves
+  // " " as text (UT-CONSOLE-480-004); only the render keys on
+  // trim-emptiness. FedRAMP SI-10 / AU-2.
   it("UT-CONSOLE-496-002: refused:true + whitespace-only refusal_reason renders the empty-on-the-record prose, never the dangling prefix", async () => {
     await driveRefusedFollowup(
       { refusal_reason: " " },
