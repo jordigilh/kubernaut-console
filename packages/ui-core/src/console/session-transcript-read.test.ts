@@ -4,7 +4,8 @@ import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_MAX, TAIL_DEFAULT, TRANS
 
 // UT-CONSOLE-402-01.. — the #402 plan §4 adapter cells. Control objectives
 // pinned per cell. Wire shapes reproduce the vendored spec
-// (oas/apifrontend-v1.yaml @ the pinned kubernaut commit (see packages/ui-core/oas/pin.json)) — a fixture that
+// (oas/apifrontend-v1.yaml @ the pinned kubernaut commit; see
+// packages/ui-core/oas/pin.json) — a fixture that
 // hand-rolls a shape the spec contradicts is a failing cell.
 
 const apiEvent = {
@@ -74,6 +75,32 @@ describe("UT-CONSOLE-402-001: adapter maps the frozen kubernaut#2903 contract", 
     // detail; the COMPOSITION is server-side per the pinned spec
     // (floor-then-tail per the amended pin) — neither is
     // pinned here.
+  });
+
+  it("UT-CONSOLE-466-001: threads the backward-paging cursor into the query — present when supplied, omitted when undefined, composing with after and tail (kubernaut#2952 pin)", async () => {
+    // Named defect: a silently-dropped cursor param makes every walked page
+    // re-serve the newest window — the walk never descends. Control
+    // objectives: AC-6 (the cursor only ever names a served page's event).
+    const fetchImpl = pageFetch(apiPage());
+    const adapter = adapterWith(fetchImpl);
+    await adapter.read("sess-1", { after: "2026-12-21T09:00:00Z", tail: 100, cursor: "st-0123456789abcdef0123456789abcdef" });
+    const url = fetchImpl.mock.calls[0][0] as string;
+    expect(url).toMatch(/[?&]cursor=st-0123456789abcdef0123456789abcdef(&|$)/);
+    expect(url).toMatch(/[?&]tail=100(&|$)/);
+    expect(url).toMatch(/[?&]after=2026-12-21T09%3A00%3A00Z(&|$)/);
+    // Undefined omits the param (the after discipline).
+    await adapter.read("sess-1", {});
+    expect((fetchImpl.mock.calls[1][0] as string)).not.toContain("cursor=");
+    await adapter.read("sess-1", { cursor: undefined });
+    expect((fetchImpl.mock.calls[2][0] as string)).not.toContain("cursor=");
+    // A supplied-but-empty value is the CALLER's choice: forwarded for the
+    // server's honest 400, never silently dropped or re-invented.
+    await adapter.read("sess-1", { cursor: "" });
+    expect((fetchImpl.mock.calls[3][0] as string)).toMatch(/[?&]cursor=(&|$)/);
+    // Reserved characters percent-encode on the wire (the after cell's
+    // encoding discipline applies to every supplied param).
+    await adapter.read("sess-1", { cursor: "st-abc:def" });
+    expect((fetchImpl.mock.calls[4][0] as string)).toMatch(/[?&]cursor=st-abc%3Adef(&|$)/);
   });
 
   it("clamps an out-of-bound tail to the contract's 1-500 window with the 200 default; the window boundaries pass through; non-integers clamp too", async () => {

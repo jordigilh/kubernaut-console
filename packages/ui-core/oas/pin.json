@@ -1,10 +1,10 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "53d1d3b6cd4aafcd9b1fe7600042b8862560be5c",
-  "branch": "main (kubernaut#2908 merged 2026-12-23; the #402 pre-merge pins superseded: 3aeb1a76b → c84b591c7)",
-  "upstream": "kubernaut#2908 (merged as 53d1d3b6): floor-then-tail composition, message_id stability (dropped-head offset counting), tightened truncated semantics, replay redaction hardening; plus #2899 follow-up event fields (question/answer/context_as_of/mcp_session_id) — additive only vs the 3aeb1a76b pin, SessionTranscriptPage/SessionEvent/ConsoleReadState unchanged.",
-  "fetched": "2026-12-23",
-  "spec_sha256": "dff0c4064a99cfe4fe9ac4094dc08cac0b571a678c2857d574adec08906e6953",
+  "commit": "0d6c7b9f1f89877464431e3ccc9def03f6823c8b",
+  "branch": "main (kubernaut#2960 merged 2026-12-27; supersedes the #2952 pin — the spec-prose citation sweep retires the console's generated-artifact gate flags)",
+  "upstream": "kubernaut#2960 (merged as 0d6c7b9f1f89877464431e3ccc9def03f6823c8b): the #2959 reconciliation — the named TranscriptCursor schema at components/schemas with the $ref at the cursor param (message_id stays fully opaque; the SI-10 pin test asserts both the $ref target and the pattern); the six cursor prose corners (cross-session disposition, 404/malformed boundary, nil-parts completeness, empty-truncated collapse, after-composition, line-wrap); the description-prose citation sweep (issue-number references retire; BR-* requirement IDs and normative text unchanged); plus #2957's Keycloak fix riding the same merge commit (outside this yaml). Wire-neutral; WIRE-SURFACE additive vs the #2952 pin (SessionTranscriptPage/SessionEvent schemas unchanged).",
+  "fetched": "2026-12-27",
+  "spec_sha256": "6d949e0e3cf4ab831d2f1eea7a0aefad29e22150d969420ae97130f330dd7946",
   "openapi-typescript": "7.13.0"
 }

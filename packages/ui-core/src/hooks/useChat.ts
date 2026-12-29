@@ -2,10 +2,11 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
-import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
-import { compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
+import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent, type SessionTranscriptRead } from "../console/session-transcript-read";
+import { refusalText } from "../console/followup-transcript";
+import { compareRFC3339, compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
-import { CHAT_HISTORY_MAX_MESSAGES } from "../lib/chat-history-store";
+import { CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED } from "../lib/chat-history-store";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import {
@@ -499,7 +500,21 @@ function rekeyStoreAfterRotation(
   /** Latest transcript/phase read at the ASYNC retarget completion — the
    * re-save must persist the state the hook holds when the successor keys
    * arrive, never a stale closure from the rotation call site. */
-  persistState: { messagesRef: { current: ChatMessage[] }; phaseRef: { current: ChatMessage["phase"] | undefined }; historyIncompleteRef: { current: boolean } },
+  persistState: {
+    messagesRef: { current: ChatMessage[] };
+    phaseRef: { current: ChatMessage["phase"] | undefined };
+    historyIncompleteRef: { current: boolean };
+    cappedGapFloorRef: { current: string | null };
+    /** Round 8 (review 943ce0f0): the MOUNT SEEDS of the gap state — the
+     * automatic rotation's dirty-tracking pair (a ref still equal to its
+     * seed carries the predecessor drawer's persisted value; a deliberate
+     * set/clear passes the ref), mirroring the same-conversation saves'
+     * rule. */
+    historyIncompleteSeedRef: { current: boolean };
+    cappedGapFloorSeedRef: { current: string | null };
+    /** Syncs the marker ref AND state after the successor save's trim signal — the rotation's plain-function context has no setter access. */
+    markHistoryIncomplete: () => void;
+  },
   /** Round 9: automatic (terminal-status rotation) preserves the last
    * transcript; explicit (New conversation) discards it. */
   mode: "explicit" | "automatic",
@@ -537,6 +552,12 @@ function rekeyStoreAfterRotation(
           // drawer; capture them before the retarget so the successor save
           // carries them forward (predecessor removal otherwise drops them).
           const carriedMarkers = mode === "automatic" ? store.readAbandonmentCancelledRrIds() : [];
+          // Round 8 (review 943ce0f0): the PREDECESSOR drawer's gap state,
+          // read before the retarget for the same reason carriedMarkers is:
+          // after retargetKeys the store's carry reads the empty successor,
+          // and the predecessor is removed once the successor save lands —
+          // a PEER's persisted protection must survive the rotation.
+          const carriedGap = mode === "automatic" ? store.readPersistedGapState() : null;
           // Round 9/10/12 (r4949149947, r4949885668): capture the
           // predecessor's KEY — read-independent (a denied raw read must
           // not drop A from the failure bookkeeping). AUTOMATIC rotations
@@ -555,22 +576,49 @@ function rekeyStoreAfterRotation(
           // change-triggered save would leave the draft unsaved
           // indefinitely (a retained-but-unchanged draft fires no effect).
           // Same SC-28 minimization as the persist effect: an empty
-          // conversation with no draft is not persisted.
+          // conversation with no draft is not persisted. The skip is also
+          // the trim signal's no-op receipt: an empty transcript holds no
+          // COMPLETE pairs, so no signal can fire from a skipped
+          // successor save.
           const messages = persistState.messagesRef.current;
           const draft = history.getDraft();
           if (messages.length > 0 || draft !== "") {
+            // Round 8 (review 943ce0f0): the AUTOMATIC rotation's gap
+            // inputs follow the same-conversation saves' dirty-omit rule
+            // with the carried value where that rule omits — a fresh
+            // successor drawer has nothing to carry, so a ref still equal
+            // to its MOUNT SEED passes the PREDECESSOR drawer's persisted
+            // value (preserving a peer's protection) and a deliberate
+            // set/clear passes the ref. The EXPLICIT clear keeps the rule
+            // below verbatim: its refs were reset by the clear, and a
+            // skipped-peer predecessor must never bleed its gap state into
+            // the fresh successor.
+            const automaticGapInputs = mode === "automatic" ? {
+              historyIncomplete: persistState.historyIncompleteRef.current !== persistState.historyIncompleteSeedRef.current ? persistState.historyIncompleteRef.current : carriedGap!.historyIncomplete,
+              cappedGapFloor: persistState.cappedGapFloorRef.current !== persistState.cappedGapFloorSeedRef.current ? persistState.cappedGapFloorRef.current : carriedGap!.cappedGapFloor,
+            } : null;
             const saved = store.save({
               conversationId: nextConversationId,
               messages,
               draft,
               phase: persistState.phaseRef.current,
-              // Explicit true/false — the automatic rotation carries
-              // the marker with the retained transcript; the explicit clear
-              // has already reset the ref, so its successor drops it.
-              historyIncomplete: persistState.historyIncompleteRef.current,
+              // The marker input passes the ref when TRUE regardless of
+              // restore (a trim loss on a fresh owner must persist);
+              // otherwise explicit when a restore exists (the explicit
+              // clear has already reset the ref, so its successor drops
+              // it) and omits otherwise (the store carries). The
+              // checkpoint follows the same restored shape. The automatic
+              // rotation overrides both through the carried inputs above.
+              historyIncomplete: automaticGapInputs !== null ? automaticGapInputs.historyIncomplete : persistState.historyIncompleteRef.current === true ? true : history.restored ? persistState.historyIncompleteRef.current : undefined,
+              cappedGapFloor: automaticGapInputs !== null ? automaticGapInputs.cappedGapFloor : history.restored ? persistState.cappedGapFloorRef.current : persistState.cappedGapFloorRef.current !== null ? persistState.cappedGapFloorRef.current : undefined,
               // Round 18: carry the M-6 markers across the rotation.
               ...(carriedMarkers.length > 0 ? { abandonmentCancelledRrIds: carriedMarkers } : {}),
             });
+            // The store's trim signal: the marker already landed in the
+            // save (store-atomic); sync ref+state via the callback so the
+            // live mount renders the note. Success-gated like every
+            // consumer — a refused save persisted nothing.
+            if (saved && store.wasLastSaveTrimmedKeyged?.()) persistState.markHistoryIncomplete();
             if (!saved && mode === "automatic" && predecessor) {
               // Round 10: A was never removed (keepPredecessor) — the last
               // valid transcript is still at rest. Track it as the RETAINED
@@ -589,7 +637,9 @@ function rekeyStoreAfterRotation(
           // (Empty-conversation case: no successor save — per the
           // directive, A is NOT removed; the TTL sweep covers the stale
           // key, and reload recovering the pre-terminal transcript is the
-          // honest recoverability.)
+          // honest recoverability. The predecessor's gap state is not
+          // carried either — there is no successor save to carry it into;
+          // a peer's protection stays at rest in A.)
         } else {
           store.resumeFromRekey(rotationEpoch);
         }
@@ -685,6 +735,12 @@ const RESYNC_TAIL_RETRY = Math.max(TAIL_MIN, Math.trunc(RESYNC_TAIL_DEFAULT / 2)
 /** Exported for the IT cells that pin the retry read's tail (gate round:
  * the tests' hardcoded literals duplicated the pinned value). */
 export { RESYNC_TAIL_RETRY };
+/** The walk's page bound — total pages per resync (first read + walked
+ * pages). A non-progressing or pathological server cannot loop the resync;
+ * a walk that legitimately needs more exits as a failure (Option A: the
+ * un-walked remainder is buried and the marker notes it). Exported for the
+ * IT cell that pins the bounded fetch count. */
+export const RESYNC_WALK_MAX_PAGES = 25;
 const RESYNC_OVERLAP_TEXT = "Recorded progress could not be merged while a message was being sent. Reload to resync.";
 const RESYNC_MARKER_TEXT = "Recorded progress since this conversation was last viewed (resynced from the server; not a live replay).";
 const RESYNC_UNAVAILABLE_TEXT = "The recorded progress for this conversation could not be loaded.";
@@ -756,11 +812,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // state (clearHistory below resets it; the resync effect settles it).
   const [resyncOutcome, setResyncOutcome] = useState<ResyncOutcome>({ kind: "none" });
   const resyncSettledRef = useRef<unknown>(null);
-  // The unresolved-gap marker — sticky past
-  // the latest read's completeness so the incomplete-history note survives
-  // remounts. Seeded from the restored snapshot; set when a truncated
-  // outcome lands; cleared only with the conversation (rotation/clear) —
-  // recovery is the backward-paging follow-up.
+  // The unresolved-gap marker — sticky past the latest read's completeness
+  // so the incomplete-history note survives remounts. Seeded from the
+  // restored snapshot; set by a FAILED walk that buried content, a
+  // byte-trim loss of COMPLETE pairs (the store signal's consumers), or
+  // a checkpoint convert (a later floor passed the capped gap); never
+  // auto-cleared — cleared only with the conversation (rotation/clear).
   // Initialized FROM THE RESTORED SNAPSHOT (not false): the persist
   // effect below is declared BEFORE the resync effect that reads
   // `restored`, so a false-initialized ref would clear the stored marker
@@ -770,6 +827,40 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   const setHistoryIncomplete = useCallback((value: boolean) => {
     historyIncompleteRef.current = value;
     setHistoryIncompleteState(value);
+  }, []);
+  // The store's trim signal consumer for the unload-flush context: sets BOTH
+  // the synchronous ref and the state, so a hidden-then-revealed tab renders
+  // the note without a remount. Stable identity (the rotation's persistState
+  // captures it).
+  const markHistoryIncomplete = useCallback(() => setHistoryIncomplete(true), [setHistoryIncomplete]);
+  // The MOUNT SEEDS of the gap state — the dirty-tracking pair for the
+  // same-conversation saves: a value still equal to its seed has NOT been
+  // changed by this mount, so a save OMISSION (the store's carry) is the
+  // honest input — an explicit false/null would clear a PEER tab's
+  // persisted protection for the same drawer (saves are not excluded by
+  // the drawer lease). A deliberate set or clear changes the ref from its
+  // seed and passes explicitly. The AUTOMATIC rotation's successor save
+  // follows the same rule with the PREDECESSOR drawer's persisted value
+  // where a same-conversation save omits (a fresh successor drawer has
+  // nothing to carry); the EXPLICIT clear RE-BASES both seeds to the reset
+  // state alongside the refs, so the successor's ordinary saves and
+  // flushes carry the successor drawer's state — while the rekey's
+  // successor initialization save still passes the reset values
+  // explicitly: the successor never inherits predecessor protection.
+  const historyIncompleteSeedRef = useRef<boolean>(restored?.historyIncomplete === true);
+  const cappedGapFloorSeedRef = useRef<string | null>(restored?.cappedGapFloor ?? null);
+  // The recoverable-gap checkpoint: the earliest time among the tail events
+  // the eviction guard's cap withheld. The ref is the synchronous authority
+  // (the flush reads it); the tick is the persistence trigger — bumped on
+  // VALUE CHANGE only, it joins the message-change effect's deps so a
+  // ref-only write (the zero-budget mount's merge returned prev unchanged)
+  // still persists in the same mount. Seeded from the restored snapshot.
+  const cappedGapFloorRef = useRef<string | null>(restored?.cappedGapFloor ?? null);
+  const [cappedGapFloorTick, setCappedGapFloorTick] = useState(0);
+  const writeCappedGapFloor = useCallback((value: string | null) => {
+    if (cappedGapFloorRef.current === value) return; // value-change only: a re-capped remount rewriting the same boundary does not re-save
+    cappedGapFloorRef.current = value;
+    setCappedGapFloorTick((t) => t + 1);
   }, []);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => restored?.messages ?? []);
@@ -876,17 +967,44 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     if (!isStreaming) {
       // #167 (SC-28 minimization): an empty conversation with no draft is
       // not persisted — nothing to restore.
-      // historyIncomplete rides the dep array below — a zero-delta
-      // truncated merge changes NO messages, so without the flag there the
-      // save would never fire and the marker would be lost. The explicit
-      // ref value (never undefined) means false CLEARS the stored marker
-      // (the rotation/clear resets rely on that); the ChatContainer flush
-      // omits the field and rides the store's M-6 carry instead.
+      // historyIncomplete rides the dep array below as belt-and-braces: the
+      // marker sets only on a walk failure that appended (messages change
+      // too), but the dep keeps the save's marker input reliable rather
+      // than resting on that inference. The gap inputs are DIRTY-TRACKED
+      // against their mount seeds (see the seed refs' own comment): an
+      // unchanged value omits (the store's carry preserves a peer tab's
+      // persisted protection for the same drawer), a deliberate set or
+      // clear passes explicitly — including a fresh owner's newly-set
+      // marker (its seed is false, so true is dirty and persists; the
+      // store-atomic trim persist also lands it regardless of the input).
+      // The tick dep persists a checkpoint write that changed no message
+      // (the zero-budget mount's merge returned prev unchanged).
       if (history && contextIdRef.current && (messages.length > 0 || history.getDraft() !== "")) {
-        history.store.save({ conversationId: contextIdRef.current, messages, draft: history.getDraft(), phase: currentPhase, historyIncomplete: historyIncompleteRef.current });
+        const saved = history.store.save({
+          conversationId: contextIdRef.current,
+          messages,
+          draft: history.getDraft(),
+          phase: currentPhase,
+          // Dirty-tracked gap inputs: a value still equal to its MOUNT SEED
+          // is OMITTED (the store's carry preserves any PEER tab's
+          // persisted protection for the same drawer — saves are not
+          // excluded by the drawer lease); a deliberate set or clear
+          // changed the ref from its seed and passes explicitly. The
+          // store-atomic trim persist is unaffected (it overrides inside
+          // save()). The tick dep persists a checkpoint write that changed
+          // no message (the zero-budget mount's merge returned prev).
+          historyIncomplete: historyIncompleteRef.current !== historyIncompleteSeedRef.current ? historyIncompleteRef.current : undefined,
+          cappedGapFloor: cappedGapFloorRef.current !== cappedGapFloorSeedRef.current ? cappedGapFloorRef.current : undefined,
+        });
+        // The store's trim signal: a COMPLETE-pair eviction already
+        // persisted the marker into that save (store-atomic); sync the
+        // ref+state so this mount renders the note and later saves carry
+        // it. Gated on a SUCCESSFUL save — a false return means nothing
+        // reached at rest (degrade/fence-rollback), so no loss happened.
+        if (saved && history.store.wasLastSaveTrimmedKeyged?.()) setHistoryIncomplete(true);
       }
     }
-  }, [messages, isStreaming, history, currentPhase, historyIncomplete]);
+  }, [messages, isStreaming, history, currentPhase, historyIncomplete, cappedGapFloorTick]);
 
   useEffect(() => {
     savePersistedPhase(currentPhase, storage);
@@ -924,7 +1042,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // only stale rekey completions are rejected.
     rekeyEpochRef.current += 1;
     if (history?.scope && history.store && contextIdRef.current) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef }, "automatic");
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef, cappedGapFloorRef, historyIncompleteSeedRef, cappedGapFloorSeedRef, markHistoryIncomplete }, "automatic");
     }
   }, [session, history]);
 
@@ -1345,12 +1463,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return true;
         }
         if (parsed.refused) {
-          // AC-6: the marker-anywhere refusal renders verbatim with its
-          // reason; the composer stays enabled for the next question.
+          // AC-6: a refusal with a reason renders it verbatim; an EMPTY
+          // reason renders by its anomaly name, an ABSENT one the
+          // out-of-context fallback — never fabricate a reason the record
+          // does not carry. The composer stays enabled for the next
+          // question.
           reportOutcome({ kind: "refused" });
           updateAgent({
             isStreaming: false,
-            text: `Refused: ${parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context."}`,
+            text: refusalText(parsed.refusalReason),
           });
           return true;
         }
@@ -2389,6 +2510,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // The explicit clear DISCARDS the transcript — the gap marker
     // retires with it (unlike the automatic rotation, which carries it).
     setHistoryIncomplete(false);
+    // The checkpoint retires with the discarded transcript too — the
+    // successor conversation starts fresh.
+    writeCappedGapFloor(null);
+    // The seeds re-base with the refs: the successor's baseline is the
+    // reset state, so its ordinary saves and flushes OMIT (the store
+    // carries a peer's protection for the successor drawer) instead of
+    // passing explicit false/null measured against the PREDECESSOR's
+    // seeds — which would delete that protection.
+    historyIncompleteSeedRef.current = false;
+    cappedGapFloorSeedRef.current = null;
     // An EXPLICIT clear retires streams (the conversationGeneration fence
     // the terminal reset deliberately does not touch — round 5). The
     // REKEY epoch is NOT bumped here: round 10 (r4949584068) — a FAILED
@@ -2458,7 +2589,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // the predecessor drawer stays — the rekey must not evaluate its
       // lease again (no retarget removal, no failure-path clear retry).
       const predecessorKept = discard === "skipped-peer" || discard === "skipped-unreadable";
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef }, "explicit", { predecessorKept });
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef, cappedGapFloorRef, historyIncompleteSeedRef, cappedGapFloorSeedRef, markHistoryIncomplete }, "explicit", { predecessorKept });
     }
     return true;
   }, [session, history, storage]);
@@ -2530,8 +2661,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // spec's SessionEvent carries no rr_id/phase to key a merge).
         const exact = restored.stitchingProvenance === "bridge";
         let after: string | undefined;
+        let floor: string | undefined;
         if (exact) {
-          let floor: string | undefined;
           let floorMs = Number.NEGATIVE_INFINITY;
           for (const m of restored.messages) {
             // Parsed-time comparison, FRACTION-AWARE (CodeRabbit sweep):
@@ -2568,6 +2699,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             return;
           }
           after = floor;
+          // The checkpoint convert: a floor computed STRICTLY PAST the
+          // checkpoint (the earliest withheld event's time) means a later
+          // stamp buried the capped gap — the withheld events are no
+          // longer re-fetchable at this floor. Inclusive-filter aware
+          // (floor == checkpoint still re-fetches the boundary event);
+          // full-precision via the shared comparator. On convert, the
+          // marker is the honest standing note and the checkpoint
+          // retires.
+          const checkpoint = cappedGapFloorRef.current;
+          if (checkpoint !== null && floor !== undefined && (checkpoint === CAPPED_GAP_FLOOR_UNBOUNDED || compareRFC3339(floor, checkpoint) > 0)) {
+            setHistoryIncomplete(true);
+            writeCappedGapFloor(null);
+          }
         }
         const baseUrl = configCtx?.backendUrl ?? "";
         const transport = configCtx?.fetchFn;
@@ -2583,26 +2727,99 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // omits the header — the adapter handles both.
           ...(authCtx?.provider ? { getToken: () => authCtx.provider.getToken() } : {}),
         });
-        let result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_DEFAULT, signal: controller.signal });
-        if (controller.signal.aborted) return;
-        // AC-7: the ambiguous 503 degrades to exactly ONE bounded smaller-tail
-        // retry (heuristic), then to the honest note. The retry reuses the
-        // fire-time session id: an automatic terminal rotation between the two
-        // reads must not redirect the retry at the successor conversation.
-        if (result.status === "unavailable" && result.mayRetryWithSmallerTail === true) {
-          // Fence-check BEFORE re-issuing (gate round: the retry re-issued
-          // an authenticated read even after a rotation/sign-out) — a stale
-          // context must not spend the retry. The retry is ONE bounded
-          // re-read (no loop); its result flows through the SAME commit
-          // fences and status branches as the first read's — the contract
-          // below is shared, not per-read (gate round: the drift hazard).
-          if (!commitFenceHolds()) return;
-          // The retry REUSES the first read's `after` floor (gate round: it
-          // is the STORED server time — a constant of the snapshot, not of
-          // either read; recomputing it would change the window's semantics
-          // mid-retry).
-          result = await adapter.read(sessionId, { after, tail: RESYNC_TAIL_RETRY, signal: controller.signal });
-          if (controller.signal.aborted) return;
+        // ONE read-with-retry shape for the first read and every walk page.
+        // AC-7: the ambiguous 503 degrades to exactly ONE bounded
+        // smaller-tail retry, reusing the fire-time session id and the
+        // read's own `after` floor (the STORED server time — a constant of
+        // the snapshot); fence-check before re-issuing. A null return is
+        // the silent abort/fence exit — nothing merges, nothing settles.
+        // A retried page counts ONCE against the walk cap: the caller
+        // counts CALLS, not fetches. Plan D2/D3.
+        const readWithRetry = async (tail: number, cursor?: string): Promise<SessionTranscriptRead | null> => {
+          const issue = (t: number) => adapter.read(sessionId, cursor === undefined ? { after, tail: t, signal: controller.signal } : { after, tail: t, cursor, signal: controller.signal });
+          let page = await issue(tail);
+          if (controller.signal.aborted) return null;
+          if (page.status === "unavailable" && page.mayRetryWithSmallerTail === true) {
+            if (!commitFenceHolds()) return null;
+            page = await issue(RESYNC_TAIL_RETRY);
+            if (controller.signal.aborted) return null;
+          }
+          return page;
+        };
+        const result = await readWithRetry(RESYNC_TAIL_DEFAULT);
+        if (result === null) return;
+        // EVICTION GUARD budget (hoisted pre-walk — the walk's
+        // budget shortcut needs it): the append is bounded to the cap budget
+        // the pre-existing entries leave; overflow drops the OLDEST appended
+        // events and the strip in the updater keeps the dropped part
+        // re-fetchable. Plan D2.
+        const evictionGuardBudget = Math.max(0, CHAT_HISTORY_MAX_MESSAGES - restored.messages.length);
+        const appendBudget = Math.max(0, evictionGuardBudget - 1); // the seam marker's slot
+        const seenOutside = exact
+          ? new Set(restored.messages.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
+          : undefined;
+        // THE BACKWARD WALK. A truncated page's
+        // cut events are reachable only through the cursor; the walk
+        // collects pages (cursor = each page's FIRST wire event — the
+        // bound is positional, pages contiguous) until complete/empty and
+        // merges ONCE below. Every non-complete exit is a WALK FAILURE:
+        // the merged stamps bury the un-walked remainder
+        // below the next floor and the marker notes it. Exits, ordering
+        // and bounds: plan D2/D3.
+        let finalResult = result;
+        let walkFailed = false;
+        // Cross-page dedupe: a re-serving page can repeat an
+        // already-collected event — the adapter only dedupes WITHIN one
+        // page; identical ids name the identical event, first copy wins.
+        const collectedIds = new Set<string>((result.events ?? []).map((ev) => ev.messageId));
+        const collected: SessionTranscriptEvent[] = [...(result.events ?? [])];
+        if (result.status === "ready" && result.completeness === "truncated") {
+          let pages = 1;
+          // No-progress guard over EVERY sent cursor: a repeat of ANY sent
+          // cursor is a failing exit (an A→B→A cycle must not spin to the
+          // cap).
+          const sentCursors = new Set<string>();
+          while (finalResult.completeness === "truncated" && pages < RESYNC_WALK_MAX_PAGES) {
+            // Budget shortcut (checked BEFORE fetching): nothing beyond the
+            // budget can merge — the capped arm (strip, no marker) owns this
+            // exit, and a pointless fetch wastes the walk. No walkFailed
+            // here: the same predicate forces tailCapped at the merge, so
+            // the flag could never influence the gate.
+            const unknownSoFar = seenOutside ? collected.filter((ev) => !seenOutside.has(ev.messageId)).length : collected.length;
+            if (unknownSoFar > appendBudget) break;
+            const cursor = (finalResult.events ?? [])[0]?.messageId;
+            if (cursor === undefined || sentCursors.has(cursor)) { walkFailed = true; break; }
+            sentCursors.add(cursor);
+            if (controller.signal.aborted) return;
+            if (!commitFenceHolds()) return;
+            const page = await readWithRetry(RESYNC_TAIL_DEFAULT, cursor);
+            if (page === null) return;
+            pages += 1; // a retried page counts ONCE against the cap
+            if ((page.status === "ready" || page.status === "empty") && page.sessionId !== sessionId) {
+              // The echo fence fails the WHOLE read closed: nothing merges
+              // off a page that names another session; fenced identically
+              // to every settle path (the same triple).
+              if (!commitFenceHolds()) return;
+              settled = true;
+              resyncSettledRef.current = restored;
+              setResyncOutcome({ kind: "unavailable", message: RESYNC_UNAVAILABLE_TEXT });
+              return;
+            }
+            if (page.status === "ready") {
+              for (const ev of page.events ?? []) {
+                if (collectedIds.has(ev.messageId)) continue;
+                collectedIds.add(ev.messageId);
+                collected.push(ev);
+              }
+              finalResult = page;
+              if (page.completeness !== "truncated") break; // walk complete
+              continue;
+            }
+            if (page.status === "empty") { finalResult = page; break; } // empty = complete per the adapter
+            walkFailed = true;
+            break;
+          }
+          if (finalResult.completeness === "truncated" && pages >= RESYNC_WALK_MAX_PAGES) walkFailed = true;
         }
         settled = true;
         resyncSettledRef.current = restored;
@@ -2651,6 +2868,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // read covers the send's recorded content; claiming "caught up"
           // for the pre-send window is the honest zero-delta verdict for
           // the snapshot as it stood at fire time.
+          // A complete EMPTY read proves nothing
+          // exists at or after the floor — the gap resolved, so a retained
+          // checkpoint (exact, conservative, or the pre-change sentinel)
+          // retires here: the sibling of the merge-exit recovery clear
+          // below, without which an empty FIRST read skipped the
+          // retirement a walk-terminated empty reaches — and a later stamp
+          // converted the stale checkpoint into a false sticky marker.
+          writeCappedGapFloor(null);
           setResyncOutcome({ kind: "applied" });
           return;
         }
@@ -2697,34 +2922,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         }
         // D5 ordering: parsed time ascending, messageId tie-break (the spec
         // does not guarantee in-page ordering; the seam marker needs a
-        // well-defined boundary).
-        const ordered = [...(result.events ?? [])].sort(compareTranscriptEvents);
-        // EVICTION GUARD (CodeRabbit Major, #447 review): the resync must
-        // never EVICT pre-existing browser-only history. The store's count
-        // cap bounds the save to CHAT_HISTORY_MAX_MESSAGES entries, so an
-        // unbounded tail append (a full tail is the cap itself) would
-        // let one ordinary restore evict every original entry and the seam
-        // marker — including the last bridge pair — and repeated pre-change
-        // tails (a pre-change snapshot carries no read floor, so its
-        // appends displace originals every mount — retained stamps arm
-        // mode escalation only after the first save) would
-        // displace originals without advancing the saved read
-        // floor. Server content is RE-READABLE; evicted browser-only
-        // content is not — the asymmetry the guard enforces. The append is
-        // bounded to the cap budget the pre-existing entries leave: the
-        // fences above guarantee the projection at commit equals
-        // `restored.messages` (no send — the epoch fence; no rotation —
-        // the session-id fence; no clear — the generation fence;
-        // StrictMode aborts the first run), so the budget derives from the
-        // restored snapshot. Overflow drops the OLDEST appended events (the
-        // newest tail content renders) and forces the truncated outcome —
-        // the honest "some earlier progress isn't shown" note; a later
-        // read reaches the dropped part again.
-        const evictionGuardBudget = Math.max(0, CHAT_HISTORY_MAX_MESSAGES - restored.messages.length);
-        const appendBudget = Math.max(0, evictionGuardBudget - 1); // the seam marker's slot
-        const seenOutside = exact
-          ? new Set(restored.messages.map((m) => m.serverMessageId).filter((v): v is string => v !== undefined))
-          : undefined;
+        // well-defined boundary). The walk's collected pages sort GLOBALLY —
+        // the merge is one atomic window, not per-page appends.
+        const ordered = [...collected].sort(compareTranscriptEvents);
+        // tailCapped is recomputed over the COLLECTED walk set (never
+        // a stale per-page count); this outside proxy drives the outcome and
+        // the marker gate below — the in-updater unknown never crosses the
+        // PURE-updater boundary.
         const unknownOutside = seenOutside ? ordered.filter((ev) => !seenOutside.has(ev.messageId)) : ordered;
         const tailCapped = unknownOutside.length > appendBudget;
         // PURE-updater discipline (gate finding: nextId() mutates a ref —
@@ -2747,13 +2951,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // A truncated page's message_ids are genuine identities (stable
           // across reads with different tail sizes per the upstream spec
           // amendment): truncated pages stitch by exact key
-          // exactly like complete pages. The cut events are the incomplete
-          // note's own — when the budget admits the whole tail, retained
-          // stamps advance the next mount's floor past them until backward
-          // paging exists (owner-dispositioned, ticketed upstream);
-          // when the guard ALSO caps the tail, the strip below keeps the
-          // floor at the restored max and even the cut events stay
-          // re-fetchable.
+          // exactly like complete pages. The walk recovers the cut events
+          // in-mount; only a FAILED walk leaves them buried (the marker's
+          // own, set at the outcome site below). When the guard caps the
+          // tail, the strip below keeps the floor at the restored max and
+          // even the withheld events stay re-fetchable.
           // Exact mode: skip events whose key the snapshot already holds
           // (stream > snapshot > tail — the snapshot's copy was
           // stream-received and wins). Pre-change mode holds NO keys (the
@@ -2813,13 +3015,65 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // truncated rendering — some recorded progress isn't shown (the
         // OLDEST tail part was withheld to protect browser-only history),
         // and a later read reaches the dropped part again.
-        setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(result, exact));
-        // Only a SERVER-CUT page leaves a permanent gap. Local
-        // withholding alone never sets the sticky marker (the strip keeps
-        // the floor, the events stay re-fetchable) — but a server-cut page
-        // sets it even when the tail is ALSO capped (the cut is permanent
-        // regardless of the cap).
-        if (result.completeness === "truncated") setHistoryIncomplete(true);
+        setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(finalResult, exact));
+        // The recoverable-gap checkpoint: at the capped exit, record the
+        // gap's known lower bound. A walk that ENDED TRUNCATED leaves
+        // un-walked pages below whose times are UNKNOWN — the after filter
+        // only guarantees they are >= the old floor — so the conservative
+        // bound is the OLD FLOOR itself: any later stamp strictly past it
+        // may bury unwalked content (a fetched-events-only boundary would
+        // silent-loss content between the two). In PRE-CHANGE mode no
+        // floor exists at all: the un-walked interval is unbounded below,
+        // so the sentinel records it and the FIRST computed bridge floor
+        // converts. A COMPLETED walk has no
+        // unwalked remainder: the exact boundary is the earliest FETCHED
+        // withheld event's time (ordered is time-ascending; the withheld
+        // set is the OLDEST part, so element 0 is the min). A later floor
+        // STRICTLY past the bound buries the gap (the convert at the floor
+        // computation above); a complete uncapped walk recovers it (the
+        // clear below), as does a complete empty first read at the empty
+        // branch (the same resolved-gap rule).
+        // A failed walk's retained stamps bury the
+        // un-walked remainder below the next floor; the marker is the
+        // honest standing note. Gated on the merge appending (the outside
+        // proxy), the tail NOT being capped (the R7 strip kept the
+        // floor — the per-mount note renders instead), and the unknown
+        // content being truly BURIED: at FULL precision (a merged event
+        // later only in the sub-millisecond fraction still advances the
+        // next floor past unwalked content), an unknown AT or BELOW the
+        // floor buries nothing — the inclusive floor re-fetches it next
+        // mount. Below-floor events would violate the server's
+        // inclusive-filter contract; they stay unmarked by the same
+        // predicate (inherited from the finding's proposed semantics).
+        // A pre-change append (no floor at all) is buried content by
+        // definition. The R5 send-interleave divergence: plan D3.
+        const buriesContent = unknownOutside.length > 0 && (!exact || (floor !== undefined && unknownOutside.some((ev) => compareRFC3339(ev.time, floor) > 0)));
+        if (tailCapped) {
+          if (finalResult.completeness === "truncated") {
+            writeCappedGapFloor(after !== undefined ? after : CAPPED_GAP_FLOOR_UNBOUNDED);
+          } else {
+            const withheld = unknownOutside.slice(0, unknownOutside.length - appendBudget);
+            const boundary = withheld[0]?.time;
+            if (boundary !== undefined) writeCappedGapFloor(boundary);
+          }
+        } else if (!walkFailed && cappedGapFloorRef.current !== null) {
+          // Recovery: a complete uncapped walk re-fetches the withheld
+          // window at the preserved floor — the gap resolved; a stale
+          // checkpoint would fire a permanent FALSE marker on the next
+          // floor advance, so it retires.
+          writeCappedGapFloor(null);
+        } else if (walkFailed && finalResult.completeness === "truncated" && !buriesContent) {
+          // The no-burial sibling of the marker gate: a failed truncated
+          // walk that buried NOTHING set no marker — whether it merged
+          // nothing (zero delta) or merged only AT-FLOOR unknowns (the
+          // inclusive floor re-fetches them). The un-walked remainder
+          // below the truncated exit is still exposed to a LATER stamp's
+          // burial, and the marker gate can never fire for it (burial is
+          // judged against THIS mount's floor) — arm the conservative
+          // checkpoint so the next mount's convert covers it.
+          writeCappedGapFloor(after !== undefined ? after : CAPPED_GAP_FLOOR_UNBOUNDED);
+        }
+        if (walkFailed && !tailCapped && buriesContent) setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
         // surface as the honest unavailable note, never an unhandled
@@ -2884,5 +3138,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     resyncOutcome,
     /** The sticky unresolved-gap marker — the incomplete note renders from it across remounts. */
     historyIncomplete,
+    /** The marker's SYNCHRONOUS authority (in-setter
+     * updated, restore-seeded, the automatic save's existing input) — read
+     * by the container's unload flush. */
+    historyIncompleteRef,
+    /** The recoverable-gap checkpoint's synchronous authority — read by the
+     * container's unload flush alongside the marker ref. */
+    cappedGapFloorRef,
+    /** The MOUNT SEEDS of the gap state — the flush's dirty-tracking pair:
+     * an unchanged value omits (the carry preserves a peer tab's persisted
+     * protection); a deliberate set/clear passes explicitly. */
+    historyIncompleteSeedRef,
+    cappedGapFloorSeedRef,
+    /** Syncs the marker ref AND state after a trim-signalled save (the
+     * flush and rotation contexts have no setter access). */
+    markHistoryIncomplete,
   };
 }

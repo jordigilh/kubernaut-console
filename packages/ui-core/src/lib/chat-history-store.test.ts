@@ -3696,9 +3696,12 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.stitchingProvenance).toBe("bridge");
     // The HIGH-parity cut (the cut index holds a HIGH surrogate — a pair
     // starts exactly there): the slice excludes both halves, no lone
-    // surrogate results. The "x" prefix shifts the parity so the cut lands
-    // on the HIGH half (cut 69978, even); the first probe's trailing "x"
-    // lands it on the LOW half (cut 69975, odd).
+    // surrogate results. BOTH probes cut at the SAME index — 69975,
+    // ⌊(140001−51)/2⌋ with the 51-char marker (its "\n\n" included) — the
+    // x prefix shifts the SURROGATE at the cut index, not the cut: probe
+    // B's index 69975 (odd, over the x-shifted pairs) holds a HIGH
+    // surrogate, so no back-off; probe A's holds a LOW, the one-unit
+    // back-off.
     const storeB = createChatHistoryStore({ keys, storage, now: clock });
     const pasteB = message({ id: "s-paste-b", text: "x" + "😀".repeat(70000), timestamp: 200 });
     expect(storeB.save({ conversationId: CONVERSATION_A, messages: [...keyed, pasteB], draft: "", phase: undefined })).toBe(true);
@@ -3726,6 +3729,101 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.stitchingProvenance).toBe("bridge");
   });
 
+  it("UT-CONSOLE-466-002: floorAnchorIndex orders by the NORMALIZED PARSE with the fraction tie-break — a precision-differing serverTime no longer lowers the anchor", () => {
+    // Named defect: the raw string compare ordered ".500Z" BELOW
+    // "Z" ('.' < 'Z'), so the anchor landed on the no-fraction pair and the
+    // .500 pair — the TRUE maximum — was evicted. The family convention
+    // (normalizeRFC3339 + Date.parse + compareTimeFractions) keeps the true
+    // max as the anchor. Control objective: AU-2/AU-3 — the anchor is the
+    // resync floor's persistence-side twin.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 199 keyless entries + exactly TWO keyed pairs: the .500 pair is the
+    // true maximum; excess 1 means the NON-ANCHOR pair is the one evicted.
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `k-${i}`, text: "x", timestamp: i }));
+    const fractionPair = message({ id: "p-max", text: "k".repeat(32), timestamp: 300, serverMessageId: "mid-p-max", serverTime: "2026-12-21T09:00:00.500Z" });
+    const plainPair = message({ id: "q-plain", text: "k".repeat(32), timestamp: 301, serverMessageId: "mid-q-plain", serverTime: "2026-12-21T09:00:00Z" });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyless, fractionPair, plainPair], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    // The .500 pair (the true maximum) is the anchor and SURVIVES; the
+    // string compare would anchor q-plain and evict p-max.
+    expect(raw.messages.some((m) => m.id === "p-max")).toBe(true);
+    expect(raw.messages.some((m) => m.id === "q-plain")).toBe(false);
+  });
+
+  it("UT-CONSOLE-466-002c: the anchor survives as the OLDEST entry — array position never outranks the parsed maximum (fixture-charter arm)", () => {
+    // 201 keyed pairs with the max-serverTime pair at index 0: sweep 1 must
+    // sacrifice the OTHER keyed entries before the anchor, even though the
+    // anchor is the oldest in array order. A position-keyed (first/last
+    // without parsing) rule would evict it first.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const anchorFirst = message({ id: "d-anchor", text: "a".repeat(32), timestamp: 0, serverMessageId: "mid-d-anchor", serverTime: "2026-12-21T23:00:00Z" });
+    const rest = Array.from({ length: 200 }, (_, i) => message({ id: `d-${i}`, text: "k".repeat(32), timestamp: i + 1, serverMessageId: `mid-d-${i}`, serverTime: `2026-12-21T${String(10 + Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z` }));
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [anchorFirst, ...rest], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(raw.messages.some((m) => m.id === "d-anchor")).toBe(true);
+    expect(raw.messages.some((m) => m.id === "d-0")).toBe(false);
+  });
+
+  it("UT-CONSOLE-466-002d: the byte loop's minimal all-keyed eviction at len 2 — the non-anchor pair goes, the anchor stays (fixture-charter arm)", () => {
+    // Two huge COMPLETE pairs force the byte loop at its minimal multi-entry
+    // length: a non-anchor candidate must always exist (the invariant
+    // throw's proof), and the ANCHOR survives. Same-serverTime arm included:
+    // the last-wins tie rule keeps the second entry at len 2.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const huge = (id: string, mid: string, time: string, timestamp: number) =>
+      message({ id, text: "k".repeat(CHAT_HISTORY_MAX_BYTES), timestamp, serverMessageId: mid, serverTime: time });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [huge("two-first", "mid-2f", "2026-12-21T09:00:00Z", 1), huge("two-second", "mid-2s", "2026-12-21T10:00:00Z", 2)], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw.messages).toHaveLength(1);
+    expect(raw.messages[0]?.id).toBe("two-second"); // the max-serverTime anchor survives
+    // Same-instant pair: the LAST in array order anchors (the R6 tie rule).
+    const store2 = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store2.save({ conversationId: CONVERSATION_A, messages: [huge("tie-first", "mid-tf", "2026-12-21T09:00:00Z", 1), huge("tie-second", "mid-ts", "2026-12-21T09:00:00Z", 2)], draft: "", phase: undefined })).toBe(true);
+    const raw2 = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw2.messages).toHaveLength(1);
+    expect(raw2.messages[0]?.id).toBe("tie-second");
+  });
+
+  it("UT-CONSOLE-466-002b: floorAnchorIndex breaks WHOLE-MILLISECOND ties by the fraction — the sub-millisecond maximum anchors in EITHER array order (tie-break arm)", () => {
+    // The parse alone cannot order these: both fractions collapse to the
+    // SAME millisecond under truncating AND rounding engines (.0004 stays
+    // below the .0005 rounding boundary). BOTH orders are pinned: with
+    // the later fraction FIRST, a last-wins rule would anchor f-early;
+    // with it LAST, a first-wins rule (no tie-advance at all) would anchor
+    // f-early — only the digit-wise fraction compare picks f-late both
+    // ways. 199 keyless + two same-ms pairs; excess 1 evicts the
+    // NON-anchor.
+    const runOrder = (messages: ReturnType<typeof message>[]) => {
+      const store = createChatHistoryStore({ keys, storage, now: clock });
+      expect(store.save({ conversationId: CONVERSATION_A, messages, draft: "", phase: undefined })).toBe(true);
+      const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+      expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+      expect(raw.messages.some((m) => m.id === "f-late")).toBe(true);
+      expect(raw.messages.some((m) => m.id === "f-early")).toBe(false);
+    };
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `k-${i}`, text: "x", timestamp: i }));
+    const laterFraction = message({ id: "f-late", text: "k".repeat(32), timestamp: 300, serverMessageId: "mid-f-late", serverTime: "2026-12-21T09:00:00.0004Z" });
+    const earlierFraction = message({ id: "f-early", text: "k".repeat(32), timestamp: 301, serverMessageId: "mid-f-early", serverTime: "2026-12-21T09:00:00.0001Z" });
+    runOrder([...keyless, laterFraction, earlierFraction]);
+    runOrder([...keyless, earlierFraction, laterFraction]);
+  });
+
+  it("UT-CONSOLE-466-003: recordAbandonmentCancelled's amend-rewrite PRESERVES historyIncomplete (store level)", () => {
+    // The amend serializes the WHOLE parsed snapshot, so the marker
+    // round-trips — the store-level contract pin. The unload-window defect
+    // itself is pinned end-to-end by IT-CONSOLE-466-007. Control
+    // objective: AU-2/AU-3 — the abandonment record must not degrade the
+    // gap marker it amends alongside.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message({})], draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(store.recordAbandonmentCancelled("rr-riding-one")).toBe(true);
+    const raw = readRawSnapshot<{ historyIncomplete?: true }>(storage, keys!);
+    expect(raw.historyIncomplete).toBe(true);
+    expect(store.load()!.historyIncomplete).toBe(true);
+  });
+
   it("UT-CONSOLE-425-007: the historyIncomplete marker round-trips — never-set absent, set persists, omitted carries (the M-6 rule), explicit false clears", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const content = [message({ id: "h-1", text: "gap", timestamp: 1 })];
@@ -3735,8 +3833,10 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     // Set: persists and restores.
     expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
     expect(store.load()!.historyIncomplete).toBe(true);
-    // OMITTED input carries the stored value (the draft/pagehide flushes
-    // omit the field — they must never drop the marker).
+    // OMITTED input carries the stored value (a producer that omits the
+    // field must never drop the marker — the store-level M-6 contract; the
+    // current producers all pass explicitly, so the carry is exercised
+    // here directly).
     expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
     expect(store.load()!.historyIncomplete).toBe(true);
     // Explicit false clears.
@@ -3747,6 +3847,15 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     const tampered = store.load();
     expect(tampered).not.toBeNull();
     expect(tampered!.historyIncomplete).toBeUndefined();
+    // The SAVE-side carry over the same wrong-typed value (the fixture
+    // charter's arm): an OMITTED input resolves the stored "yes" to false —
+    // the save succeeds and persists NO key (the carry neither fails the
+    // save nor persists garbage); an explicit true still persists.
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
+    const carried007 = readRawSnapshot<{ historyIncomplete?: unknown }>(storage, keys!);
+    expect(carried007.historyIncomplete).toBeUndefined();
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(readRawSnapshot<{ historyIncomplete?: true }>(storage, keys!).historyIncomplete).toBe(true);
   });
 
   it("UT-CONSOLE-425-001: byte-cap eviction prefers SERVER-KEYED messages — browser-only originals survive byte pressure while any replayable pair remains (CodeRabbit Major, #467)", () => {
@@ -3797,4 +3906,153 @@ describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenan
     expect(raw.abandonmentCancelledRrIds).toEqual(["rr-cancel-1"]);
   });
 
+});
+
+// ─── the trim signal and the capped-gap checkpoint ───────────────────────────
+
+describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
+  const CONVERSATION_TRIM = "77777777-7777-4777-8777-777777777777";
+
+  it("UT-CONSOLE-466-004: the signal fires when a COMPLETE pair is evicted, persists the marker store-atomically, and resets per save", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Oversized keyed content forces the byte loop; the evicted entries are
+    // COMPLETE pairs — store-observed permanent loss.
+    const originals = [
+      message({ id: "sig-a", text: "anchor", timestamp: 1, serverMessageId: "mid-sig-a", serverTime: "2026-12-21T09:00:00Z" }),
+      message({ id: "sig-a2", text: "anchor pair", timestamp: 2, serverMessageId: "mid-sig-a", serverTime: "2026-12-21T09:00:00Z" }),
+    ];
+    const recovered = Array.from({ length: 12 }, (_, i) => message({ id: `sig-r-${i}`, text: "R".repeat(Math.floor(CHAT_HISTORY_MAX_BYTES / 6)), timestamp: 100 + i, serverMessageId: `mid-sig-r-${i}`, serverTime: `2026-12-21T10:00:0${i}Z` }));
+    const saved = store.save({ conversationId: CONVERSATION_TRIM, messages: [...originals, ...recovered], draft: "", phase: undefined });
+    expect(saved).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+    // Store-atomic: the marker landed in THIS save's output.
+    const raw = readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!);
+    expect(raw.historyIncomplete).toBe(true);
+    // Per-save reset: a small save reads false (the stored marker carries).
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [message({})], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+  });
+
+  it("UT-CONSOLE-466-004b: a keyless-only eviction never signals (the pre-existing browser-only protection)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Two keyless messages with huge texts: the byte loop evicts one — no
+    // COMPLETE pair involved, so no loss is recorded.
+    const keyless = [
+      message({ id: "kl-1", text: "K".repeat(150_000) }),
+      message({ id: "kl-2", text: "K".repeat(150_000) }),
+    ];
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: keyless, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-466-004c: an eviction that breaks the anchor pair signals (the eviction orphans keyed content)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // One COMPLETE pair whose halves are each over the byte budget: the
+    // loop's only eviction breaks the pair.
+    const pair = [
+      message({ id: "anc-1", text: "A".repeat(CHAT_HISTORY_MAX_BYTES), timestamp: 1, serverMessageId: "mid-anc", serverTime: "2026-12-21T09:00:00Z" }),
+      message({ id: "anc-2", text: "A".repeat(CHAT_HISTORY_MAX_BYTES), timestamp: 2, serverMessageId: "mid-anc", serverTime: "2026-12-21T09:00:01Z" }),
+      message({ id: "filler", text: "F".repeat(10_000), timestamp: 3 }),
+    ];
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: pair, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+  });
+
+  it("UT-CONSOLE-466-004d: a degraded save sets the signal but persists nothing — the consumer must not act on it", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Pairs (evictable → signal set) plus a huge-rca message the loops
+    // cannot shrink: the save degrades — nothing reached at rest.
+    const pairs = Array.from({ length: 4 }, (_, i) => message({ id: `dp-${i}`, text: "P".repeat(Math.floor(CHAT_HISTORY_MAX_BYTES / 5)), timestamp: i + 1, serverMessageId: `mid-dp-${i}`, serverTime: `2026-12-21T09:00:0${i}Z` }));
+    // The huge-rca message is the FLOOR ANCHOR (latest serverTime) — the
+    // evictor protects it, the pairs go, and the unshrinkable rca alone
+    // forces the degrade exit.
+    const hugeRca = message({ id: "rca-1", text: "small", timestamp: 90, serverMessageId: "mid-rca-1", serverTime: "2026-12-21T09:30:00Z", rca: { severity: "high", confidence: 0.9, causalChain: ["C".repeat(CHAT_HISTORY_MAX_BYTES)], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s" } });
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [...pairs, hugeRca], draft: "", phase: undefined })).toBe(false);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true); // the evictions ran in memory…
+    // …but nothing is at rest: no snapshot at all.
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  it("UT-CONSOLE-466-005: the capped-gap checkpoint round-trips — set, carry, explicit clear, wrong-typed sanitize", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const content = [message({})];
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: content, draft: "", phase: undefined, cappedGapFloor: "2026-12-21T10:00:00Z" })).toBe(true);
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBe("2026-12-21T10:00:00Z");
+    expect(store.load()!.cappedGapFloor).toBe("2026-12-21T10:00:00Z");
+    // Omitted input carries (the M-6 pattern).
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: content, draft: "", phase: undefined })).toBe(true);
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBe("2026-12-21T10:00:00Z");
+    // Explicit null clears.
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: content, draft: "", phase: undefined, cappedGapFloor: null })).toBe(true);
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBeUndefined();
+    // A wrong-typed stored value drops at projection (field-level — the
+    // snapshot still loads).
+    const raw = JSON.parse(String(storage.getItem(keys.snapshot))) as Record<string, unknown>;
+    raw.cappedGapFloor = "not-a-time";
+    storage.setItem(keys.snapshot, JSON.stringify(raw));
+    expect(store.load()!.cappedGapFloor).toBeUndefined();
+    // The unbounded sentinel round-trips (a floor-less gap's checkpoint).
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: content, draft: "", phase: undefined, cappedGapFloor: "unbounded" })).toBe(true);
+    expect(store.load()!.cappedGapFloor).toBe("unbounded");
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBe("unbounded");
+  });
+});
+
+describe("createChatHistoryStore save-input rule (the explicitly-set marker on a fresh conversation)", () => {
+  it("UT-CONSOLE-466-005b: a save whose input carries historyIncomplete true persists the marker with NO prior snapshot (the no-restore branch of the input rule)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // The input rule passes an explicitly-true ref regardless of restore;
+    // the store side persists it on a fresh conversation (nothing carried).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message({})], draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+    expect(store.load()!.historyIncomplete).toBe(true);
+  });
+});
+
+// The rotation's predecessor read: the narrow gap-state view of the CURRENT
+// drawer, validated by the shared carry-forward reader — same-conversation
+// values carry; everything else fails closed to { false, null }. The
+// automatic rotation reads it BEFORE retargetKeys (after the retarget the
+// store's carry reads the empty successor drawer) so the successor save can
+// carry the predecessor's — possibly peer-written — protection explicitly.
+describe("createChatHistoryStore readPersistedGapState (CodeRabbit round 8)", () => {
+  it("UT-CONSOLE-466-005c: the carried gap-state read — same-conversation values return, a wrong-typed floor sanitizes to null, a foreign id and an unbound store carry nothing", () => {
+    const base = (conversationId: string, extra: Record<string, unknown> = {}) => ({
+      version: CHAT_HISTORY_VERSION,
+      conversationId,
+      savedAt: now,
+      messages: [{ id: "m-005c", role: "agent", text: "hello", timestamp: 1234 }],
+      draft: "",
+      phase: null,
+      interruptedAtSave: false,
+      ...extra,
+    });
+
+    // Bound + present: the drawer's persisted pair returns as-is.
+    const store = createChatHistoryStore({ keys, conversationId: CONVERSATION_A, storage, now: clock });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message({ id: "g-005c" })], draft: "", phase: undefined, historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })).toBe(true);
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" });
+
+    // A wrong-typed floor sanitizes to null — the same resolution the save
+    // carry applies; the read never surfaces garbage and never throws.
+    storage.setItem(keys.snapshot, JSON.stringify(base(CONVERSATION_A, { historyIncomplete: true, cappedGapFloor: "not-a-time" })));
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: true, cappedGapFloor: null });
+
+    // A foreign conversation id under the key carries nothing (the carry
+    // reader's drawer-AND-conversation match: a foreign drawer's gap state
+    // must never bleed into this conversation's rotation).
+    storage.setItem(keys.snapshot, JSON.stringify(base(CONVERSATION_B, { historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })));
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
+
+    // An absent drawer fails closed for a BOUND store too (the raw read
+    // returns null — nothing to carry).
+    storage.removeItem(keys.snapshot);
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
+
+    // An unbound store fails closed regardless of the drawer's content.
+    const unbound = createChatHistoryStore({ keys, storage, now: clock });
+    expect(unbound.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
+  });
 });

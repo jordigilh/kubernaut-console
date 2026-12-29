@@ -141,7 +141,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
     [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete, historyIncompleteRef, cappedGapFloorRef, historyIncompleteSeedRef, cappedGapFloorSeedRef, markHistoryIncomplete } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -407,7 +407,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (messages.length === 0 && draftRef.current === "") return;
     ensureAbandonmentSeeded();
     const conversationId = getConversationId();
-    if (conversationId) history.store.save({
+    if (conversationId) {
+      const saved = history.store.save({
       conversationId,
       messages,
       phase: currentPhase,
@@ -416,11 +417,24 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // explicit array sets/clears (clearConversation resets to []), and
       // null (no restore, no abandonment yet) means undefined: preserve
       // whatever the same conversation stored.
-      // The gap marker rides the same M-6 carry rule — this flush
-      // omits historyIncomplete and the store preserves the stored value.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
+      // The gap inputs are DIRTY-TRACKED against their mount seeds: an
+      // unchanged value is OMITTED (the store's carry preserves a PEER
+      // tab's persisted marker/checkpoint for the same drawer — a
+      // pagehide flush passing explicit false/null would clear it); a
+      // deliberate set or clear (this mount changed the ref from its
+      // seed) passes explicitly. The store-atomic trim persist is
+      // unaffected (it overrides inside save()).
+      historyIncomplete: historyIncompleteRef.current !== historyIncompleteSeedRef.current ? historyIncompleteRef.current : undefined,
+      cappedGapFloor: cappedGapFloorRef.current !== cappedGapFloorSeedRef.current ? cappedGapFloorRef.current : undefined,
     });
-  }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
+    // The store's trim signal: the marker already landed in that save
+    // (store-atomic); sync the ref AND state so a hidden-then-revealed
+    // tab renders the note. Success-gated — a refused save persisted
+    // nothing, so no loss happened.
+    if (saved && history.store.wasLastSaveTrimmedKeyged?.()) markHistoryIncomplete();
+    }
+  }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded, historyIncompleteRef, cappedGapFloorRef, markHistoryIncomplete]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one
   // captured when the edit happened (a stream settling inside the debounce
   // window must not be overwritten by the older transcript).
