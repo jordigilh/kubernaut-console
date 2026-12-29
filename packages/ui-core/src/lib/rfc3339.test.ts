@@ -119,3 +119,4 @@ describe("compareTimeFractions (#466 — the shared sub-millisecond comparator)"
     expect(compareTimeFractions("2026-12-21T10:00:00,5Z", "2026-12-21T10:00:00Z")).toBe(0);
   });
 });
+

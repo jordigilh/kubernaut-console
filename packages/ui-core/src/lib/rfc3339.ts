@@ -72,6 +72,31 @@ export function normalizeRFC3339(value: string): string {
 }
 
 /**
+ * The sub-millisecond fraction of an RFC3339 time, compared DIGIT-WISE
+ * (moved from useChat's private copy — ONE definition for the
+ * chat-bridge family; RFC3339 permits arbitrary fraction digits, so a
+ * fixed-width numeric conversion mis-compares beyond 9 digits
+ * (.0000000001 would equal .000000001). Padding both digit strings to
+ * the LONGER length and comparing lexically is exact for digit-only
+ * strings of equal length. Only called for times equal at whole
+ * milliseconds; callers feed values isValidRFC3339Timestamp admitted.
+ */
+export function compareTimeFractions(a: string, b: string): number {
+  const fractionDigits = (time: string): string => {
+    const match = /\.(\d+)/.exec(time);
+    return match ? match[1]! : "0";
+  };
+  const fa = fractionDigits(a);
+  const fb = fractionDigits(b);
+  const width = Math.max(fa.length, fb.length);
+  const pa = fa.padEnd(width, "0");
+  const pb = fb.padEnd(width, "0");
+  if (pa < pb) return -1;
+  if (pa > pb) return 1;
+  return 0;
+}
+
+/**
  * Chronological comparison for values isValidRFC3339Timestamp admitted:
  * normalized milliseconds first (the finite-parse half of the predicate
  * runs on the normalized value — parsing raw would reintroduce the
@@ -145,35 +170,4 @@ export function isValidRFC3339Timestamp(value: string): boolean {
     if (offsetHour > 23 || offsetMinute > 59) return false;
   }
   return true;
-}
-
-/** The sub-millisecond fraction of an RFC3339 time, compared DIGIT-WISE:
- * RFC3339 permits arbitrary fraction digits, so a fixed-width numeric
- * conversion mis-compares beyond 9 digits (.0000000001 would equal
- * .000000001). Padding both digit strings to the LONGER length and
- * comparing lexically is exact for digit-only strings of equal length.
- * PRECONDITION: both inputs are VALIDATED times
- * (isValidRFC3339Timestamp or the store's pair predicate) — the fraction
- * regex silently yields "0" (no fraction) for near-miss shapes the family
- * predicate rejects (e.g. a comma fraction); a raw/unvalidated caller gets
- * a silently wrong comparison, never a visible error. Only called for
- * times equal at whole milliseconds.
- * Shared by useChat's resync floor and the store's
- * floorAnchorIndex. SIBLING NOTE: the older execution-history
- * (instantLess) and followup-transcript (compareFraction) comparators
- * remain private copies — folding them is known family debt,
- * pre-existing out of this change's diff (the budget-clamp pattern). */
-export function compareTimeFractions(a: string, b: string): number {
-  const fractionDigits = (time: string): string => {
-    const match = /\.(\d+)/.exec(time);
-    return match ? match[1]! : "0";
-  };
-  const fa = fractionDigits(a);
-  const fb = fractionDigits(b);
-  const width = Math.max(fa.length, fb.length);
-  const pa = fa.padEnd(width, "0");
-  const pb = fb.padEnd(width, "0");
-  if (pa < pb) return -1;
-  if (pa > pb) return 1;
-  return 0;
 }
