@@ -1336,8 +1336,10 @@ describe("UT-CONSOLE-496-001: the empty-anomaly arm is trim-aware — a whitespa
     expect(refusalText("\t\n")).toBe("Refused: the refusal reason is empty on the record.");
     // The rule is String.prototype.trim's whitespace semantics, never
     // ASCII-only: the Unicode space separators (NBSP, ideographic space)
-    // are trim-empty here too (fixture-pass boundary probe).
-    expect(refusalText(" 　 ")).toBe("Refused: the refusal reason is empty on the record.");
+    // are trim-empty here too (fixture-pass boundary probe). Escaped, not
+    // literal — invisible literals are indistinguishable from plain
+    // spaces in review and editors may normalize them.
+    expect(refusalText("\u00a0\u3000")).toBe("Refused: the refusal reason is empty on the record.");
     expect(refusalText(" outside context ")).toBe("Refused:  outside context ");
     expect(refusalText(undefined)).toBe("Refused: the question is outside the recorded as-of-terminal context.");
   });
