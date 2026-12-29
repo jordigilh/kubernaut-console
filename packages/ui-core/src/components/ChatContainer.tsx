@@ -829,10 +829,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // a stale uid. A uid re-minted since the last read IS the
           // current round's identity and stays.
           if (prev[idx].approvalRef?.ref === approvalData.name) {
-            const markerUid = prev[idx].rarUid;
+            // The identity owner is the NEWEST name-matched marker — the
+            // same lookup the snapshot, the capture, and the invalidation
+            // use; the rrId-preferred idx only gates the suppress/converge
+            // decision above and can point at an older same-name marker
+            // (multi-turn re-arm lineage).
+            const ownerIdx = prev.findLastIndex((m) => m.approvalRef?.ref === approvalData.name);
+            const owner = ownerIdx !== -1 ? prev[ownerIdx] : prev[idx];
+            const markerUid = owner.rarUid;
             if (markerUid === undefined || markerUid !== preReadMarkerUid || !clearStaleMarkerUid) return prev;
             const keep = [...prev];
-            keep[idx] = { ...prev[idx], rarUid: undefined };
+            keep[ownerIdx !== -1 ? ownerIdx : idx] = { ...owner, rarUid: undefined };
             return keep;
           }
           const updated = [...prev];
@@ -1768,11 +1775,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // latency window starts a NEW round, and an older round's response
       // never resolves a newer round's marker.
       const dispatchedRound = approvalRoundByRarRef.current[rarName] ?? 0;
-      const dispatchedMarkerId = messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName)?.id;
-      // The denial-proven-stale uid: the marker's identity AS DISPATCHED —
-      // a re-mint landing during the response/refresh flight is the CURRENT
-      // round's and must survive the denial invalidation.
-      const dispatchedMarkerUid = messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName)?.rarUid;
+      // ONE capture of the identity-owner marker (the newest name-matched
+      // message — the same lookup the clear and invalidation use): the id
+      // for the stamp guard, the uid for the denial-proven-stale guard.
+      // A re-mint landing during the response/refresh flight is the CURRENT
+      // round's identity and survives the denial invalidation.
+      const dispatchedMarker = messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName);
+      const dispatchedMarkerId = dispatchedMarker?.id;
+      const dispatchedMarkerUid = dispatchedMarker?.rarUid;
       const res = await callMcpTool("kubernaut_approve", {
         rar_name: rarName,
         decision,
