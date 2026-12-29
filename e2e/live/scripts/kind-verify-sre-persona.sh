@@ -61,6 +61,7 @@ REQUIRED_TOOLS=(
   kubernaut_get_workflow
   kubernaut_remediate
   kubernaut_watch
+  kubernaut_get_audit_trail
 )
 
 # 1. Token from the realm's token endpoint, pinned to the loopback mapping.
@@ -220,7 +221,9 @@ check_tool_grant() {
   allowed="$(jq -r 'if (.status.allowed | type) == "boolean" then .status.allowed else empty end' <<<"${verdict}" 2>/dev/null)"
   set -e
   if [[ -z "${allowed}" ]]; then
-    echo "::error::sre persona preflight: SubjectAccessReview response for ${tool} carries no boolean status.allowed (response: '${verdict}')" >&2
+    # Newlines squeezed: kubectl -o json pretty-prints, and a multi-line
+    # interpolation splits the ::error:: annotation.
+    echo "::error::sre persona preflight: SubjectAccessReview response for ${tool} carries no boolean status.allowed (response: '${verdict//$'\n'/ }')" >&2
     exit 1
   fi
   [[ "${allowed}" == "true" ]]
