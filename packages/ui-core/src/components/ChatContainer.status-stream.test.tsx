@@ -2706,6 +2706,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     rarName: string;
     artifactsByTurn?: Record<number, Array<Record<string, unknown>>>;
     approveError?: { code: number; message: string };
+    onApproveError?: () => void;
   }) {
     let emit: ((event: unknown) => void) | undefined;
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
@@ -2752,6 +2753,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         });
       }
       if (toolName === "kubernaut_approve" && options.approveError) {
+        options.onApproveError?.();
         return Promise.resolve({ error: options.approveError });
       }
       return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
@@ -2859,6 +2861,125 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(2);
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected"));
+  });
+
+  // A same-name status read must NOT drop a CURRENT round's wire identity:
+  // the marker's uid was minted by this round's own artifact, so a late
+  // PRIOR-round resolution abstains against it — the pending card stays
+  // decidable. Control objectives: AC-12, SOC2 CC6.1.
+  it("UT-CONSOLE-494-003: a current-round wire uid survives the same-name status read — a late prior-round resolution never disables the pending card", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-e",
+      artifactsByTurn: { 1: [
+        { name: "rar-e", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Prior round", requiredBy: new Date(Date.now() + 300_000).toISOString() },
+        { name: "rar-e", rarUid: "uid-2", confidence: 0.9, confidenceLevel: "High", reason: "Re-armed round", requiredBy: new Date(Date.now() + 300_000).toISOString() },
+      ] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-e"));
+
+    // The late PRIOR-round resolution must abstain against the fresh
+    // marker's uid-2 — the card stays pending and decidable.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-e", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+  });
+
+  // A binding denial PROVES the server round moved (delete/recreate): the
+  // marker's pre-recreate uid is retired at the denial — the CURRENT
+  // round's resolution stamps the marker and resolves the card. The
+  // marker is minted on a LATER TURN than the initial read, so the status
+  // path never cleared its uid. Control objectives: AC-12, CC6.1.
+  it("UT-CONSOLE-494-004: a binding denial invalidates the stale marker uid — the current round's resolution stamps", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-f",
+      artifactsByTurn: { 2: [{ name: "rar-f", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Pre-recreate round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+      approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+    // The send-lock settle window (the file's multi-turn pattern).
+    await act(async () => { vi.advanceTimersByTime(600); });
+    await sendFromComposer("follow-up");
+    await waitFor(() => {
+      const markers = screen.getAllByTestId("approval-ref-marker");
+      expect(markers.length).toBeGreaterThan(0);
+      expect(markers.at(-1)!.textContent).toContain("rar-f");
+    });
+
+    // The dispatch gets a binding denial — the server already recreated the
+    // RAR; the refresh re-reads the CURRENT round (UI-observable: the
+    // card's content changes to the recreated round's reason).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+
+    // The CURRENT round's resolution (arriving before its request artifact)
+    // must stamp the marker and resolve the card.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-f", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // A wire re-mint landing inside the deny→refresh flight is the CURRENT
+  // round's identity: only the DISPATCHED (denial-proven-stale) uid is
+  // cleared — the re-mint survives, a stale prior-round resolution still
+  // abstains, and the current round's own resolution stamps.
+  // Control objectives: AC-12, SOC2 CC6.1.
+  it("UT-CONSOLE-494-005: a re-mint during the denial refresh survives the invalidation — only the dispatched uid is cleared", async () => {
+    const reMint: { fire?: () => void } = {};
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-g",
+      artifactsByTurn: { 1: [{ name: "rar-g", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Pre-recreate round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+      approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
+      onApproveError: () => reMint.fire?.(),
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The recreated round's artifact lands INSIDE the deny→refresh window.
+    reMint.fire = () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-g", rarUid: "uid-2", confidence: 0.9, confidenceLevel: "High", reason: "Recreated round", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+    };
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+
+    // A late PRIOR-round resolution still abstains against the surviving
+    // uid-2 — the invalidation never cleared the re-minted identity.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-g", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+
+    // The CURRENT round's resolution stamps and resolves the card.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-g", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
   });
 
   // A SAME-TOKEN re-arm — the card's

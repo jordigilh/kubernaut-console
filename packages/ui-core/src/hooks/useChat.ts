@@ -174,8 +174,10 @@ export interface ApprovalResolution {
 // the name and rarUid; optional fields are left unchecked, matching the
 // interfaces above. rarUid is normalized per handler via the wire
 // family's asNullableString: a malformed value — empty string or
-// non-string — never reaches the marker, so the field's declared type
-// holds at runtime and comparisons key on real strings.
+// non-string — never reaches the MARKER, so the marker field's declared
+// type holds at runtime and comparisons key on real strings. The stored
+// approvalResolution object keeps the parsed payload verbatim by design
+// (rendered fields only; restore-rejected at the store).
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
   return (
@@ -1941,13 +1943,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // set suppresses this write — a re-armed same-name RAR on a
             // later turn gets a fresh marker. When both sides carry a
             // rarUid the match is uid-keyed — a re-armed round (new uid)
-            // takes the overwrite branch below instead of being suppressed.
+            // takes the convergence branch below instead of being
+            // suppressed, CONVERGING ONTO the in-turn marker's own message
+            // (it may be the status path's appended message, not the turn
+            // message) so a turn never holds two markers for one RAR.
             const lastUserIdx = prev.findLastIndex((m) => m.role === "user");
-            const sameRoundInTurn = prev.some((m, i) => i >= lastUserIdx
-              && m.approvalRef?.ref === parsed.name
-              && isSameApprovalRound(m.rarUid, rarUid));
-            if (sameRoundInTurn) return prev;
-            return prev.map((m) => (m.id === target.agentMsgId
+            const scanFloor = Math.max(lastUserIdx, 0);
+            let inTurnMarkerIdx = -1;
+            for (let i = prev.length - 1; i >= scanFloor; i--) {
+              if (prev[i].approvalRef?.ref === parsed.name) { inTurnMarkerIdx = i; break; }
+            }
+            if (inTurnMarkerIdx !== -1 && isSameApprovalRound(prev[inTurnMarkerIdx].rarUid, rarUid)) return prev;
+            const writeIdx = inTurnMarkerIdx !== -1 ? inTurnMarkerIdx : prev.findIndex((m) => m.id === target.agentMsgId);
+            if (writeIdx === -1) return prev;
+            return prev.map((m, i) => (i === writeIdx
               // CR #6 sibling: writing this RAR's marker drops any prior
               // RAR's resolution (the dedup above means the target's ref is
               // absent or different — never this RAR's preserved pair).
