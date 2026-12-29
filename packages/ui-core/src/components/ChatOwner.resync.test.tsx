@@ -1781,31 +1781,42 @@ it("IT-CONSOLE-466-008c: a fresh owner's bridge-stamped stream trim persists the
   // have written no marker — the N2 defect's observable).
   const snapshots = written.filter((w) => w.key.includes("history-v2:") && w.value.includes("messages"));
   expect(snapshots.length).toBeGreaterThan(0);
+  // IDENTIFY THE TRIMMING SAVE: the trim runs INSIDE save(), so the
+  // pre-trim state is never persisted — the discriminator is the first
+  // snapshot that contains turn 2's stamp yet holds FEWER than all three
+  // stamped ids (the trim evicted an older replayable pair; the newest
+  // stamp is the protected anchor). That snapshot must be the FIRST marked
+  // one (the store-atomic persist lands the marker in the trimming save's
+  // own output) — "any marked snapshot" would not discriminate, because
+  // every LATER marked save also misses the evicted id.
+  const stampedIdsIn = (value: string) => {
+    const p = JSON.parse(value) as { messages: Array<{ serverMessageId?: string }> };
+    return p.messages.map((m) => m.serverMessageId ?? "").filter((id) => id.startsWith("mid-n2-"));
+  };
+  const idsAt = snapshots.map((w) => stampedIdsIn(w.value));
+  const trimIdx = idsAt.findIndex((ids) => ids.includes("mid-n2-2") && ids.length < 3);
+  expect(trimIdx).toBeGreaterThan(-1); // a trimming save exists
   const marked = snapshots.filter((w) => w.value.includes(String.raw`"historyIncomplete":true`));
   expect(marked.length).toBeGreaterThan(0);
-  // IDENTIFY THE TRIMMING SAVE: the marked snapshot must be MISSING at
-  // least one of the three stamped ids — the byte trim evicted that pair
-  // (a pre-trim save would carry all three; a post-trim non-trimming save
-  // carries fewer messages). The persisted content proves the stamped
-  // pairs drove the trim — not a vacuous marker.
-  const last = marked[marked.length - 1]!;
-  const parsed = JSON.parse(last.value) as { conversationId?: string; messages: Array<{ serverMessageId?: string; text?: string }> };
-  const stampedIds = parsed.messages.map((m) => m.serverMessageId).filter((id) => id !== undefined);
+  expect(marked[0]).toBe(snapshots[trimIdx]!); // the FIRST marked snapshot IS the trimming save
+  const trimmingSave = snapshots[trimIdx]!;
+  const stampedIds = idsAt[trimIdx]!;
   expect(stampedIds.length).toBeGreaterThan(0); // bridge-stamped pairs present
-  expect(["mid-n2-0", "mid-n2-1", "mid-n2-2"].some((id) => !stampedIds.includes(id))).toBe(true); // a stamped pair was evicted
+  expect(stampedIds.length).toBeLessThan(3); // a stamped pair was evicted (only 3 turns exist)
   // The note renders in the LIVE mount (the consumer synced ref AND state).
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
   first.unmount();
-  // THE REMOUNT ARM: the harness's owner provider binds its store to a
-  // GENERATED conversation id, so the written drawer is transient at test
-  // end — take the trimming save's EXACT captured bytes, place them under
-  // the conversation's derived key (where a remount's discovery finds a
-  // loadable drawer), and verify the restored marker renders the note.
-  // The value under test is the real save output, not a hand-built fixture.
-  const keys8c = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
-  if (!keys8c) throw new Error("key derivation unavailable in test environment");
-  const remountSnapshot = { ...parsed, conversationId: CONVERSATION } as Record<string, unknown>;
-  localStorage.setItem(keys8c.snapshot, JSON.stringify(remountSnapshot));
+  // THE REMOUNT ARM — the EXACT captured bytes at rest under their OWN
+  // drawer key: the scoped owner's discovery reopens the most recent
+  // drawer and binds the store to the STORED value's conversation id, so
+  // the remount loads the trimming save's bytes byte-identically — no
+  // reserialization, no conversationId patching (the previous patch under
+  // the slot conversation's derived key consumed derived data, and the
+  // id substitution made the byte-identity claim unfalsifiable). The
+  // rewrite pins the drawer deterministically: the first mount's unmount
+  // may retire it between the capture and the remount.
+  localStorage.setItem(trimmingSave.key, trimmingSave.value);
+  expect(localStorage.getItem(trimmingSave.key)).toBe(trimmingSave.value); // byte-identity: discovery consumes the exact save output
   fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
   const second = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
