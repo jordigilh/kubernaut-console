@@ -1,0 +1,6 @@
+[
+  {
+    "path": "packages/ui-core/src/console/rest-client/apifrontend-v1.gen.d.ts",
+    "pinnedBy": "pnpm --filter @kubernaut/ui-core run verify:oas"
+  }
+]
