@@ -59,7 +59,7 @@ chmod +x "${WORK}/bin/curl" "${WORK}/bin/kubectl"
 mkdir -p "${WORK}/can-i-answers"
 for t in kubernaut_investigate kubernaut_investigate_alert kubernaut_discover_workflows \
          kubernaut_select_workflow kubernaut_present_decision kubernaut_get_approval_request \
-         kubernaut_approve kubernaut_complete_no_action kubernaut_list_workflows kubernaut_get_workflow kubernaut_remediate; do
+         kubernaut_approve kubernaut_complete_no_action kubernaut_list_workflows kubernaut_get_workflow kubernaut_remediate kubernaut_watch; do
   echo yes >"${WORK}/can-i-answers/${t}"
 done
 
@@ -97,22 +97,22 @@ grep -q 'password=pass%20word%2B%26' <<<"$BODY" || fail "password not URL-encode
 # --token on every invocation (11 can-i + whoami), resourceName-scoped SAR form.
 KUBECTL_ARGV="$(cat "${WORK}/kubectl-argv.txt")"
 CANI_INVOCATIONS="$(grep -c -- '--token=' <<<"$KUBECTL_ARGV")"
-[[ "$CANI_INVOCATIONS" -ge 12 ]] || fail "invocations without --token (11 can-i + whoami = 12+ must all carry it): ${KUBECTL_ARGV}"
+[[ "$CANI_INVOCATIONS" -ge 13 ]] || fail "invocations without --token (12 can-i + whoami = 13+ must all carry it): ${KUBECTL_ARGV}"
 grep -q 'auth can-i use tools.kubernaut.ai/kubernaut_get_approval_request' <<<"$KUBECTL_ARGV" \
   || fail "can-i probe is not the resourceName-scoped tool check: ${KUBECTL_ARGV}"
 grep -q 'auth can-i use tools.kubernaut.ai/kubernaut_investigate_alert' <<<"$KUBECTL_ARGV" \
   || fail "can-i probe missed a consumed tool (kubernaut_investigate_alert): ${KUBECTL_ARGV}"
-grep -q "holds all 11 consumed tool grants — attributed as sre user+&" "${WORK}/stdout.txt" \
+grep -q "holds all 12 consumed tool grants — attributed as sre user+&" "${WORK}/stdout.txt" \
   || fail "happy path did not reach the attributed all-granted verdict: $(cat "${WORK}/stdout.txt")"
 
 echo no >"${WORK}/can-i-answers/kubernaut_get_approval_request"
 if run_script 'e2e-apifrontend-secret'; then fail "a denied tool passed the preflight"; fi
-grep -q 'denied 1 of 11 consumed tools: kubernaut_get_approval_request' "${WORK}/stderr.txt" \
+grep -q 'denied 1 of 12 consumed tools: kubernaut_get_approval_request' "${WORK}/stderr.txt" \
   || fail "tool denial reported the wrong failure: $(cat "${WORK}/stderr.txt")"
 
 echo no >"${WORK}/can-i-answers/kubernaut_approve"
 if run_script 'e2e-apifrontend-secret'; then fail "a denied tool passed the preflight"; fi
-grep -q 'denied 2 of 11 consumed tools: kubernaut_get_approval_request kubernaut_approve' "${WORK}/stderr.txt" \
+grep -q 'denied 2 of 12 consumed tools: kubernaut_get_approval_request kubernaut_approve' "${WORK}/stderr.txt" \
   || fail "the report-all loop did not collect both denials: $(cat "${WORK}/stderr.txt")"
 grep -q 'kubernaut_complete_no_action granted' "${WORK}/stdout.txt" \
   || fail "the loop stopped before the tool after the denial: $(cat "${WORK}/stdout.txt")"

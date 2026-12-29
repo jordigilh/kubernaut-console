@@ -56,6 +56,7 @@ REQUIRED_TOOLS=(
   kubernaut_list_workflows
   kubernaut_get_workflow
   kubernaut_remediate
+  kubernaut_watch
 )
 
 # 1. Token from the realm's token endpoint, pinned to the loopback mapping.
