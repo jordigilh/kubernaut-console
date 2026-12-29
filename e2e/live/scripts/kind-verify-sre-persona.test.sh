@@ -13,7 +13,7 @@ command -v jq >/dev/null 2>&1 || { echo "PROBE FATAL: real jq not on PATH"; exit
 
 # The consumed-tool count derives from the script itself — the count-bearing
 # fragments below template it, so the script and this probe cannot drift.
-TOOL_COUNT="$("${SCRIPT_UNDER_TEST}" --list-tools | wc -l)"
+TOOL_COUNT="$("${SCRIPT_UNDER_TEST}" --list-tools | wc -l | tr -d ' ')"
 [[ "$TOOL_COUNT" -ge 12 ]] || { echo "PROBE FATAL: --list-tools returned only ${TOOL_COUNT} tools"; exit 2; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/sre-persona-probe.XXXXXX")"
