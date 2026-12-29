@@ -63,6 +63,10 @@ REALM_URL="${KEYCLOAK_URL%/}"
 [[ "${REALM_URL}" == https://* ]] || { echo "::error::sre persona preflight: keycloak URL is not https:// — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 KC_HOSTPORT="$(awk -F/ '{print $3}' <<<"${REALM_URL}")"
 [[ "${KC_HOSTPORT}" == *:* ]] || { echo "::error::sre persona preflight: keycloak URL carries no port: ${REALM_URL}" >&2; exit 1; }
+# Bracketed (IPv6-literal) hosts split wrongly on ':' — reject as a bad
+# shape rather than build a malformed --resolve pin; the lane's manifest
+# always emits a plain hostname.
+[[ "${KC_HOSTPORT}" != "["* ]] || { echo "::error::sre persona preflight: keycloak URL carries a bracketed host — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 [[ "${KC_HOSTPORT}" != *"@"* ]] || { echo "::error::sre persona preflight: keycloak URL carries userinfo (@) — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 [[ -n "${KC_HOSTPORT%%:*}" ]] || { echo "::error::sre persona preflight: keycloak URL carries no host — bad URL shape: ${REALM_URL}" >&2; exit 1; }
 KC_HOST="${KC_HOSTPORT%%:*}"; KC_PORT="${KC_HOSTPORT##*:}"
