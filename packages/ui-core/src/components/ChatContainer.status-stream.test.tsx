@@ -2695,6 +2695,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
+  // Shared Pending-read payload for the wire-identity status-path cells —
+  // every read reports Pending with its OWN token (v<seq>).
+  const pendingApprovalRead = (name: string, token: string) => Promise.resolve({
+    result: { content: [{ type: "text", text: JSON.stringify({
+      name, namespace: "kubernaut-system", review_token: token,
+      reason: "Production approval required", confidence: 0.95, confidence_level: "High",
+      required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
+    }) }] },
+  });
+
   // The ChatContainer different-RAR marker rewrite clears the prior
   // RAR's rarUid — without the clear, the stale uid survives under the new
   // marker and useChat's uid-mismatch abstention misfires against the FRESH
@@ -2719,7 +2729,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         taskId: "t1",
         contextId: "ctx-1",
         status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
-          name: "rar-a", rarUid: "uid-a", armedAt: "2026-06-11T15:40:00Z",
+          name: "rar-a", rarUid: "uid-a",
           confidence: 0.9, confidenceLevel: "High", reason: "Prior RAR",
           requiredBy: new Date(Date.now() + 300_000).toISOString(),
         }) }] } },
@@ -2733,13 +2743,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
-        return Promise.resolve({
-          result: { content: [{ type: "text", text: JSON.stringify({
-            name: "rar-b", namespace: "kubernaut-system", review_token: `v1:${"aa".repeat(32)}`,
-            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
-            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
-          }) }] },
-        });
+        return pendingApprovalRead("rar-b", `v1:${"aa".repeat(32)}`);
       }
       return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
     });
@@ -2808,13 +2812,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
-        return Promise.resolve({
-          result: { content: [{ type: "text", text: JSON.stringify({
-            name: "rar-c", namespace: "kubernaut-system", review_token: `v1:${"aa".repeat(32)}`,
-            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
-            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
-          }) }] },
-        });
+        return pendingApprovalRead("rar-c", `v1:${"aa".repeat(32)}`);
       }
       return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
     });
@@ -2926,13 +2924,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
-        return Promise.resolve({
-          result: { content: [{ type: "text", text: JSON.stringify({
-            name: "rar-e", namespace: "kubernaut-system", review_token: `v1:${"aa".repeat(32)}`,
-            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
-            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
-          }) }] },
-        });
+        return pendingApprovalRead("rar-e", `v1:${"aa".repeat(32)}`);
       }
       return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
     });
@@ -3004,13 +2996,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
-        return Promise.resolve({
-          result: { content: [{ type: "text", text: JSON.stringify({
-            name: "rar-f", namespace: "kubernaut-system", review_token: `v${readSeq}:${"aa".repeat(32)}`,
-            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
-            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
-          }) }] },
-        });
+        return pendingApprovalRead("rar-f", `v${readSeq}:${"aa".repeat(32)}`);
       }
       if (toolName === "kubernaut_approve") {
         return Promise.resolve({ error: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" } });

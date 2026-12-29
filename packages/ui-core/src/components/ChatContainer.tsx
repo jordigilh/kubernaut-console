@@ -604,12 +604,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // resolves a newer round's marker.
   const approvalRoundByRarRef = useRef<Record<string, number>>({});
   // The newest same-name marker uid observed at the last STATUS read
-  // landing — the ordering signal for that read's uid invalidation: a uid
-  // UNCHANGED since the last read predates this round (a re-arm may have
-  // superseded it, and the read carries no instance identity to re-vouch
-  // for it), while a uid CHANGED since the last read was re-minted by the
-  // current round's own wire artifact and stays.
-  const markerUidAtReadRef = useRef<Record<string, string | undefined>>({});
+  // landing, paired with the re-arm epoch that read saw — the ordering
+  // signal for that read's uid invalidation: a uid UNCHANGED since the
+  // last read AND a phase-exit epoch bump since then (the RR left
+  // AwaitingApproval — a re-arm round boundary) predates this round and
+  // is cleared; anything else (re-minted uid, or a same-round replay
+  // re-read with no epoch bump) is the current round's identity and
+  // stays.
+  const markerUidAtReadRef = useRef<Record<string, { uid: string | undefined; epoch: number } | undefined>>({});
+  // Bumped each time the RR LEAVES AwaitingApproval (the re-arm boundary).
+  const rearmEpochRef = useRef(0);
   const freezeReadObservedResolution = useCallback((rarName: string) => {
     approvalRoundByRarRef.current[rarName] = (approvalRoundByRarRef.current[rarName] ?? 0) + 1;
     setSideCardReadObservedResolution({
@@ -664,6 +668,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // re-fetch and re-bind the card to the CURRENT review_token. The
       // rendered card is now a PRIOR round's: mark it stale so it cannot
       // disarm the pickup watchdog until the fresh read lands.
+      rearmEpochRef.current += 1;
       if (approvalFetchedRef.current !== null) approvalFetchedRef.current = null;
       setSideCardStale(true);
       return;
@@ -782,14 +787,20 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // pre-read transcript (ref reads inside the deferred updater are
       // admissible; snapshot mutation is not) — the updater re-guards on
       // the exact uid the decision was made for, so a wire re-mint racing
-      // the deferred window keeps its fresh identity.
+      // the deferred window keeps its fresh identity. Clear only an
+      // identity UNCHANGED since the last read landing when a re-arm
+      // epoch intervened (the RR left AwaitingApproval in between); a
+      // same-round replay re-read keeps the current identity.
       const preReadIdx = findApprovalMessageIndex(messagesRef.current, effectiveRrId, approvalData.name);
       const preReadMarkerUid = preReadIdx !== -1 && messagesRef.current[preReadIdx].approvalRef?.ref === approvalData.name
         ? messagesRef.current[preReadIdx].rarUid
         : undefined;
+      const lastReadSnapshot = markerUidAtReadRef.current[approvalData.name];
       const clearStaleMarkerUid = preReadMarkerUid !== undefined
-        && markerUidAtReadRef.current[approvalData.name] === preReadMarkerUid;
-      markerUidAtReadRef.current[approvalData.name] = clearStaleMarkerUid ? undefined : preReadMarkerUid;
+        && lastReadSnapshot !== undefined
+        && lastReadSnapshot.uid === preReadMarkerUid
+        && rearmEpochRef.current > lastReadSnapshot.epoch;
+      markerUidAtReadRef.current[approvalData.name] = { uid: clearStaleMarkerUid ? undefined : preReadMarkerUid, epoch: rearmEpochRef.current };
       setMessages((prev) => {
         // Converge onto the same message the chat SSE artifact stream
         // (useChat's "approval_request" handling) would update in

@@ -2808,6 +2808,40 @@ describe("useChat", () => {
       expect(marker().approvalResolution?.decision).toBe("Rejected");
     });
 
+    // A re-armed same-name artifact CONVERGES onto the in-turn marker's
+    // own message — a turn never holds two markers for one RAR (the
+    // in-turn marker may be the status path's appended message, not the
+    // turn message). Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-072: a different-uid request converges onto the in-turn marker's message — never a second marker", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      let emit: ((event: unknown) => void) | undefined;
+      vi.mocked(streamFn).mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        emit = opts.onEvent;
+      });
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+      // The status path's appended marker message lands inside the turn,
+      // carrying a PRIOR round's wire identity.
+      await act(async () => {
+        result.current.setMessages((prev: typeof result.current.messages) => [...prev, {
+          id: "approval-rar-h", role: "agent" as const, text: "", timestamp: Date.now(),
+          rrId: "rr-9", approvalRef: { ref: "rar-h", source: "live-rar" }, rarUid: "uid-1",
+        }]);
+      });
+
+      // The re-armed round's artifact carries a new uid: it converges onto
+      // the appended message — one marker, carrying the fresh identity.
+      await act(async () => { emit!(approvalTextEvent("approval_request", requestPayload("rar-h", "uid-2"))); });
+      const inTurn = result.current.messages.filter((m) => m.approvalRef?.ref === "rar-h");
+      expect(inTurn).toHaveLength(1);
+      expect(inTurn[0].id).toBe("approval-rar-h");
+      expect(inTurn[0].rarUid).toBe("uid-2");
+    });
+
     // A TRUTHY NON-STRING rarUid (malformed wire shape) is normalized away
     // at both handlers (the wire-string convention) — it never reaches the
     // marker, so the fresh round's own uid-carrying resolution stamps via
