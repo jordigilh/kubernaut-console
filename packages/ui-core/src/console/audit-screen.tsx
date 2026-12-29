@@ -21,7 +21,7 @@
 import { useId, useMemo, useState } from "react";
 import { validAuditEventReference } from "./audit-adapter";
 import { groupAuditEventsByPhase } from "./audit-phases";
-import { projectFollowupTranscript, REFUSAL_REASON_EMPTY_ON_RECORD_MESSAGE, REFUSAL_OUTSIDE_RECORDED_CONTEXT_MESSAGE, type FollowupExchange } from "./followup-transcript";
+import { projectFollowupTranscript, refusalText, type FollowupExchange } from "./followup-transcript";
 import { NotLiveReadyScreen } from "./console-screens";
 import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
 import { screenHeadings } from "./screen-content";
@@ -340,12 +340,9 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
       // hand-constructed exchange carrying refusalReason "" without the
       // flag still renders named, never "Refused: ".
       if (exchange.refusalReasonEmptyOnRecord || exchange.refusalReason === "") {
-        return <p role="alert">{REFUSAL_REASON_EMPTY_ON_RECORD_MESSAGE}</p>;
+        return <p role="alert">{refusalText("")}</p>;
       }
-      if (exchange.refusalReason !== undefined) {
-        return <p role="alert">Refused: {exchange.refusalReason}</p>;
-      }
-      return <p role="alert">{REFUSAL_OUTSIDE_RECORDED_CONTEXT_MESSAGE}</p>;
+      return <p role="alert">{refusalText(exchange.refusalReason)}</p>;
     }
     case "empty":
       return <p role="alert">The answer content is empty on the record.</p>;

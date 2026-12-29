@@ -44,15 +44,17 @@ export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
   "Follow-up Q&A content is not carried by this audit read yet: DataStorage must upgrade together with API Frontend (kubernaut#2899), and older correlation readers reject the apifrontend.followup.* event types. The transcript projection fails closed.";
 
 /**
- * The two full refusal messages of the #415/#480 ruled ladder — single
- * homes consumed by both the audit transcript render (audit-screen.tsx)
- * and the live chat render (useChat.ts), so neither the prose nor the
- * "Refused: " prefix can drift between the surfaces.
+ * The refused-render ladder's single home — consumed by both the audit
+ * transcript render (audit-screen.tsx) and the live chat render
+ * (useChat.ts): the #415-ruled empty-anomaly message, the absent-reason
+ * fallback, and the verbatim reason each resolve here, so neither the
+ * prose nor the "Refused: " prefix can drift between the surfaces.
  */
-export const REFUSAL_REASON_EMPTY_ON_RECORD_MESSAGE =
-  "Refused: the refusal reason is empty on the record.";
-export const REFUSAL_OUTSIDE_RECORDED_CONTEXT_MESSAGE =
-  "Refused: the question is outside the recorded as-of-terminal context.";
+export function refusalText(refusalReason: string | undefined): string {
+  if (refusalReason === "") return "Refused: the refusal reason is empty on the record.";
+  if (refusalReason === undefined) return "Refused: the question is outside the recorded as-of-terminal context.";
+  return `Refused: ${refusalReason}`;
+}
 
 /** One Q&A exchange, reconstructed from typed follow-up events. */
 export interface FollowupExchange {
