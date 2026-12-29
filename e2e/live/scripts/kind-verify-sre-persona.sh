@@ -4,10 +4,12 @@
 # naming every denied tool in seconds instead of hours of suite timeouts
 # (run 52269367342: 29+29 cascade failures, 2h3m, from one silent denial).
 # Scope: the sre persona's tools only — the deny persona is gated by
-# kind-verify-deny-persona.sh; the approver persona's grants
-# (kubernaut_approve, kubernaut_list_approval_requests,
-# kubernaut_get_approval_request — approvals-review.spec.ts) are a known
-# residual, tracked on #489.
+# kind-verify-deny-persona.sh; the approver persona's own grants are a
+# known residual, tracked on #489 (approvals-review.spec.ts consumes
+# kubernaut_approve, kubernaut_list_approval_requests and
+# kubernaut_get_approval_request as approver-user; this script probes only
+# the first and last of those, as the sre persona — no sre spec consumes
+# list_approval_requests).
 #
 # Verifications (any tool error fails the preflight rather than passing):
 #   1. sre-user obtains a token from the realm's direct-grant client
@@ -20,8 +22,9 @@
 #   4. Every consumed tool is probed via SubjectAccessReview — the same
 #      object the backend's SAR checker creates (pkg/apifrontend/auth/sar.go),
 #      with user/groups from the JWT: the real enforcement path, immune to
-#      the local lane's missing apiserver --oidc-groups-claim (#489 live
-#      receipt). All probes run; the complete denied set is reported.
+#      the local lane's apiserver OIDC group mapping (#489 live receipt;
+#      the wiring gap is fixed upstream as kubernaut#2965). All probes
+#      run; the complete denied set is reported.
 #
 # Usage:
 #   LIVE_E2E_KEYCLOAK_USERNAME=<user> LIVE_E2E_KEYCLOAK_PASSWORD=<pass> \
