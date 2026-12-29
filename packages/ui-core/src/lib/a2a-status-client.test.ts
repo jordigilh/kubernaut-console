@@ -577,7 +577,7 @@ describe("subscribeRRStatus", () => {
     const onPhaseChange = vi.fn();
     const onError = vi.fn();
     const onClosing = vi.fn();
-    let onTerminal: ((phase: string) => void) | undefined;
+    const onTerminal = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
         // Raw scalar frames — the sseFrame helper types to objects, but
@@ -594,7 +594,7 @@ describe("subscribeRRStatus", () => {
 
     await subscribeRRStatus("rr-1", {
       onPhaseChange, onError, onClosing,
-      onTerminal: (p) => onTerminal?.(p),
+      onTerminal,
       maxRetries: 0,
     });
 
