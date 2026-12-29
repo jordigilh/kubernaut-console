@@ -30,6 +30,17 @@ function asEvidenceCollected(value: unknown): string[] | undefined {
 }
 
 /**
+ * Normalizes the wire's deadline fields: only a non-empty string that
+ * parses to a finite instant passes — an unparseable string would feed
+ * Date.parse downstream (the countdown, ApprovalReviewPage's deadline)
+ * and produce NaN (#473 sweep, ASVS V5.1).
+ */
+function asDeadline(value: unknown): string | null {
+  const text = asNullableString(value);
+  return text !== null && Number.isFinite(Date.parse(text)) ? text : null;
+}
+
+/**
  * Shape-guards the wire's recommended-workflow projection. The DTO
  * family's id key is `name` (crd_tools.go maps RAR
  * RecommendedWorkflow.WorkflowID to recommended_workflow.name; version
@@ -165,7 +176,7 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     investigationSummary: asNullableString(data.investigationSummary) ?? asNullableString(data.investigation_summary) ?? undefined,
     evidenceCollected: asEvidenceCollected(data.evidenceCollected) ?? asEvidenceCollected(data.evidence_collected),
     policyEvaluation: asPolicyEvaluation(data.policyEvaluation) ?? asPolicyEvaluation(data.policy_evaluation),
-    requiredBy: asNullableString(data.requiredBy) ?? asNullableString(data.required_by)
+    requiredBy: asDeadline(data.requiredBy) ?? asDeadline(data.required_by)
       ?? new Date(Date.now() + 300_000).toISOString(),
     reviewToken: asNullableString(data.review_token) ?? asNullableString(data.reviewToken) ?? undefined,
     // Empty string is the CRD's stored "no decision" value; normalize THAT

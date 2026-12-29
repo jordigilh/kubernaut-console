@@ -33,7 +33,9 @@ function productionSources(dir: string): Array<{ name: string; source: string }>
   for (const entry of readdirSync(dir)) {
     const full = resolve(dir, entry);
     if (statSync(full).isDirectory()) {
-      if (entry === "test") continue;
+      // Test-directory spellings, not just "test": a helper file placed
+      // in any of them is test scaffolding, never production source.
+      if (["test", "tests", "__tests__"].includes(entry)) continue;
       out.push(...productionSources(full));
     } else if (/\.(ts|tsx)$/.test(entry) && !/\.(test|spec|stories)\./.test(entry)) {
       out.push({ name: relative(srcRoot, full), source: readFileSync(full, "utf8") });
@@ -141,14 +143,16 @@ describe("liveRarApprovalRef (single construction site, #470)", () => {
     // ChatContainer.tsx:785/:802 constructed the literal inline. The
     // census walks ALL production source (not a remembered file list)
     // and matches single- and double-quoted spellings.
-    // Census scope: literal spellings of the marker's source value in a
-    // key position, this package's production src only.
-    const literal = /source["'`]?\s*[:=]\s*["'`]\s*live-rar\s*["'`]/;
+    // Census scope: ANY quoted occurrence of the literal in production
+    // source — a constant indirection (`const s = "live-rar"`) is the most
+    // likely way a second construction site erodes the guard silently, so
+    // the census flags the quoted literal itself, allow-listing only the
+    // marker model's home file.
+    const literal = /["'`]\s*live-rar\s*["'`]/;
     const hits = productionSources(srcRoot)
       .filter(({ source }) => literal.test(source))
-      // Relative path, not bare name: a same-named file in another src
-      // subdirectory must not slip past the assertion.
-      .map(({ name }) => name);
+      // Path separators normalize: the assertion is engine-independent.
+      .map(({ name }) => name.replace(/\\/g, "/"));
     expect(hits).toEqual(["lib/approval-ref.ts"]);
   });
 });

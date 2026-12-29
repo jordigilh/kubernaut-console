@@ -137,6 +137,11 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     const delta = Date.parse(badRequired.requiredBy) - (before + 300_000);
     expect(delta).toBeGreaterThanOrEqual(0);
     expect(delta).toBeLessThan(60_000);
+    // An UNPARSEABLE string is a NaN-parse shape: it takes the default
+    // deadline, never a NaN countdown (asDeadline's finite-parse guard).
+    const garbage = toApprovalRequest({ requiredBy: "garbage" }, "rar-1");
+    expect(garbage.requiredBy).not.toBe("garbage");
+    expect(Date.parse(garbage.requiredBy) - (before + 300_000)).toBeLessThan(60_000);
     const emptyRequired = toApprovalRequest({ required_by: "" }, "rar-1");
     expect(Date.parse(emptyRequired.requiredBy) - (before + 300_000)).toBeLessThan(60_000);
     expect(toApprovalRequest({ requiredBy: "2027-01-01T00:00:00Z" }, "rar-1").requiredBy).toBe("2027-01-01T00:00:00Z");

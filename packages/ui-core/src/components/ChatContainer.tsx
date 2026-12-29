@@ -668,8 +668,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
     // Normalize: a truthy non-string approval_request_name must abstain,
     // never stamp an object into the marker/fetch path (#473 class).
-    const rarName = asNullableString(statusMetadata?.approval_request_name) ?? undefined;
-    if (!rarName || approvalFetchedRef.current?.rarName === rarName) return;
+    const rarName = asNullableString(statusMetadata?.approval_request_name);
+    if (rarName === null || approvalFetchedRef.current?.rarName === rarName) return;
     // R18-2: this fetch owns its latch entry until it settles.
     const fetchToken = ++approvalFetchTokenRef.current;
     approvalFetchedRef.current = { rarName, token: fetchToken };
