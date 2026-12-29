@@ -129,8 +129,9 @@ jobs:
         run: bash e2e/live/scripts/kind-verify-deny-persona.test.sh
 
       - name: Regression-test sre-persona preflight grant + tool loop
-        # #489: direct-grant client, stdin body, resourceName-scoped can-i
-        # over every consumed tool, complete denied set, fail-closed.
+        # #489: direct-grant client, stdin body, SubjectAccessReview over
+        # every consumed tool (list derived via --list-tools), complete
+        # denied set, fail-closed.
         run: bash e2e/live/scripts/test-kind-verify-sre-persona.sh
 
       - name: Regression-test sre-persona preflight probe
