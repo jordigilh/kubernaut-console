@@ -99,11 +99,19 @@ grep -q 'username=sre%20user%2B%26' <<<"$BODY" || fail "username not URL-encoded
 grep -q 'password=pass%20word%2B%26' <<<"$BODY" || fail "password not URL-encoded in the body: ${BODY}"
 
 # whoami carries --token and the SAR shape is the backend's contract:
-# user/groups from the JWT, use tools/<name>, -o json on the create.
+# user/groups from the JWT, use kubernaut.ai/tools/<name>, -o json on the
+# create. Every logged SAR line is shape-checked and every tool probed.
 KUBECTL_ARGV="$(cat "${WORK}/kubectl-argv.txt")"
 grep -q -- '--token=' <<<"$KUBECTL_ARGV" || fail "whoami invoked without --token: ${KUBECTL_ARGV}"
 SAR_COUNT="$(grep -c 'create -o json -f -' <<<"$KUBECTL_ARGV")"
 [[ "$SAR_COUNT" -eq "$TOOL_COUNT" ]] || fail "expected ${TOOL_COUNT} SubjectAccessReview creates, got ${SAR_COUNT}"
+SHAPE_ERRORS="$(jq -r 'select(.spec.resourceAttributes.verb != "use" or .spec.resourceAttributes.group != "kubernaut.ai" or .spec.resourceAttributes.resource != "tools") | .spec.resourceAttributes.name' "${WORK}/sar-log.jsonl" 2>/dev/null)"
+[[ -z "$SHAPE_ERRORS" ]] || fail "SAR probes with wrong resourceAttributes: ${SHAPE_ERRORS}"
+DISTINCT="$(jq -r '.spec.resourceAttributes.name' "${WORK}/sar-log.jsonl" | sort -u | wc -l | tr -d ' ')"
+[[ "$DISTINCT" -eq "$TOOL_COUNT" ]] || fail "expected ${TOOL_COUNT} distinct tools probed, got ${DISTINCT}"
+for t in $(jq -r '.spec.resourceAttributes.name' "${WORK}/sar-log.jsonl"); do
+  [[ " ${REQUIRED_TOOLS[*]} " == *" ${t} "* ]] || fail "SAR probed a tool outside the consumed list: ${t}"
+done
 SAR_LOG="$(cat "${WORK}/sar-log.jsonl")"
 grep -q '"name":"kubernaut_get_approval_request"' <<<"$SAR_LOG" \
   || fail "SAR probe is not the backend's tools shape: ${SAR_LOG}"

@@ -89,8 +89,9 @@ chmod +x "$BIN/curl"
 #     kubeconfig (the SAR is created with admin credentials), -o json pinned,
 #     stdin carries the SAR spec; every invocation appends to KCTL_SAR_LOG so
 #     a case proves whether the probes were reached. KCTL_SAR modes answer
-#     EVERY probe (allow/deny/err/malformed); KCTL_SAR_ONE applies its mode
-#     to the KCTL_SAR_ONE_TOOL space-separated list only (others allow).
+#     EVERY probe (allow/deny/err/malformed/garbage/truegarbage/falsegarbage);
+#     KCTL_SAR_ONE applies its mode to the KCTL_SAR_ONE_TOOL space-separated
+#     list only (others allow).
 # No single quotes appear in this stub, so it embeds cleanly below.
 # ---------------------------------------------------------------------------
 # shellcheck disable=SC2016,SC2154,SC2086,SC1083,SC2140  # the stub body is single-quoted on purpose: it is a literal script; shellcheck parses its content as code
@@ -141,6 +142,17 @@ if [[ "$MODE_SUB" == "sar" ]]; then
   tool="$(jq -er ".spec.resourceAttributes.name // empty" <<<"$sar")" || {
     echo "stub kubectl: SAR spec carries no resourceAttributes.name" >&2; exit 3
   }
+  # Full-shape validation: a wrong-permission query (wrong verb, group or
+  # resource) must die loudly here, never be answered or logged.
+  for attr in verb group resource; do
+    val="$(jq -er ".spec.resourceAttributes.${attr} // empty" <<<"$sar")" || {
+      echo "stub kubectl: SAR spec carries no resourceAttributes.${attr}" >&2; exit 3
+    }
+    case "${attr}:${val}" in
+      verb:use|group:kubernaut.ai|resource:tools) ;;
+      *) echo "stub kubectl: SAR resourceAttributes.${attr} is \"${val}\", expected use/kubernaut.ai/tools" >&2; exit 3 ;;
+    esac
+  done
   printf "%s\n" "$sar" >> "${KCTL_SAR_LOG:-/dev/null}"
   mode="${KCTL_SAR:-allow}"
   if [[ -n "${KCTL_SAR_ONE_TOOL:-}" ]]; then
@@ -159,6 +171,8 @@ if [[ "$MODE_SUB" == "sar" ]]; then
     err) echo "connection refused" >&2; exit 2 ;;
     malformed) printf "{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"SubjectAccessReview\",\"status\":{}}" ;;
     garbage) printf "this is not json" ;;
+    truegarbage) printf "{\"status\":{\"allowed\":true}} trailing" ;;
+    falsegarbage) printf "{\"status\":{\"allowed\":false}} trailing" ;;
     *) echo "stub kubectl: unknown KCTL_SAR mode" >&2; exit 3 ;;
   esac
   exit 0
@@ -573,6 +587,12 @@ run_case "SAR malformed response" 1 "carries no boolean status.allowed" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=malformed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 run_case "SAR non-JSON response" 1 "carries no boolean status.allowed" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=garbage KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+# CodeRabbit's exact input: partial output + trailing garbage must be
+# rejected on jq's exit status, never accepted as the emitted value.
+run_case "SAR true-with-trailing-garbage rejected" 1 "or failed to parse" --not "granted for the sre persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=truegarbage KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "SAR false-with-trailing-garbage rejected as malformed" 1 "or failed to parse" --not "denied 1 of" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=falsegarbage KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 11. Encoding survival: newlines and special characters (jq -Rsr slurps).
 {

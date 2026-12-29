@@ -239,15 +239,17 @@ check_tool_grant() {
     echo "::error::sre persona preflight: SubjectAccessReview create for ${tool} errored (exit ${create_status}, stderr: '$(cat "${SAR_STDERR_FILE}")') — a tool failure is a preflight failure, never a silent pass" >&2
     exit 1
   fi
-  # Extraction under set +e: a non-JSON verdict must fall to the named
-  # error branch, never crash raw under set -e.
+  # Extraction under set +e: a jq PARSE FAILURE (partial output, trailing
+  # garbage) must fall to the named error branch, never be accepted —
+  # jq's exit status is checked alongside the emptiness of the output.
   set +e
   allowed="$(jq -r 'if (.status.allowed | type) == "boolean" then .status.allowed else empty end' <<<"${verdict}" 2>/dev/null)"
+  local jq_status=$?
   set -e
-  if [[ -z "${allowed}" ]]; then
+  if [[ "${jq_status}" -ne 0 || -z "${allowed}" ]]; then
     # Newlines squeezed: kubectl -o json pretty-prints, and a multi-line
     # interpolation splits the ::error:: annotation.
-    echo "::error::sre persona preflight: SubjectAccessReview response for ${tool} carries no boolean status.allowed (response: '${verdict//$'\n'/ }')" >&2
+    echo "::error::sre persona preflight: SubjectAccessReview response for ${tool} carries no boolean status.allowed or failed to parse (response: '${verdict//$'\n'/ }')" >&2
     exit 1
   fi
   [[ "${allowed}" == "true" ]]
