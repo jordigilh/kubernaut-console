@@ -212,6 +212,9 @@ JWT_GROUPS_JSON="$(jq -c '.groups // []' <<<"${JWT_PAYLOAD}")"
 
 check_tool_grant() {
   local tool="$1" sar_json verdict allowed
+  # Reset per probe: `2>` already truncates at each redirect, but the
+  # explicit reset matches the sibling temp files' discipline.
+  : > "${SAR_STDERR_FILE}"
   sar_json="$(jq -nc --arg user "${JWT_USERNAME}" --argjson groups "${JWT_GROUPS_JSON}" --arg name "${tool}" \
     '{apiVersion:"authorization.k8s.io/v1",kind:"SubjectAccessReview",
       spec:{user:$user,groups:$groups,
