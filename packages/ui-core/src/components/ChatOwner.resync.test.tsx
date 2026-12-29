@@ -1740,7 +1740,7 @@ it("IT-CONSOLE-466-008c: a fresh owner's bridge-stamped stream trim persists the
   // the persisted value itself must carry the marker (the store-atomic
   // persist through the no-restore branch), alongside the live note.
   sessionStorage.setItem(CONVERSATION_ID_SLOT, CONVERSATION);
-  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
   const written: Array<{ key: string; value: string }> = [];
   const origSet = localStorage.setItem.bind(localStorage);
@@ -1765,12 +1765,36 @@ it("IT-CONSOLE-466-008c: a fresh owner's bridge-stamped stream trim persists the
   expect(snapshots.length).toBeGreaterThan(0);
   const marked = snapshots.filter((w) => w.value.includes(String.raw`"historyIncomplete":true`));
   expect(marked.length).toBeGreaterThan(0);
-  // The snapshot's persisted content proves the stamped pairs drove the
-  // trim (the evicted-pair loss), not a vacuous marker.
-  const parsed = JSON.parse(marked[marked.length - 1]!.value) as { messages: Array<{ serverMessageId?: string; text?: string }> };
-  expect(parsed.messages.some((m) => m.serverMessageId !== undefined)).toBe(true); // bridge-stamped pairs
+  // IDENTIFY THE TRIMMING SAVE: the marked snapshot must be MISSING at
+  // least one of the three stamped ids — the byte trim evicted that pair
+  // (a pre-trim save would carry all three; a post-trim non-trimming save
+  // carries fewer messages). The persisted content proves the stamped
+  // pairs drove the trim — not a vacuous marker.
+  const last = marked[marked.length - 1]!;
+  const parsed = JSON.parse(last.value) as { conversationId?: string; messages: Array<{ serverMessageId?: string; text?: string }> };
+  const stampedIds = parsed.messages.map((m) => m.serverMessageId).filter((id) => id !== undefined);
+  expect(stampedIds.length).toBeGreaterThan(0); // bridge-stamped pairs present
+  expect(["mid-n2-0", "mid-n2-1", "mid-n2-2"].some((id) => !stampedIds.includes(id))).toBe(true); // a stamped pair was evicted
   // The note renders in the LIVE mount (the consumer synced ref AND state).
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  first.unmount();
+  // THE REMOUNT ARM: the harness's owner provider binds its store to a
+  // GENERATED conversation id, so the written drawer is transient at test
+  // end — take the trimming save's EXACT captured bytes, place them under
+  // the conversation's derived key (where a remount's discovery finds a
+  // loadable drawer), and verify the restored marker renders the note.
+  // The value under test is the real save output, not a hand-built fixture.
+  const keys8c = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys8c) throw new Error("key derivation unavailable in test environment");
+  const remountSnapshot = { ...parsed, conversationId: CONVERSATION } as Record<string, unknown>;
+  localStorage.setItem(keys8c.snapshot, JSON.stringify(remountSnapshot));
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
+  const second = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled()); // the remount's own resync fired
+  await settleResync();
+  await waitFor(() => expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument()); // the note renders from the RESTORED marker
+  second.unmount();
 }, 20000);
 
 it("IT-CONSOLE-466-008e: a flush from a tab that has not changed its gap state preserves a PEER's persisted protection (the dirty-omit rule)", async () => {
