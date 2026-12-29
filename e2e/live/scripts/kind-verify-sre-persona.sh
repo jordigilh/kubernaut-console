@@ -255,8 +255,10 @@ check_tool_grant() {
   [[ "${allowed}" == "true" ]]
 }
 
-# Probe ALL tools and report the complete denied set before failing (the
-# kind-preflight complete-failure-set precedent).
+# Probe ALL tools and report the complete DENIED set before failing (the
+# kind-preflight complete-failure-set precedent); a tool ERROR fails fast
+# instead — fail-closed immediately, never a silent pass — so a denials
+# report can be truncated by an erroring probe.
 DENIED_TOOLS=()
 for tool in "${REQUIRED_TOOLS[@]}"; do
   if check_tool_grant "${tool}"; then
