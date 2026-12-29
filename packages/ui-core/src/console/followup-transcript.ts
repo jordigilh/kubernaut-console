@@ -54,7 +54,7 @@ export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
  * reason with real content stays verbatim, untrimmed.
  */
 export function refusalText(refusalReason: string | undefined): string {
-  if (refusalReason !== undefined && refusalReason.trim() === "") return "Refused: the refusal reason is empty on the record.";
+  if (isTrimEmptyReason(refusalReason)) return "Refused: the refusal reason is empty on the record.";
   if (refusalReason === undefined) return "Refused: the question is outside the recorded as-of-terminal context.";
   return `Refused: ${refusalReason}`;
 }
@@ -187,6 +187,15 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
  */
 const isQuestionText = (question: string | undefined): question is string =>
   question !== undefined && question !== "";
+
+/**
+ * True for a TRIM-EMPTY refusal reason: present but whitespace-only.
+ * THE single emptiness rule for the refusal family — refusalText's
+ * render arm and the projection's refusalReasonEmptyOnRecord flag both
+ * key on it, so the flag can never contradict the rendered prose.
+ */
+const isTrimEmptyReason = (reason: string | undefined): reason is string =>
+  reason !== undefined && reason.trim() === "";
 
 /**
  * True for an outcome row the group-ambiguity post-pass collects as
@@ -683,12 +692,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         // The answer arm's empty-flagging discipline on the refusal arm,
         // scoped to the RESOLVED value: a resolved-empty refusal reason
         // is a named record anomaly, never silently degraded to the
-        // outside-context prose. LOCKSTEP with refusalText: the flag and
-        // the render arm share ONE emptiness rule (trim-aware, the
-        // ratified supersession) — the reason-"" fallback shape cannot
-        // split flag from prose, and a whitespace-only reason flags
-        // exactly as its rendered name claims.
-        ...(resolvedReason !== undefined && resolvedReason.trim() === "" ? { refusalReasonEmptyOnRecord: true as const } : {}),
+        // outside-context prose. LOCKSTEP with refusalText via
+        // isTrimEmptyReason: the flag and the render arm share ONE
+        // emptiness rule — the reason-"" fallback shape cannot split
+        // flag from prose, and a whitespace-only reason flags exactly
+        // as its rendered name claims.
+        ...(isTrimEmptyReason(resolvedReason) ? { refusalReasonEmptyOnRecord: true as const } : {}),
         contextAsOf: event.contextAsOf,
         mcpSessionId: session,
         anchorEventId: event.id,

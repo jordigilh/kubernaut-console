@@ -1356,6 +1356,22 @@ describe("UT-CONSOLE-496-001: the empty-anomaly arm is trim-aware — a whitespa
     render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
     expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
   });
+
+  it("the reason-\" \" fallback shape (refusal_reason absent, generic reason whitespace-only) flags and renders identically to the refusal_reason column", () => {
+    // CONTRACT: the flag keys on the RESOLVED value (refusal_reason,
+    // falling back to the generic reason column) — both columns feed
+    // the same single emptiness rule.
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: undefined, reason: " " }),
+    ];
+    const read = projectFollowupTranscript(events);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges[0].refusalReason).toBe(" ");
+    expect(read.exchanges[0].refusalReasonEmptyOnRecord).toBe(true);
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
+  });
 });
 
 describe("UT-CONSOLE-415-006: demand requires text equality — a \"\"-question outcome never suppresses another consumer's disclosure (AU-2/AU-3)", () => {
