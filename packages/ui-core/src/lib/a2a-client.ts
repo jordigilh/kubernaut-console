@@ -219,7 +219,7 @@ async function attemptStream(
         if (isTransient) {
           return "retryable";
         }
-        options.onError(new Error(msg));
+        options.onError(new Error(msg || "Received an error response from the server."));
         return "fatal";
       }
       if (rpc.result) {

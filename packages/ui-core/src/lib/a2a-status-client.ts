@@ -1,6 +1,7 @@
 import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
+import { asNullableString } from "./wire-string";
 
 export type RRPhase =
   | "Pending" | "Processing" | "Analyzing" | "Investigating"
@@ -129,17 +130,20 @@ async function attemptSubscription(
     (parsed) => {
       if (!(options.isCurrent?.() ?? true)) return "stale";
       if (parsed.error) {
+        // #497: the error envelope is untrusted wire payload — the message
+        // abstains (asNullableString) exactly like streamA2A's sibling path.
         const err = parsed.error as { code: number; message: string };
-        if (isAuthenticationRejectionMessage(err.message || "")) {
+        const msg = asNullableString(err.message) ?? "";
+        if (isAuthenticationRejectionMessage(msg)) {
           return handleAuthenticationRejection(
             options,
-            new StatusStreamError(err.message || "Authentication required", err.code),
+            new StatusStreamError(msg || "Authentication required", err.code),
           );
         }
         if (err.code === RR_NOT_FOUND_CODE) {
           return "not_found";
         }
-        options.onError(new StatusStreamError(err.message, err.code));
+        options.onError(new StatusStreamError(msg || "Received an error response from the server.", err.code));
         return "fatal";
       }
 

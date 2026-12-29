@@ -87,9 +87,15 @@ class cannot fire there. Churn-free by line-level economy.
   - `useChat.ts:1618` (artifact `rr_id`), `:1713-1741` (execution_progress
     payload cast), `:1981-1988` (verification_step step/detail),
     `:2126-2134` (decision options mapping), `:1745`/`:1863`
-    (`swRaw as string | number`).
+    (`swRaw as string | number`), and `:2171` (output-branch `swRaw`,
+    added by the OCR round-1 sibling sweep).
   - `ChatContainer.tsx` `approval_request_name` casts are GONE — #499
     merged and normalized them; verified absent at the merged HEAD.
+  - AMENDED in-loop (owner ack, round-3 escalation, "ok to round 4"):
+    `a2a-status-client.ts:~132` — the status-stream error envelope
+    (`parsed.error as {code; message}`) is normalized in this slice with
+    the same subtractive `asNullableString` reuse as its streamA2A
+    twin; it is NOT part of the #503 carve-out.
 
 ## Acceptance cells
 

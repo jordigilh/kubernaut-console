@@ -453,6 +453,28 @@ describe("subscribeRRStatus", () => {
     }));
   });
 
+  it("UT-CONSOLE-STATUS-497-001: a truthy non-string error message abstains — the surfaced error carries the fallback, never the coerced object", async () => {
+    // #497: the error envelope is untrusted wire payload; pre-fix a
+    // non-string message template-coerced ("[object Object]") into the
+    // auth probe and the surfaced StatusStreamError.
+    const onError = vi.fn();
+    const onAuthenticationRequired = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        error: { code: -32002, message: { bad: 1 } },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, onAuthenticationRequired, maxRetries: 0 });
+
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: "Received an error response from the server.",
+      code: -32002,
+    }));
+  });
+
   // kubernaut-console#90 (F-12): `params.phase` was cast straight to
   // RRPhase with no runtime check; a missing/non-string phase would
   // propagate to onPhaseChange unchecked.

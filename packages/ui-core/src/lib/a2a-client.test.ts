@@ -844,11 +844,12 @@ describe("streamA2A error-detail wire string (#497)", () => {
     expect(onComplete).not.toHaveBeenCalled();
   });
 
-  it("UT-CONSOLE-497-005d: a truthy non-string detail whose coercion WOULD match the transient probe abstains (never retryable)", async () => {
+  it("UT-CONSOLE-497-005d: a truthy non-string detail whose coercion WOULD match the transient probe abstains (classified fatal, never interrupted)", async () => {
     // Discriminating vs the pre-fix coercing cast: an ARRAY detail
     // template-coerces to "execution in progress", which matched the
-    // transient regex pre-fix (retryable); the abstain spelling keeps the
-    // frame fatal.
+    // transient regex pre-fix; the abstain spelling keeps the frame
+    // fatal (streamA2A hard-locks maxRetries = 0 — a transient verdict
+    // fires onStreamInterrupted and returns, never a retry loop).
     const onStreamInterrupted = vi.fn();
     const onError = vi.fn();
     const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
@@ -856,16 +857,16 @@ describe("streamA2A error-detail wire string (#497)", () => {
       error: { code: -32001, message: "task", data: { error: ["execution in progress"] } },
     })]));
     await streamA2A(buildStreamRequest("gate-transient"), {
-      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(),
-      onStreamInterrupted, maxRetries: 1, preRetryDelayMs: 1,
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onStreamInterrupted,
     });
     expect(onStreamInterrupted).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
   });
 
-  it("UT-CONSOLE-497-005e: a truthy non-string error message abstains — the frame stays fatal with an empty surfaced message", async () => {
+  it("UT-CONSOLE-497-005e: a truthy non-string error message abstains — the fatal Error carries the standing fallback, no fence", async () => {
     // Pre-fix the message object template-coerced into the probe strings;
-    // the abstain spelling surfaces an empty Error message and no fence.
+    // the abstain spelling surfaces the same fallback the malformed-
+    // envelope path uses, and no fence fires.
     const onAuthenticationRequired = vi.fn();
     const onError = vi.fn();
     const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
@@ -877,6 +878,6 @@ describe("streamA2A error-detail wire string (#497)", () => {
     });
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
-    expect((onError.mock.calls[0][0] as Error).message).toBe("");
+    expect((onError.mock.calls[0][0] as Error).message).toBe("Received an error response from the server.");
   });
 });
