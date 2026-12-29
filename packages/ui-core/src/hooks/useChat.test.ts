@@ -2898,6 +2898,39 @@ describe("useChat", () => {
       expect(marker().approvalResolution?.decision).toBe("Approved");
     });
 
+    // Adoption onto a STILL-UID-LESS marker holding a DIFFERENT round's
+    // resolution: the request's uid is adopted and the stale pair dies at
+    // the adoption — the fresh round is PENDING. Control objectives:
+    // AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-074: a uid-carrying request onto a uid-less marker with a different-uid resolution adopts and clears the stale pair", async () => {
+      vi.useRealTimers();
+      const { emit, marker } = await wireCapturedApprovalStream("rar-adopt-clear");
+
+      // A uid-less request mints the uid-less marker (the legacy shape).
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt-clear"))); });
+      await waitFor(() => { expect(marker()).toBeDefined(); });
+      expect(marker().rarUid).toBeUndefined();
+
+      // A PRIOR round's resolution stamps via the name-only fallback — the
+      // marker stays uid-less, the resolution records its own round.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt-clear", rarUid: "uid-c", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBeUndefined();
+
+      // The fresh round's request adopts its uid onto the uid-less marker
+      // and CLEARS the different-round resolution.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt-clear", "uid-2"))); });
+      expect(marker().rarUid).toBe("uid-2");
+      expect(marker().approvalResolution).toBeUndefined();
+
+      // The prior round's resolution abstains against the adopted identity;
+      // the fresh round's own resolution stamps.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt-clear", rarUid: "uid-c", decision: "Rejected", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution).toBeUndefined();
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt-clear", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+    });
+
     // A re-armed same-name artifact CONVERGES onto the in-turn marker's
     // own message — a turn never holds two markers for one RAR (the
     // in-turn marker may be the status path's appended message, not the
