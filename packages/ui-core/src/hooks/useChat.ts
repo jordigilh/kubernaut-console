@@ -169,8 +169,9 @@ export interface ApprovalResolution {
 // verified kubernaut_get_approval_request read, never by this payload).
 // The full card shape is validated deliberately (the plan of record
 // keeps shape validation), even though the marker write consumes only
-// the name; optional fields are left unchecked, matching the interfaces
-// above.
+// the name and rarUid; optional fields are left unchecked, matching the
+// interfaces above. A malformed optional value (empty or non-string
+// rarUid) degrades to the name-only fallback, never a wrong stamp.
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
   return (

@@ -2746,6 +2746,27 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
 
+    // The fresh round's SSE approval_request artifact arriving AFTER the
+    // status read is the redundant channel: the marker is uid-less (the
+    // read cleared it), the event carries uid-d — the name-only dedup
+    // suppresses it, leaving exactly one marker with its kept resolution.
+    await act(async () => {
+      emit?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-c", rarUid: "uid-d", confidence: 0.9, confidenceLevel: "High",
+          reason: "Fresh round artifact after the status read",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] } },
+        metadata: { type: "approval_request" },
+      });
+      await drainMicrotasks(2);
+    });
+    expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+
     // The NEXT round's resolution (different uid) REPLACES the kept one via
     // the name-only fallback — the stale uid-c never blocks it.
     await act(async () => {

@@ -2693,8 +2693,10 @@ describe("useChat", () => {
       // the re-armed round's identity (the uid-aware dedup overwrites it).
       await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-round", "uid-1"))); });
       await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-round", "uid-2"))); });
+      // Discriminating wait: the marker must carry the RE-ARMED round's uid —
+      // a name-only dedup never applies the overwrite and leaves uid-1.
       await waitFor(() => {
-        expect(marker()).toBeDefined();
+        expect(marker().rarUid).toBe("uid-2");
       });
 
       // A late prior-arming resolution (the dispatch-latency window, now
@@ -2798,6 +2800,12 @@ describe("useChat", () => {
       await act(async () => { emit(approvalTextEvent("approval_request_resolved", resolutionPayload("rar-legacy-res", undefined, "Approved"))); });
 
       expect(marker().approvalResolution?.decision).toBe("Approved");
+
+      // Present-but-EMPTY rarUid (a malformed/partial wire event) is falsy —
+      // the name-only fallback applies, never abstention.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-legacy-res", "uid-2"))); });
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-legacy-res", rarUid: "", decision: "Rejected", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Rejected");
     });
   });
 
