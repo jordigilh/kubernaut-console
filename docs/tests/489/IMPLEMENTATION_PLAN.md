@@ -51,11 +51,13 @@ instead of hours of opaque 300s suite timeouts.
    (`pkg/apifrontend/auth/sar.go`): `user` and `groups` are parsed from the JWT,
    `resourceAttributes` = `{verb: use, group: kubernaut.ai, resource: tools,
    name: <tool>}`, evaluated with the hub kubeconfig. This measures the REAL
-   enforcement path and is immune to the local demo lane's missing apiserver
-   `--oidc-groups-claim` (live receipt: kubernaut#2954 wired issuer/CA/client-id/
-   username claim on the local lane but omitted the groups claim — direct
-   `can-i --token` loses the sre group and denies everything, while the SAR path
-   allows; the fleet lane sets the flag at `fleet_e2e.go:3780`). All tools are
+   enforcement path and is immune to the local demo lane's apiserver OIDC group
+   mapping (live receipt: kubernaut#2954 wired issuer/CA/client-id/username claim
+   on the local lane but omitted the groups claim — direct `can-i --token` loses
+   the sre group and denies everything, while the SAR path allows; the fleet lane
+   sets the flag at `fleet_e2e.go:3780`; the omission is fixed upstream as
+   kubernaut#2965 — the SAR design stays either way, as it probes the backend's
+   actual path). All tools are
    probed and the complete denied set reported before failing (kind-preflight's
    complete-failure-set precedent). Any SAR create error → fail-closed. SAR
    aggregates across every bound role, so a pass asserts "some role grants this
