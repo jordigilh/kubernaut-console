@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, lstatSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import {
   approvalRefMarkerFromSessionEventPayload,
@@ -32,10 +32,13 @@ function productionSources(dir: string): Array<{ name: string; source: string }>
   const out: Array<{ name: string; source: string }> = [];
   for (const entry of readdirSync(dir)) {
     const full = resolve(dir, entry);
-    if (statSync(full).isDirectory()) {
+    const st = lstatSync(full);
+    // Symlinks are never traversed: statSync-following semantics would
+    // let a directory link loop the walk; production source is real files.
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) {
       // Scaffolding, dependency, and dot directories are never
-      // production source (case-insensitive; symlink loops impossible
-      // via the dot/node_modules skips on any real layout).
+      // production source (case-insensitive).
       const lower = entry.toLowerCase();
       if (lower.startsWith(".") || lower === "node_modules"
         || ["test", "tests", "__tests__", "__mocks__", "mocks", "fixtures"].includes(lower)) continue;
