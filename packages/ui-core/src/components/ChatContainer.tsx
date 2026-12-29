@@ -612,6 +612,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // same-round replay re-read with no epoch bump) is the current
   // round's identity and stays.
   const markerUidAtReadRef = useRef<Record<string, { uid: string | undefined; epoch: number } | undefined>>({});
+  // The newest same-name marker uids captured when the RR LAST left
+  // AwaitingApproval (the re-arm boundary): an identity unchanged since
+  // the boundary predates the current round EVEN IF it was minted after
+  // the last read — the read-time clear keys on either the last-read
+  // snapshot OR this boundary capture.
+  const markerUidAtPhaseExitRef = useRef<Map<string, string>>(new Map());
   // Bumped whenever the RR renders outside AwaitingApproval with a DEFINED
   // phase — a monotonic boundary signal, not a one-per-transition counter.
   // The undefined phase (rrId reset / stream teardown) is EXCLUDED: it
@@ -646,6 +652,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // before any handler can stamp.
       approvalRoundByRarRef.current = {};
       markerUidAtReadRef.current = {};
+      markerUidAtPhaseExitRef.current = new Map();
       // The new conversation owes no side card.
       setSideCardApproval(null);
       setSideCardApprovalRound(null);
@@ -676,6 +683,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // rendered card is still the PRIOR round's: mark it stale so it
       // cannot disarm the pickup watchdog until the fresh read lands.
       if (statusPhase !== undefined) rearmEpochRef.current += 1;
+      // Snapshot every marker uid at the boundary: a read after this bump
+      // clears an identity still matching this capture (it predates the
+      // round the read reports) even when the last-read snapshot never
+      // recorded it.
+      markerUidAtPhaseExitRef.current = new Map(
+        messagesRef.current
+          .map((m) => (m.approvalRef?.ref && m.rarUid !== undefined ? [m.approvalRef.ref, m.rarUid] as [string, string] : null))
+          .filter((e): e is [string, string] => e !== null),
+      );
       if (approvalFetchedRef.current !== null) approvalFetchedRef.current = null;
       setSideCardStale(true);
       return;
@@ -805,9 +821,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       const preReadMarkerUid = messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.rarUid;
       const lastReadSnapshot = markerUidAtReadRef.current[approvalData.name];
       const clearStaleMarkerUid = preReadMarkerUid !== undefined
-        && lastReadSnapshot !== undefined
-        && lastReadSnapshot.uid === preReadMarkerUid
-        && rearmEpochRef.current > lastReadSnapshot.epoch;
+        && rearmEpochRef.current > (lastReadSnapshot?.epoch ?? -1)
+        && (preReadMarkerUid === lastReadSnapshot?.uid
+          || preReadMarkerUid === markerUidAtPhaseExitRef.current.get(approvalData.name));
       markerUidAtReadRef.current[approvalData.name] = { uid: clearStaleMarkerUid ? undefined : preReadMarkerUid, epoch: rearmEpochRef.current };
       setMessages((prev) => {
         // Converge onto the same message the chat SSE artifact stream
@@ -988,6 +1004,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // global, so reasoning from a prior RR's snapshot could fake a
       // round boundary for this RR's first read.
       markerUidAtReadRef.current = {};
+      markerUidAtPhaseExitRef.current = new Map();
       // CR #9: the per-RR reset clears a stale access-changed notice with
       // the rest of the approval owner state.
       setApprovalAccessRevoked(null);

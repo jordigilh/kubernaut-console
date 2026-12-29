@@ -2843,18 +2843,18 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
 
     // The fresh round's SSE approval_request artifact arriving AFTER the
-    // status read is the redundant channel: the marker is uid-less (the
-    // read cleared it), the event carries uid-d — the name-only dedup
-    // suppresses it, leaving exactly one marker with its kept resolution.
+    // status read ADOPTS its uid onto the uid-less marker (the resolution
+    // proves its own round — uid-c ≠ uid-d, so the stale pair dies with
+    // the adoption): exactly one marker, now carrying uid-2's identity.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request", { name: "rar-c", rarUid: "uid-d", confidence: 0.9, confidenceLevel: "High", reason: "Fresh round artifact after the status read", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
       await drainMicrotasks(2);
     });
     expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
-    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
-    // The NEXT round's resolution (different uid) REPLACES the kept one via
-    // the name-only fallback — the stale uid-c never blocks it.
+    // The NEXT round's resolution (different uid) stamps via the name-only
+    // fallback — the stale uid-c never blocks it.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-c", rarUid: "uid-d", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(2);
@@ -2979,6 +2979,48 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(4);
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+  });
+
+  // A uid minted BEFORE the re-arm boundary is cleared even when the last
+  // read never recorded it: the boundary capture (every marker uid at the
+  // phase exit) widens the clear past the last-read snapshot, so a decided
+  // round's late resolution cannot leave the fresh card actionable.
+  // Control objectives: AC-12, SOC2 CC6.1.
+  it("UT-CONSOLE-494-006: a pre-boundary minted uid is cleared at the post-re-arm read — the fresh round's resolution resolves the card", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-i",
+      artifactsByTurn: { 1: [{ name: "rar-i", confidence: 0.9, confidenceLevel: "High", reason: "Legacy uid-less arming", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1: the marker is uid-less (the legacy shape) — no uid to clear.
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The wire mints uid-1 MID-ROUND (after read 1, before the boundary).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-i", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Mid-round mint", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+
+    // The re-arm: the boundary captures uid-1; read 2 clears it.
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+
+    // The decided round's resolution stamps via the name-only fallback —
+    // the card RESOLVES instead of staying actionable on a decided round.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-i", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
   // A SAME-TOKEN re-arm — the card's

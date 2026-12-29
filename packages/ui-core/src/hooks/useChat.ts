@@ -1953,7 +1953,21 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             for (let i = prev.length - 1; i >= scanFloor; i--) {
               if (prev[i].approvalRef?.ref === parsed.name) { inTurnMarkerIdx = i; break; }
             }
-            if (inTurnMarkerIdx !== -1 && isSameApprovalRound(prev[inTurnMarkerIdx].rarUid, rarUid)) return prev;
+            if (inTurnMarkerIdx !== -1) {
+              const markerUid = prev[inTurnMarkerIdx].rarUid;
+              // The stored resolution carries its own round identity (the
+              // parsed payload, verbatim) — a resolution matching the
+              // incoming uid PROVES the same round.
+              const resolutionUid = asNullableString(prev[inTurnMarkerIdx].approvalResolution?.rarUid) ?? undefined;
+              if (markerUid !== undefined
+                ? isSameApprovalRound(markerUid, rarUid)
+                : rarUid === undefined || resolutionUid === rarUid) return prev;
+              // An uid-LESS marker ADOPTS the request's uid: a stale
+              // prior-round resolution cannot survive the fresh round's
+              // arming, and later resolutions abstain against the adopted
+              // identity instead of stamping through the name-only
+              // fallback. A different-uid marker converges the same way.
+            }
             const writeIdx = inTurnMarkerIdx !== -1 ? inTurnMarkerIdx : prev.findIndex((m) => m.id === target.agentMsgId);
             if (writeIdx === -1) return prev;
             return prev.map((m, i) => (i === writeIdx
