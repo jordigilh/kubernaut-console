@@ -2862,8 +2862,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
-    // The NEXT round's resolution (different uid) stamps via the name-only
-    // fallback — the stale uid-c never blocks it.
+    // The NEXT round's resolution stamps via the uid MATCH on the
+    // re-armed marker — the stale uid-c never blocked it.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-c", rarUid: "uid-d", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(2);

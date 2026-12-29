@@ -2853,11 +2853,26 @@ describe("useChat", () => {
       vi.useRealTimers();
       const { emit, marker } = await wireCapturedApprovalStream("rar-adopt");
 
-      // A uid-less marker with a round-UNKNOWN resolution (the legacy
-      // shape): the uid-2 request ADOPTS, clearing the stale resolution.
+      // A uid-less request mints the uid-less marker (the legacy shape).
       await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt"))); });
-      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
+      await waitFor(() => { expect(marker()).toBeDefined(); });
+      expect(marker().rarUid).toBeUndefined();
+
+      // A uid-carrying resolution stamps the uid-less marker via the
+      // name-only fallback — marker stays uid-less, the resolution
+      // records its own round (uid-c).
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt", rarUid: "uid-c", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
       expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBeUndefined();
+
+      // A uid-c request for the round the RESOLUTION already records
+      // ADOPTS the uid while KEEPING the same-round resolution (the
+      // resolution's own rarUid proves the round).
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt", "uid-c"))); });
+      expect(marker().rarUid).toBe("uid-c");
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+
+      // A DIFFERENT round's request clears the pair and adopts its uid.
       await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt", "uid-2"))); });
       expect(marker().rarUid).toBe("uid-2");
       expect(marker().approvalResolution).toBeUndefined();
@@ -2870,9 +2885,9 @@ describe("useChat", () => {
       await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
       expect(marker().approvalResolution?.decision).toBe("Approved");
 
-      // The keep-arm: a re-delivered same-uid request on a marker whose
-      // resolution carries the same uid ADOPTS the uid (the marker gains
-      // the identity it lacked) while KEEPING the same-round resolution.
+      // The dedup arm: a re-delivered same-uid request onto a marker now
+      // carrying that uid is suppressed (markerUid defined + match) — the
+      // resolution and identity are unchanged.
       await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt", "uid-2"))); });
       expect(marker().approvalResolution?.decision).toBe("Approved");
       expect(marker().rarUid).toBe("uid-2");
@@ -2891,11 +2906,13 @@ describe("useChat", () => {
       vi.useRealTimers();
       const { emit, markers, setMessages } = await wireCapturedApprovalStream("rar-h");
       // The status path's appended marker message lands inside the turn,
-      // carrying a PRIOR round's wire identity.
+      // carrying a PRIOR round's wire identity AND its resolution — the
+      // convergence write clears both (the fresh round is PENDING).
       await act(async () => {
         setMessages((prev: Awaited<ReturnType<typeof useTestChat>>["messages"]) => [...prev, {
           id: "approval-rar-h", role: "agent" as const, text: "", timestamp: Date.now(),
           rrId: "rr-9", approvalRef: { ref: "rar-h", source: "live-rar" }, rarUid: "uid-1",
+          approvalResolution: { name: "rar-h", decision: "Approved", decidedBy: "reviewer@acme.com" },
         }]);
       });
 
@@ -2906,6 +2923,7 @@ describe("useChat", () => {
       expect(inTurn).toHaveLength(1);
       expect(inTurn[0].id).toBe("approval-rar-h");
       expect(inTurn[0].rarUid).toBe("uid-2");
+      expect(inTurn[0].approvalResolution).toBeUndefined();
     });
   });
 
