@@ -2,11 +2,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeAll, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
-import { CHIP_AUTH } from "./banner-chip-test-support";
+import { makeChipAuth } from "./banner-chip-test-support";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
-
-const authValue: AuthContextValue = CHIP_AUTH;
 
 // #294 (ADR-011): the standalone ChatContainer entry point was removed;
 // the tests mount the production page-memory owner/presenter pair.
@@ -33,7 +31,7 @@ describe("Chat presentation authentication control", () => {
     // private conversation history left behind.
     const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-1" };
     render(
-      <AuthContext.Provider value={authValue}>
+      <AuthContext.Provider value={makeChipAuth()}>
         <ScopedChatOwnerProvider scope={scope}>
           <ChatPresenter />
           <GlobalIdentityChip />
@@ -64,7 +62,7 @@ describe("Chat presentation authentication control", () => {
   });
   it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
     render(
-      <AuthContext.Provider value={authValue}>
+      <AuthContext.Provider value={makeChipAuth()}>
         <ChatPageLifetimeFixture />
       </AuthContext.Provider>,
     );
@@ -78,7 +76,8 @@ describe("Chat presentation authentication control", () => {
     // the chip's own container class — the stable contract — so a variant-B
     // DOM restructure does not break the pin while the email stays absent.
     const chip = document.querySelector(".kn-console-identity-chip");
-    expect(chip?.textContent).toBe("sre-user · Sign out");
+    expect(chip).not.toBeNull();
+    expect(chip!.textContent).toBe("sre-user · Sign out");
   });
 
   it("IT-CONSOLE-170-PROD-005: the scoped MCP client is constructed with the fenced lifecycle and incarnation config", () => {
@@ -86,7 +85,7 @@ describe("Chat presentation authentication control", () => {
     const observeBackendIncarnation = vi.fn();
     const lifecycle = { generation: 2, isCurrent: () => true, invalidate, observeBackendIncarnation };
     const fencedValue: AuthContextValue = {
-      ...authValue,
+      ...makeChipAuth(),
       lifecycle,
     };
     const fetchFn = vi.fn();

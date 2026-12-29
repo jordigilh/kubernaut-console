@@ -117,7 +117,7 @@ const buildStubOwner = (overrides: Record<string, unknown>) => {
     rrId: "fixture/rr-1", effectiveRrId: "fixture/rr-1", statusConnection: "connected", statusMetadata: undefined,
     bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
     cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
-    userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
+    input: "", setInput: () => {},
     scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
     handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
     programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},

@@ -32,7 +32,6 @@ import { generateConversationId } from "../lib/investigation-pane-registry";
 import { buildDeferredContext } from "../lib/context-builder";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { shouldAnchorToNewRca, userScrolledUpAfterSubmit } from "../lib/chat-scroll";
-import { formatUserIdentity } from "../lib/user-identity";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import type { ChatConversationIdentity } from "./chat-surface";
@@ -283,7 +282,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const authCtx = useContext(AuthContext);
   const configCtx = useContext(ConfigContext);
   const user = authCtx?.user ?? { name: "", email: "", initials: "??" };
-  const userIdentity = formatUserIdentity(user.name, user.email);
   const authProvider = authCtx?.provider;
   const lifecycle = authCtx?.lifecycle;
   const [mcpClient, setMcpClient] = useState<McpClient | null>(null);
@@ -2236,7 +2234,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // #238: live-vs-restored rrId provenance (D2) — the conversation-surface
     // snapshot derives the transcript's live-case lineage from it.
     isLiveRrId,
-    bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user, userIdentity,
+    bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user,
     input, setInput, scrollRef, inputRef, lastRcaMessageId, rcaAnchorRef, handleScroll, userScrolledUpRef, savedScrollTopRef, programmaticScrollRef,
     clearConfirmOpen, setClearConfirmOpen, cancellingInvestigation, rawThinkingEnabled,
     showRawThinkingToggle, showRawThinking, handleToggleRawThinking,

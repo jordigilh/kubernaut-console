@@ -332,9 +332,16 @@ export function InvestigationChatHostProvider({
   const reportHandle = useCallback((paneId: string, handle: PaneOwnerHandle) => {
     abandonRef.current[paneId] = handle.abandon;
     signOutRef.current[paneId] = handle.signOut;
-    // Closures never enter the deduped map (visual state only).
-    const { abandon: _abandon, signOut: _signOut, ...visual } = handle;
-    void _abandon; void _signOut;
+    // Closures never enter the deduped map (visual state only) — the six
+    // deduped data fields, exactly what the comparison below reads.
+    const visual = {
+      phase: handle.phase,
+      rrId: handle.rrId,
+      streaming: handle.streaming,
+      lastAgentText: handle.lastAgentText,
+      restored: handle.restored,
+      hasUserContent: handle.hasUserContent,
+    };
     setHandles((prev) => {
       const current = prev[paneId];
       if (

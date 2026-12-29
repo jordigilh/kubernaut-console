@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import * as Chat from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { AuthContext } from "../providers/auth";
-import { CHIP_AUTH } from "./banner-chip-test-support";
+import { makeChipAuth } from "./banner-chip-test-support";
 import { followupFetchStub } from "./followup-test-support";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
@@ -151,7 +151,7 @@ it("IT-CONSOLE-170-013: sign-out proceeds after old state is cleared but success
     .mockReturnValueOnce(ID_A)
     .mockReturnValueOnce("" as ReturnType<Crypto["randomUUID"]>);
   render(
-    <AuthContext.Provider value={CHIP_AUTH}>
+    <AuthContext.Provider value={makeChipAuth()}>
       <MemoryOwner><GlobalIdentityChip /><Chat.ChatPresenter /></MemoryOwner>
     </AuthContext.Provider>,
   );

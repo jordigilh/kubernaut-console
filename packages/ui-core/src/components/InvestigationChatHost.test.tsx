@@ -2540,9 +2540,13 @@ it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENT
   expect((fakeState.handles[firstPaneId] as { signOutCalls?: number } | undefined)?.signOutCalls).toBeUndefined();
   // LATEST-closure discipline (the abandon seam's class): a re-reported
   // handle must replace the projected closure, never stay dedupe-pinned.
+  // The pre-bump projection is captured first; the waitFor compares CLOSURE
+  // IDENTITY (not.toBe), so a deferred re-render fails HERE rather than at
+  // the confusing counter assertion below.
+  const preBumpProjection = probeRef.api?.signOut;
   let replacementCalls = 0;
   act(() => bump(paneId, { signOut: () => { replacementCalls += 1; }, rrId: "rr-signout-projection" } as Partial<PaneOwnerHandle>));
-  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBe(preBumpProjection));
   act(() => { probeRef.api!.signOut!({ preventDefault: () => {} } as unknown as React.MouseEvent<HTMLAnchorElement>); });
   expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1); // the ORIGINAL counter did not advance
   await waitFor(() => expect(replacementCalls).toBe(1));

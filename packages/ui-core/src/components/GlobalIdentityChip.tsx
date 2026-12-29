@@ -51,7 +51,10 @@ export function GlobalIdentityChip() {
   };
   return (
     <span className="kn-console-identity-chip">
-      {identity.name} ·{" "}
+      {/* The visible prefix reuses the canonical placeholder (user-identity's
+          "Unknown user") so an empty name never dangles the separator; the
+          email stays out of the visible text (PII posture). */}
+      {identity.name.trim() || "Unknown user"} ·{" "}
       <a href="/oauth2/sign_out" onClick={onSignOut} aria-label={`sign out as ${userIdentity}`}>
         Sign out
       </a>
