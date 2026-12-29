@@ -153,6 +153,7 @@ if [[ "$MODE_SUB" == "sar" ]]; then
       printf "{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"SubjectAccessReview\",\"status\":{\"allowed\":false,\"reason\":\"stub: denied\"}}" ;;
     err) echo "connection refused" >&2; exit 2 ;;
     malformed) printf "{\"apiVersion\":\"authorization.k8s.io/v1\",\"kind\":\"SubjectAccessReview\",\"status\":{}}" ;;
+    garbage) printf "this is not json" ;;
     *) echo "stub kubectl: unknown KCTL_SAR mode" >&2; exit 3 ;;
   esac
   exit 0
@@ -555,6 +556,8 @@ run_case "SAR error surfaces stderr" 1 "stderr: 'connection refused'" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=err KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 run_case "SAR malformed response" 1 "carries no boolean status.allowed" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=malformed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "SAR non-JSON response" 1 "carries no boolean status.allowed" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=garbage KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 11. Encoding survival: newlines and special characters (jq -Rsr slurps).
 {

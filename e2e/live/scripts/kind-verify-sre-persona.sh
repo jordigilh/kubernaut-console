@@ -214,9 +214,11 @@ check_tool_grant() {
     echo "::error::sre persona preflight: SubjectAccessReview create for ${tool} errored (exit ${create_status}, stderr: '$(cat "${SAR_STDERR_FILE}")') — a tool failure is a preflight failure, never a silent pass" >&2
     exit 1
   fi
-  # jq's `//` swallows boolean false — extract with a type guard so a
-  # denial is a denial, never a malformed-response error.
-  allowed="$(jq -r 'if (.status.allowed | type) == "boolean" then .status.allowed else empty end' <<<"${verdict}")"
+  # Extraction under set +e: a non-JSON verdict must fall to the named
+  # error branch, never crash raw under set -e.
+  set +e
+  allowed="$(jq -r 'if (.status.allowed | type) == "boolean" then .status.allowed else empty end' <<<"${verdict}" 2>/dev/null)"
+  set -e
   if [[ -z "${allowed}" ]]; then
     echo "::error::sre persona preflight: SubjectAccessReview response for ${tool} carries no boolean status.allowed (response: '${verdict}')" >&2
     exit 1
