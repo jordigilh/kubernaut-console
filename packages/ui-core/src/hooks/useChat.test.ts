@@ -2638,6 +2638,277 @@ describe("useChat", () => {
       // Turn 1's decision never crosses the re-arm: the fresh marker is PENDING.
       expect(lastAgent.approvalResolution).toBeUndefined();
     });
+
+    // #494 (C1): wire-identity approval rounds. Control objectives: AC-12
+    // (the approval journey stays completable — a stale round never
+    // resolves the fresh round's surface), SOC2 CC6.1 (decision-surface
+    // integrity — the stamped decision belongs to the armed round).
+    it("UT-CONSOLE-CHAT-065: a stale prior-round approval_request_resolved never stamps the fresh round's marker — rarUid keys the round", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      const approvalRequest = (rarUid: string) => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+            name: "rar-round",
+            rarUid,
+            armedAt: rarUid === "uid-1" ? "2026-06-11T15:40:00Z" : "2026-06-11T15:45:00Z",
+            confidence: 0.9,
+            confidenceLevel: "High",
+            reason: "Same-name re-arm across approval rounds",
+            requiredBy: new Date(Date.now() + 300_000).toISOString(),
+          }) }] },
+        },
+        metadata: { type: "approval_request" },
+      });
+      const resolution = (rarUid: string, decision: "Approved" | "Rejected") => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: {
+          state: "working",
+          message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+            name: "rar-round",
+            rarUid,
+            decision,
+            decidedBy: "reviewer@acme.com",
+          }) }] },
+        },
+        metadata: { type: "approval_request_resolved" },
+      });
+
+      // Stepwise emission: the discriminating state is BETWEEN events (the
+      // marker must be unstamped after the stale resolution lands, before
+      // the fresh one arrives) — a deliver-everything mock can't observe it.
+      let emit: ((event: unknown) => void) | undefined;
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        emit = opts.onEvent;
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+      expect(emit).toBeDefined();
+
+      const marker = () => result.current.messages.find((m) => m.approvalRef?.ref === "rar-round")!;
+
+      // Round 1 arms, then round 2 re-arms the SAME name in the same turn
+      // (a delete/recreate: new rarUid) — the current-turn marker carries
+      // round 2's identity (R3's uid-aware dedup overwrites it).
+      await act(async () => { emit!(approvalRequest("uid-1")); });
+      await act(async () => { emit!(approvalRequest("uid-2")); });
+      await waitFor(() => {
+        expect(result.current.messages.some((m) => m.approvalRef?.ref === "rar-round")).toBe(true);
+      });
+
+      // A late ROUND-1 resolution (the #475 dispatch-latency window, now
+      // wire-discriminated) must never stamp the round-2 marker (R4.3).
+      await act(async () => { emit!(resolution("uid-1", "Rejected")); });
+      expect(marker().approvalResolution).toBeUndefined();
+
+      // The round-2 resolution converges normally onto the same marker.
+      await act(async () => { emit!(resolution("uid-2", "Approved")); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBe("uid-2");
+    });
+
+    // #494 (C2): uid-match control — the abstention guard is not over-broad.
+    // Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-066: a resolution whose rarUid MATCHES the marker's stamps — the round-unchanged path", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      let emit: ((event: unknown) => void) | undefined;
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        emit = opts.onEvent;
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      const event = (type: string, payload: Record<string, unknown>) => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify(payload) }] } },
+        metadata: { type },
+      });
+
+      await act(async () => {
+        emit!(event("approval_request", { name: "rar-match", rarUid: "uid-1", armedAt: "2026-06-11T15:40:00Z", confidence: 0.9, confidenceLevel: "High", reason: "Same round", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      });
+      await act(async () => {
+        emit!(event("approval_request_resolved", { name: "rar-match", rarUid: "uid-1", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      });
+
+      const marker = result.current.messages.find((m) => m.approvalRef?.ref === "rar-match")!;
+      expect(marker.approvalResolution?.decision).toBe("Approved");
+      expect(marker.rarUid).toBe("uid-1");
+    });
+
+    // #494 (C3): the name-only fallback — a uid-carrying resolution stamps
+    // an uid-LESS marker (status-minted/restored class). Control objectives:
+    // AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-067: a uid-carrying resolution stamps a marker minted without a rarUid (pre-identity surface)", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      let emit: ((event: unknown) => void) | undefined;
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        emit = opts.onEvent;
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      const event = (type: string, payload: Record<string, unknown>) => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify(payload) }] } },
+        metadata: { type },
+      });
+
+      // The request artifact predates the wire identity: no rarUid fields.
+      await act(async () => {
+        emit!(event("approval_request", { name: "rar-legacy", confidence: 0.9, confidenceLevel: "High", reason: "Pre-identity marker", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      });
+      await act(async () => {
+        emit!(event("approval_request_resolved", { name: "rar-legacy", rarUid: "uid-9", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      });
+
+      const marker = result.current.messages.find((m) => m.approvalRef?.ref === "rar-legacy")!;
+      expect(marker.approvalResolution?.decision).toBe("Approved");
+    });
+
+    // #494 (C4): uid-aware turn-scoped dedup — same name + same uid is
+    // idempotent; same name + different uid is a fresh round (overwrite,
+    // resolution cleared). Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-068: a same-uid repeated request is idempotent; a different-uid request re-stamps the marker and clears the resolution", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      let emit: ((event: unknown) => void) | undefined;
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        emit = opts.onEvent;
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      const request = (rarUid: string) => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+          name: "rar-dedup", rarUid, confidence: 0.9, confidenceLevel: "High",
+          reason: "Dedup keying", requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] } },
+        metadata: { type: "approval_request" },
+      });
+      const resolution = (rarUid: string) => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+          name: "rar-dedup", rarUid, decision: "Approved", decidedBy: "reviewer@acme.com",
+        }) }] } },
+        metadata: { type: "approval_request_resolved" },
+      });
+
+      // Round 1 arms and resolves.
+      await act(async () => { emit!(request("uid-1")); });
+      await act(async () => { emit!(resolution("uid-1")); });
+      // A same-uid re-delivery of the request is idempotent: the marker
+      // keeps its resolution (no clear, no second marker).
+      await act(async () => { emit!(request("uid-1")); });
+      let markers = result.current.messages.filter((m) => m.approvalRef?.ref === "rar-dedup");
+      expect(markers).toHaveLength(1);
+      expect(markers[0].approvalResolution?.decision).toBe("Approved");
+
+      // A different-uid request (re-arm) re-stamps: fresh uid, PENDING.
+      await act(async () => { emit!(request("uid-2")); });
+      markers = result.current.messages.filter((m) => m.approvalRef?.ref === "rar-dedup");
+      expect(markers[0].rarUid).toBe("uid-2");
+      expect(markers[0].approvalResolution).toBeUndefined();
+    });
+
+    // #494 (C5): resolution-before-marker with uid — the fallback stamp
+    // carries the identity; a later same-uid request skips (idempotent), a
+    // different-uid request overwrites. Control objectives: AC-12, CC6.1.
+    it("UT-CONSOLE-CHAT-069: a uid-carrying resolution with no marker stamps marker+resolution+uid onto the turn message", async () => {
+      vi.useRealTimers();
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      const mockedStream = vi.mocked(streamFn);
+
+      let emit: ((event: unknown) => void) | undefined;
+      mockedStream.mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        emit = opts.onEvent;
+      });
+
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      const request = (rarUid?: string) => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+          name: "rar-early-uid", ...(rarUid ? { rarUid } : {}), confidence: 0.9, confidenceLevel: "High",
+          reason: "Early resolution", requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] } },
+        metadata: { type: "approval_request" },
+      });
+      const resolution = (rarUid: string) => ({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify({
+          name: "rar-early-uid", rarUid, decision: "Approved", decidedBy: "reviewer@acme.com",
+        }) }] } },
+        metadata: { type: "approval_request_resolved" },
+      });
+
+      // The resolution arrives before any request artifact — the fallback
+      // stamp mints the marker WITH the identity.
+      await act(async () => { emit!(resolution("uid-1")); });
+      const marker = () => result.current.messages.find((m) => m.approvalRef?.ref === "rar-early-uid")!;
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBe("uid-1");
+
+      // A later same-uid request is suppressed by the uid-aware dedup —
+      // the stamped resolution survives.
+      await act(async () => { emit!(request("uid-1")); });
+      expect(result.current.messages.filter((m) => m.approvalRef?.ref === "rar-early-uid")).toHaveLength(1);
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+
+      // A different-uid request is a fresh round: re-stamp, PENDING.
+      await act(async () => { emit!(request("uid-2")); });
+      expect(marker().rarUid).toBe("uid-2");
+      expect(marker().approvalResolution).toBeUndefined();
+    });
   });
 
   // kubernaut-console#90 (F-12): shape-validation guards for

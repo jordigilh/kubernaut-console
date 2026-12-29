@@ -2590,6 +2590,81 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
+  // #494 (C6): the ChatContainer :771 different-RAR rewrite clears the prior
+  // RAR's rarUid — without the clear, the stale uid survives under the new
+  // marker and useChat's uid-mismatch abstention misfires against the FRESH
+  // RAR's own resolution. Control objectives: AC-12, SOC2 CC6.1.
+  it("UT-CONSOLE-494-001: a different-RAR status-path read clears the prior RAR's rarUid — the new RAR's uid-carrying resolution stamps, never abstains", async () => {
+    let emit: ((event: unknown) => void) | undefined;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      // The turn message gets its rrId, then RAR A's SSE artifact mints the
+      // marker WITH wire identity (uid-a) onto it.
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-a", rarUid: "uid-a", armedAt: "2026-06-11T15:40:00Z",
+          confidence: 0.9, confidenceLevel: "High", reason: "Prior RAR",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] } },
+        metadata: { type: "approval_request" },
+      });
+      opts.onComplete?.();
+      emit = opts.onEvent;
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-b" });
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return Promise.resolve({
+          result: { content: [{ type: "text", text: JSON.stringify({
+            name: "rar-b", namespace: "kubernaut-system", review_token: `v1:${"aa".repeat(32)}`,
+            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
+            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
+          }) }] },
+        });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // B's status-path read lands; the :771 CR#6 rewrite converges B's marker
+    // onto the turn message that carried A's marker + uid-a.
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-b"));
+
+    // B's own resolution arrives on the SSE wire carrying B's identity — it
+    // must stamp the (now uid-less) marker via the name-only fallback, not
+    // abstain on a stale uid-a.
+    await act(async () => {
+      emit?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-b", rarUid: "uid-b", decision: "Approved", decidedBy: "reviewer@acme.com",
+        }) }] } },
+        metadata: { type: "approval_request_resolved" },
+      });
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+  });
+
   // A SAME-TOKEN re-arm — the card's
   // name:reviewToken key is unchanged, so the prior-round card INSTANCE
   // survives into the re-arm. The stale round's success must RELEASE the
