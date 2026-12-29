@@ -3993,6 +3993,10 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     raw.cappedGapFloor = "not-a-time";
     storage.setItem(keys.snapshot, JSON.stringify(raw));
     expect(store.load()!.cappedGapFloor).toBeUndefined();
+    // The unbounded sentinel round-trips (a floor-less gap's checkpoint).
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: content, draft: "", phase: undefined, cappedGapFloor: "unbounded" })).toBe(true);
+    expect(store.load()!.cappedGapFloor).toBe("unbounded");
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBe("unbounded");
   });
 });
 

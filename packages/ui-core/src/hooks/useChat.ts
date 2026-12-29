@@ -5,7 +5,7 @@ import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent, type SessionTranscriptRead } from "../console/session-transcript-read";
 import { compareRFC3339, compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
-import { CHAT_HISTORY_MAX_MESSAGES } from "../lib/chat-history-store";
+import { CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED } from "../lib/chat-history-store";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import {
@@ -2646,7 +2646,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // marker is the honest standing note and the checkpoint
           // retires.
           const checkpoint = cappedGapFloorRef.current;
-          if (checkpoint !== null && floor !== undefined && compareRFC3339(floor, checkpoint) > 0) {
+          if (checkpoint !== null && floor !== undefined && (checkpoint === CAPPED_GAP_FLOOR_UNBOUNDED || compareRFC3339(floor, checkpoint) > 0)) {
             setHistoryIncomplete(true);
             writeCappedGapFloor(null);
           }
@@ -2952,19 +2952,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // only guarantees they are >= the old floor — so the conservative
         // bound is the OLD FLOOR itself: any later stamp strictly past it
         // may bury unwalked content (a fetched-events-only boundary would
-        // silent-loss content between the two). A COMPLETED walk has no
+        // silent-loss content between the two). In PRE-CHANGE mode no
+        // floor exists at all: the un-walked interval is unbounded below,
+        // so the sentinel records it and the FIRST computed bridge floor
+        // converts. A COMPLETED walk has no
         // unwalked remainder: the exact boundary is the earliest FETCHED
         // withheld event's time (ordered is time-ascending; the withheld
         // set is the OLDEST part, so element 0 is the min). A later floor
         // STRICTLY past the bound buries the gap (the convert at the floor
         // computation above); a complete uncapped walk recovers it (the
-        // clear below). Pre-change + an un-walked remainder is the
-        // legacy-mode residual, noted on the review thread: no floor
-        // exists to bound the interval, so the fetched boundary
-        // understates it.
+        // clear below).
         if (tailCapped) {
-          if (finalResult.completeness === "truncated" && after !== undefined) {
-            writeCappedGapFloor(after); // conservative: the un-walked region is unbounded below the fetched pages
+          if (finalResult.completeness === "truncated") {
+            writeCappedGapFloor(after !== undefined ? after : CAPPED_GAP_FLOOR_UNBOUNDED);
           } else {
             const withheld = unknownOutside.slice(0, unknownOutside.length - appendBudget);
             const boundary = withheld[0]?.time;
@@ -2976,13 +2976,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // checkpoint would fire a permanent FALSE marker on the next
           // floor advance, so it retires.
           writeCappedGapFloor(null);
-        } else if (walkFailed && finalResult.completeness === "truncated" && after !== undefined && unknownOutside.length === 0) {
+        } else if (walkFailed && finalResult.completeness === "truncated" && unknownOutside.length === 0) {
           // The zero-delta sibling: a failed walk that merged NOTHING set
           // no marker (nothing was buried in-mount), but the un-walked
           // remainder below the truncated exit is exposed to the SAME
           // later-stamp burial — arm the conservative checkpoint so the
           // next mount's convert covers it.
-          writeCappedGapFloor(after);
+          writeCappedGapFloor(after !== undefined ? after : CAPPED_GAP_FLOOR_UNBOUNDED);
         }
         // A failed walk's retained stamps bury the
         // un-walked remainder below the next floor; the marker is the

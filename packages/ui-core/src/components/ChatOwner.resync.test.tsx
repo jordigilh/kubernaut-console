@@ -4,7 +4,7 @@ import * as Chat from "./ChatContainer";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
-import { deriveChatHistoryKeys, CHAT_HISTORY_MAX_BYTES, CHAT_HISTORY_MAX_MESSAGES, type ChatHistoryScope } from "../lib/chat-history-store";
+import { deriveChatHistoryKeys, CHAT_HISTORY_MAX_BYTES, CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED, type ChatHistoryScope } from "../lib/chat-history-store";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
 import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT, SESSION_EVENTS_PATH } from "../console/session-transcript-read";
 import { RESYNC_TAIL_RETRY, RESYNC_WALK_MAX_PAGES } from "../hooks/useChat";
@@ -1570,25 +1570,27 @@ it("IT-CONSOLE-466-012: the zero-budget mount persists the checkpoint with no me
   expect(rawB.historyIncomplete).toBeUndefined();
 }, 20000);
 
-it("IT-CONSOLE-466-013: a pre-change capped gap records the real boundary (no floor needed); a later bridge stamp past it converts", async () => {
+it("IT-CONSOLE-466-013: a pre-change capped gap records the UNBOUNDED sentinel (no floor exists); the first bridge floor converts — even one below the fetched boundary", async () => {
   // Pre-change: no bridge stamp on the snapshot, so `after` is undefined —
-  // but the
-  // withheld events' times are known: the checkpoint carries the REAL
-  // boundary, not a null.
+  // and the walk stops at the budget shortcut with the page STILL
+  // TRUNCATED: un-walked pages remain below, their times UNBOUNDED (no
+  // floor ever filtered them). The checkpoint is the sentinel; ANY later
+  // bridge floor may exclude the interval, so the first one converts.
   await seedCappedTailScenarioPreChange(CHAT_HISTORY_MAX_MESSAGES - 10, 30, "pch");
   const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("pch tail turn 29")).toBeInTheDocument());
   await settleResync();
   const rawA = await readRawPersistedSnapshot();
-  expect(rawA.cappedGapFloor).toBe(monotonicTime(0, 10)); // the real boundary
+  expect(rawA.cappedGapFloor).toBe(CAPPED_GAP_FLOOR_UNBOUNDED); // the unbounded sentinel
   expect(rawA.historyIncomplete).toBeUndefined(); // cap-only: no marker
   first.unmount();
-  // A bridge stamp at 11:00 — past the boundary — makes the snapshot exact;
-  // the floor excludes the interval: convert.
+  // The named regression: a bridge stamp at 09:30 — BELOW the fetched
+  // withheld boundary (10:00) — still converts: the un-walked region is
+  // unbounded below, so even this floor may exclude it.
   const keys13 = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!keys13) throw new Error("key derivation unavailable in test environment");
   const stamped = JSON.parse(String(localStorage.getItem(keys13.snapshot))) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
-  stamped.messages.push({ id: "m-br-11", role: "agent", text: "bridge stamp", timestamp: 999, serverMessageId: "mid-br-11", serverTime: "2026-12-21T11:00:00Z" });
+  stamped.messages.push({ id: "m-br-0930", role: "agent", text: "early bridge stamp", timestamp: 998, serverMessageId: "mid-br-0930", serverTime: "2026-12-21T09:30:00Z" });
   stamped.stitchingProvenance = "bridge";
   localStorage.setItem(keys13.snapshot, JSON.stringify(stamped));
   fetchMock.mockClear();
@@ -1597,8 +1599,41 @@ it("IT-CONSOLE-466-013: a pre-change capped gap records the real boundary (no fl
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   const rawB = await readRawPersistedSnapshot();
-  expect(rawB.historyIncomplete).toBe(true); // the first bridge floor past the boundary converted
+  expect(rawB.historyIncomplete).toBe(true); // the first bridge floor converted the unbounded gap
   expect(rawB.cappedGapFloor).toBeUndefined();
+}, 20000);
+
+it("IT-CONSOLE-466-013c: a pre-change COMPLETED walk's capped exit keeps the EXACT fetched boundary — a stamp below it does not convert", async () => {
+  // The discriminator for the sentinel: a COMPLETE page whose unknown
+  // count exceeds the budget caps with NO un-walked remainder — the
+  // checkpoint is the earliest FETCHED withheld event (10:00:00 exactly),
+  // so a 09:30 bridge stamp (below every withheld event) buries nothing.
+  await seedCappedTailScenarioPreChange(CHAT_HISTORY_MAX_MESSAGES - 10, 30, "pcx");
+  const exactTail = Array.from({ length: 30 }, (_, i) => apiEvent({
+    message_id: `mid-pcx-${i}`, time: monotonicTime(i, 10), text: `pcx tail turn ${i}`,
+  }));
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "complete", events: exactTail }))));
+  const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("pcx tail turn 29")).toBeInTheDocument());
+  await settleResync();
+  const rawA = await readRawPersistedSnapshot();
+  expect(rawA.cappedGapFloor).toBe(monotonicTime(0, 10)); // the EXACT fetched boundary
+  expect(rawA.historyIncomplete).toBeUndefined();
+  first.unmount();
+  const keys13c = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys13c) throw new Error("key derivation unavailable in test environment");
+  const stamped = JSON.parse(String(localStorage.getItem(keys13c.snapshot))) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
+  stamped.messages.push({ id: "m-pcx-0930", role: "agent", text: "pcx early stamp", timestamp: 998, serverMessageId: "mid-pcx-0930", serverTime: "2026-12-21T09:30:00Z" });
+  stamped.stitchingProvenance = "bridge";
+  localStorage.setItem(keys13c.snapshot, JSON.stringify(stamped));
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await settleResync();
+  const rawB = await readRawPersistedSnapshot();
+  expect(rawB.historyIncomplete).toBeUndefined(); // every withheld event is at 10:00 — still re-fetchable at 09:30
+  expect(rawB.cappedGapFloor).toBe(monotonicTime(0, 10)); // the exact boundary stands
 }, 20000);
 
 it("IT-CONSOLE-466-013b: a pre-change failed walk with unknown content sets the marker — the no-floor arm of the burial gate", async () => {

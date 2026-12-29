@@ -30,6 +30,14 @@ export const CHAT_HISTORY_TOMBSTONE_KEY = "kubernaut-console-history-logout"; //
 
 export const CHAT_HISTORY_VERSION = 1;
 export const CHAT_HISTORY_MAX_MESSAGES = 200;
+/**
+ * The checkpoint value for a gap whose lower bound is UNKNOWN: a
+ * pre-change (legacy, floor-less) walk that ended truncated left un-walked
+ * pages below whose times are unbounded — no `after` floor exists to bound
+ * them. Converts on the FIRST computed bridge floor (any floor may exclude
+ * the interval). Distinct from every RFC3339 value by construction.
+ */
+export const CAPPED_GAP_FLOOR_UNBOUNDED = "unbounded";
 export const CHAT_HISTORY_MAX_BYTES = 256 * 1024;
 export const CHAT_HISTORY_TTL_MS = 24 * 60 * 60 * 1000;
 const TOMBSTONE_MAX_ENTRIES = 16;
@@ -326,9 +334,12 @@ export interface RestoredChatHistory {
   /**
    * The recoverable-gap checkpoint: the earliest time among the tail events
    * the eviction guard's cap WITHHELD (they stay re-fetchable while the
-   * read floor does not pass it). Sanitized at projection — a non-RFC3339
-   * stored value drops (field-level, like the marker above; never rejects
-   * the snapshot).
+   * read floor does not pass it), or the unbounded sentinel when the gap's
+   * lower bound is unknown (a floor-less pre-change walk that ended
+   * truncated — the un-walked region converts on the first bridge floor).
+   * Sanitized at projection — a non-RFC3339, non-sentinel stored value
+   * drops (field-level, like the marker above; never rejects the
+   * snapshot).
    */
   cappedGapFloor?: string;
   /**
@@ -1682,7 +1693,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     // rather than rejecting the snapshot (unlike the stitching stamp, it
     // decides no mode).
     historyIncomplete: snapshot.historyIncomplete === true ? true : undefined,
-    cappedGapFloor: typeof snapshot.cappedGapFloor === "string" && isValidRFC3339Timestamp(snapshot.cappedGapFloor) ? snapshot.cappedGapFloor : undefined,
+    cappedGapFloor: typeof snapshot.cappedGapFloor === "string" && (isValidRFC3339Timestamp(snapshot.cappedGapFloor) || snapshot.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED) ? snapshot.cappedGapFloor : undefined,
   };
 }
 
@@ -2341,7 +2352,7 @@ export function createChatHistoryStore(options: {
       const carryable = readCarryableSnapshot(persistedConversationId);
       if (abandonmentCancelledRrIds === undefined) abandonmentCancelledRrIds = carriedIdsFrom(carryable);
       if (resolvedHistoryIncomplete === undefined) resolvedHistoryIncomplete = (carryable?.historyIncomplete === true) ? true : false;
-      if (resolvedCappedGapFloor === undefined) resolvedCappedGapFloor = typeof carryable?.cappedGapFloor === "string" && isValidRFC3339Timestamp(carryable.cappedGapFloor) ? carryable.cappedGapFloor : null;
+      if (resolvedCappedGapFloor === undefined) resolvedCappedGapFloor = typeof carryable?.cappedGapFloor === "string" && (isValidRFC3339Timestamp(carryable.cappedGapFloor) || carryable.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED) ? carryable.cappedGapFloor : null;
     }
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
