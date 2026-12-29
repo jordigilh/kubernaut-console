@@ -47,3 +47,4 @@ __pycache__/
 .zvec-grep/
 .opencodereview/
 tsconfig.tsbuildinfo
+operator-tar/

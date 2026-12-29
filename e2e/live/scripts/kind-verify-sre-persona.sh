@@ -9,10 +9,14 @@
 #      kubernaut-apifrontend (the console client has directAccessGrants
 #      disabled — #459).
 #   2. The token's groups claim carries sre (whole-element bare name, #465).
-#   3. can-i answers yes for every consumed tool, on a bearer-only
-#      kubeconfig (#459); all probes run, the complete denied set is
-#      reported; Unauthorized = upstream OIDC gap, fail-closed.
-#   4. whoami positively attributes the probes to the sre persona.
+#   3. whoami authenticates the token on a bearer-only kubeconfig (#459)
+#      and attributes it to the sre persona; Unauthorized = upstream OIDC
+#      gap, fail-closed.
+#   4. Every consumed tool is probed via SubjectAccessReview — the same
+#      object the backend's SAR checker creates (pkg/apifrontend/auth/sar.go),
+#      with user/groups from the JWT: the real enforcement path, immune to
+#      the local lane's missing apiserver --oidc-groups-claim (#489 live
+#      receipt). All probes run; the complete denied set is reported.
 #
 # Usage:
 #   LIVE_E2E_KEYCLOAK_USERNAME=<user> LIVE_E2E_KEYCLOAK_PASSWORD=<pass> \
@@ -112,16 +116,18 @@ if ! jq -e --arg g "sre" 'type == "array" and (index($g) != null)' <<<"${GROUPS_
 fi
 echo "✅ token carries sre"
 
-# 3. Tool grants on a bearer-only kubeconfig: a cert-bearing config shadows
-#    --token and authenticates as its client cert (#459).
+# 3. Token authenticity + attribution on a bearer-only kubeconfig: a
+#    cert-bearing config shadows --token and authenticates as its client
+#    cert (#459). Runs BEFORE the SAR probes — SAR carries the JWT-parsed
+#    identity, so only this check proves the token itself authenticates.
 BEARER_KUBECONFIG="$(mktemp "${TMPDIR:-/tmp}/sre-persona-bearer-kubeconfig.XXXXXX")"
 BUILD_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/sre-persona-build-stderr.XXXXXX")"
-CAN_I_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/sre-persona-cani-stderr.XXXXXX")"
+SAR_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/sre-persona-sar-stderr.XXXXXX")"
 WHOAMI_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/sre-persona-whoami-stderr.XXXXXX")"
-trap 'rm -f "${BEARER_KUBECONFIG}" "${BUILD_STDERR_FILE}" "${CAN_I_STDERR_FILE}" "${WHOAMI_STDERR_FILE}"' EXIT
+trap 'rm -f "${BEARER_KUBECONFIG}" "${BUILD_STDERR_FILE}" "${SAR_STDERR_FILE}" "${WHOAMI_STDERR_FILE}"' EXIT
 
 upstream_gap_error() {
-  echo "::error::sre persona preflight: the hub cannot authenticate the sre persona's token (Unauthorized) — most likely the demo lane's kind apiserver carries no OIDC authenticator or the token's aud lost kubernaut-console (upstream kubernaut demo-lane OIDC + audience wiring); any authentication rejection fails closed here" >&2
+  echo "::error::sre persona preflight: the hub cannot authenticate the sre persona's token (Unauthorized) — most likely the demo lane's kind apiserver carries no OIDC authenticator or the token's aud lost the apiserver client (upstream kubernaut demo-lane OIDC + audience wiring); any authentication rejection fails closed here" >&2
   exit 1
 }
 
@@ -145,43 +151,14 @@ build_bearer_kubeconfig() {
   fi
   : > "${BUILD_STDERR_FILE}"
   if ! jq -er '.clusters[0].cluster.server // empty' "${BEARER_KUBECONFIG}" >/dev/null 2>>"${BUILD_STDERR_FILE}"; then
-    echo "::error::sre persona preflight: the built bearer-only kubeconfig carries no cluster server (sanity check; stderr: '$(cat "${BUILD_STDERR_FILE}")') — cannot probe the tool grants" >&2
+    echo "::error::sre persona preflight: the built bearer-only kubeconfig carries no cluster server (sanity check; stderr: '$(cat "${BUILD_STDERR_FILE}")') — cannot authenticate the persona" >&2
     exit 1
   fi
 }
 build_bearer_kubeconfig
 
-# Probe ALL tools, report the complete denied set before failing (the
-# kind-preflight complete-failure-set precedent). can-i prints "no" with
-# exit 1, so stdout is the contract; a tool error fails the preflight
-# immediately; Unauthorized fails closed before whoami is ever reached.
-DENIED_TOOLS=()
-for tool in "${REQUIRED_TOOLS[@]}"; do
-  set +e
-  ANSWER="$(KUBECONFIG="${BEARER_KUBECONFIG}" kubectl --request-timeout=30s auth can-i "use" "tools.kubernaut.ai/${tool}" \
-    --token="${ACCESS_TOKEN}" 2>"${CAN_I_STDERR_FILE}")"
-  set -e
-  case "${ANSWER}" in
-    yes)
-      echo "✅ ${tool} granted for the sre persona"
-      ;;
-    no)
-      DENIED_TOOLS+=("${tool}")
-      ;;
-    *)
-      is_unauthorized_shaped "$(cat "${CAN_I_STDERR_FILE}")" && upstream_gap_error
-      echo "::error::sre persona preflight: can-i probe for ${tool} errored (answer: '${ANSWER}', stderr: '$(cat "${CAN_I_STDERR_FILE}")') — a tool failure is a preflight failure, never a silent pass" >&2
-      exit 1
-      ;;
-  esac
-done
-if [[ "${#DENIED_TOOLS[@]}" -gt 0 ]]; then
-  echo "::error::sre persona preflight: the sre persona is denied ${#DENIED_TOOLS[@]} of ${#REQUIRED_TOOLS[@]} consumed tools: ${DENIED_TOOLS[*]} — SAR denied the use of these tools.kubernaut.ai resourceNames; re-verify live RBAC (kubectl get clusterrole kubernaut-system-tool-sre -o jsonpath='{.rules[*].resourceNames}') before re-filing against kubernaut#1869 / kubernaut-operator#278 (#489)" >&2
-  exit 1
-fi
-
-# 4. Positive attribution: bare username, or one prefix segment with no
-#    further ':' or '/' (the family's OIDC wiring emits keycloak:<user>).
+# Positive attribution: bare username, or one prefix segment with no
+# further ':' or '/' (the family's OIDC wiring emits keycloak:<user>).
 set +e
 WHOAMI_OUT="$(KUBECONFIG="${BEARER_KUBECONFIG}" kubectl --request-timeout=30s auth whoami --token="${ACCESS_TOKEN}" -o json 2>"${WHOAMI_STDERR_FILE}")"
 WHOAMI_CODE=$?
@@ -194,7 +171,7 @@ if [[ "${WHOAMI_CODE}" -ne 0 ]]; then
 fi
 : > "${WHOAMI_STDERR_FILE}"
 WHOAMI_USER="$(jq -er '.status.userInfo.username // empty' <<<"${WHOAMI_OUT}" 2>>"${WHOAMI_STDERR_FILE}")" || {
-  echo "::error::sre persona preflight: whoami payload carries no username (payload: '${WHOAMI_OUT}', stderr: '$(cat "${WHOAMI_STDERR_FILE}")') — the grants cannot be attributed, never assumed" >&2
+  echo "::error::sre persona preflight: whoami payload carries no username (payload: '${WHOAMI_OUT}', stderr: '$(cat "${WHOAMI_STDERR_FILE}")') — the persona cannot be attributed, never assumed" >&2
   exit 1
 }
 is_attributed() {
@@ -207,9 +184,58 @@ is_attributed() {
   esac
   [[ -n "$pre" && "$pre" != *:* && "$pre" != */* ]]
 }
-if is_attributed "${WHOAMI_USER}" "${SRE_USERNAME}"; then
-  echo "✅ sre persona holds all ${#REQUIRED_TOOLS[@]} consumed tool grants — attributed as ${WHOAMI_USER} — the journey can run"
-else
-  echo "::error::sre persona preflight: the tool grants are not positively attributable to the sre persona (whoami username: '${WHOAMI_USER}', expected: '${SRE_USERNAME}' bare or under a single prefix segment with no further ':' or '/') — a grant set from any other identity must not pass the preflight" >&2
+if ! is_attributed "${WHOAMI_USER}" "${SRE_USERNAME}"; then
+  echo "::error::sre persona preflight: the token is not positively attributable to the sre persona (whoami username: '${WHOAMI_USER}', expected: '${SRE_USERNAME}' bare or under a single prefix segment with no further ':' or '/') — a token from any other identity must not pass the preflight" >&2
   exit 1
 fi
+
+# 4. Tool grants via SubjectAccessReview — the same object the backend's
+#    SAR checker creates (pkg/apifrontend/auth/sar.go): user and groups come
+#    from the JWT, so the probe measures the real enforcement path and is
+#    immune to the local lane's missing apiserver --oidc-groups-claim
+#    (#489 live receipt: direct can-i --token loses the sre group).
+JWT_USERNAME="$(jq -er '.preferred_username // empty' <<<"${JWT_PAYLOAD}")" || {
+  echo "::error::sre persona preflight: token carries no preferred_username claim — cannot build the SAR identity" >&2
+  exit 1
+}
+JWT_GROUPS_JSON="$(jq -c '.groups // []' <<<"${JWT_PAYLOAD}")"
+
+check_tool_grant() {
+  local tool="$1" sar_json verdict allowed
+  sar_json="$(jq -nc --arg user "${JWT_USERNAME}" --argjson groups "${JWT_GROUPS_JSON}" --arg name "${tool}" \
+    '{apiVersion:"authorization.k8s.io/v1",kind:"SubjectAccessReview",
+      spec:{user:$user,groups:$groups,
+        resourceAttributes:{verb:"use",group:"kubernaut.ai",resource:"tools",name:$name}}}')"
+  set +e
+  verdict="$(KUBECONFIG="${HUB_KUBECONFIG}" kubectl --request-timeout=30s create -o json -f - <<<"${sar_json}" 2>"${SAR_STDERR_FILE}")"
+  local create_status=$?
+  set -e
+  if [[ "${create_status}" -ne 0 ]]; then
+    echo "::error::sre persona preflight: SubjectAccessReview create for ${tool} errored (exit ${create_status}, stderr: '$(cat "${SAR_STDERR_FILE}")') — a tool failure is a preflight failure, never a silent pass" >&2
+    exit 1
+  fi
+  # jq's `//` swallows boolean false — extract with a type guard so a
+  # denial is a denial, never a malformed-response error.
+  allowed="$(jq -r 'if (.status.allowed | type) == "boolean" then .status.allowed else empty end' <<<"${verdict}")"
+  if [[ -z "${allowed}" ]]; then
+    echo "::error::sre persona preflight: SubjectAccessReview response for ${tool} carries no boolean status.allowed (response: '${verdict}')" >&2
+    exit 1
+  fi
+  [[ "${allowed}" == "true" ]]
+}
+
+# Probe ALL tools and report the complete denied set before failing (the
+# kind-preflight complete-failure-set precedent).
+DENIED_TOOLS=()
+for tool in "${REQUIRED_TOOLS[@]}"; do
+  if check_tool_grant "${tool}"; then
+    echo "✅ ${tool} granted for the sre persona"
+  else
+    DENIED_TOOLS+=("${tool}")
+  fi
+done
+if [[ "${#DENIED_TOOLS[@]}" -gt 0 ]]; then
+  echo "::error::sre persona preflight: the sre persona is denied ${#DENIED_TOOLS[@]} of ${#REQUIRED_TOOLS[@]} consumed tools: ${DENIED_TOOLS[*]} — SAR denied the use of these tools.kubernaut.ai resourceNames; re-verify live RBAC (kubectl get clusterrole kubernaut-tool-sre -o jsonpath='{.rules[*].resourceNames}') before re-filing against kubernaut#1869 / kubernaut-operator#278 (#489)" >&2
+  exit 1
+fi
+echo "✅ sre persona holds all ${#REQUIRED_TOOLS[@]} consumed tool grants — attributed as ${WHOAMI_USER} — the journey can run"

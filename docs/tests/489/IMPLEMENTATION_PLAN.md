@@ -46,22 +46,25 @@ instead of hours of opaque 300s suite timeouts.
    the #465 slashed-group lesson). The expected literal is pinned by the fixture: group
    `/sre` + the realm mapper's `full.path:false` emits the bare name `sre`. Missing group
    → fail naming realm drift.
-3. **R3 — tool grants**: `kubectl auth can-i use tools.kubernaut.ai/<tool>` must answer
-   `yes` for every tool the live suite consumes as the sre persona, probed via a
-   bearer-only kubeconfig (the #459 cert-shadowing lesson). `can-i` prints `no` with exit
-   1, so each probe runs under `set +e` with captured stdout/stderr (`can-i` stdout is the
-   contract — the deny script's own lesson). The loop probes ALL tools and reports the
-   complete denied set before failing (kind-preflight's report-the-complete-failure-set
-   precedent), so one run names every drifted grant, not just the first. Any tool error /
-   Unauthorized → fail-closed with the same taxonomy as the deny script, never a silent
-   pass. SAR aggregates across all bound roles, so the assertion is "some role grants the
-   sre persona this tool" — it does not pin which role.
-4. **R4 — positive attribution**: the probe identity is positively attributed via
-   `kubectl auth whoami` (bare username or single prefix segment), so a `yes` from any
-   other identity (e.g. kubeconfig client cert) cannot pass the gate. Attribution runs
-   once, after the tool loop, so an unauthenticatable token is caught by the first can-i
-   probe's Unauthorized branch with whoami never reached (the deny harness's ordering
-   pin).
+3. **R3 — tool grants (amended after live validation, #489)**: probed via
+   **SubjectAccessReview**, the same object the backend's SAR checker creates
+   (`pkg/apifrontend/auth/sar.go`): `user` and `groups` are parsed from the JWT,
+   `resourceAttributes` = `{verb: use, group: kubernaut.ai, resource: tools,
+   name: <tool>}`, evaluated with the hub kubeconfig. This measures the REAL
+   enforcement path and is immune to the local demo lane's missing apiserver
+   `--oidc-groups-claim` (live receipt: kubernaut#2954 wired issuer/CA/client-id/
+   username claim on the local lane but omitted the groups claim — direct
+   `can-i --token` loses the sre group and denies everything, while the SAR path
+   allows; the fleet lane sets the flag at `fleet_e2e.go:3780`). All tools are
+   probed and the complete denied set reported before failing (kind-preflight's
+   complete-failure-set precedent). Any SAR create error → fail-closed. SAR
+   aggregates across every bound role, so a pass asserts "some role grants this
+   persona the tool".
+4. **R4 — positive attribution**: the token's authenticity is verified via
+   `kubectl auth whoami` on a BEARER-ONLY kubeconfig (#459: a cert-bearing
+   kubeconfig shadows --token), requiring the bare username or a single
+   prefix segment — so a token the apiserver cannot authenticate never reaches
+   the SAR probes.
 5. **R5 — tool list**: the verified set is enumerated from the live specs' sre-persona
    MCP tool surface and pinned in one place in the script:
    `kubernaut_investigate`, `kubernaut_investigate_alert`, `kubernaut_discover_workflows`,
@@ -88,8 +91,10 @@ instead of hours of opaque 300s suite timeouts.
 
 - New `e2e/live/scripts/kind-verify-sre-persona.sh` — sibling of
   `kind-verify-deny-persona.sh`, reusing its shape: token fetch → JWT group check →
-  bearer-only kubeconfig build (keep server+CA, strip credentials) → per-tool can-i loop
-  (`set +e` per probe, probe-all-and-report) → whoami attribution. Failure taxonomy
+  bearer-only kubeconfig build (keep server+CA, strip credentials) → whoami authenticity +
+  attribution → per-tool SubjectAccessReview loop (`set +e` per probe, probe-all-and-report).
+  The SAR mirrors `pkg/apifrontend/auth/sar.go` exactly: `{user, groups}` from the JWT,
+  `{use, kubernaut.ai/tools, <tool>}`, created with the hub kubeconfig. Failure taxonomy
   mirrors the deny script's: realm drift / upstream OIDC gap (Unauthorized-shaped) / tool
   error / denied tool — each its own message. A comment pins the token-audience
   expectation: the fixture's `kubernaut-apifrontend-audience` scope keeps
