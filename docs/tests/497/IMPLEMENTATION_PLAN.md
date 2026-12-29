@@ -12,14 +12,14 @@ non-string passes the cast at runtime: template interpolation renders
 `[object Object]`, `new Date(object)` stamps NaN, and JSX-rendered fields
 reach the React-child crash class (#473's family).
 
-## Preflight receipts (current HEAD d8eebe96, branch fix/497-wire-cast-sweep)
+## Preflight receipts (HEAD 15064351 = d8eebe96 + merge of main @ d16a5940, PR #499 merged; sites re-verified at the merged HEAD)
 
 ### Live blind casts — in scope
 
 | Site (current lines) | Cast | Feeds |
 |---|---|---|
-| `ChatContainer.tsx:267-279` | `statusMetadata?.{alert_name,signal_name,namespace,target_namespace,target,resource,cluster_id} as string \| undefined` (7 casts) | chat-surface display fields |
-| `ChatContainer.tsx:877-879` | `meta.{kind,target,resource,alert_name,signal_name}` → `buildDeferredContext` target/resource/alert_name | next-session deferred context |
+| `ChatContainer.tsx:269-281` | `statusMetadata?.{alert_name,signal_name,namespace,target_namespace,target,resource,cluster_id} as string \| undefined` (7 casts) | chat-surface display fields |
+| `ChatContainer.tsx:882-884` | `meta.{kind,target,resource,alert_name,signal_name}` → `buildDeferredContext` target/resource/alert_name | next-session deferred context |
 | `useChat.ts:1832-1834` | `event.metadata.{alert_name,namespace,cluster_id} as string` → `rrUpdate` | typed `ChatMessage` fields |
 | `useChat.ts:1837-1838` | `event.metadata.{kind,target}` → `formatResourceDisplay` | `ChatMessage.resource` |
 | `useChat.ts:1857` | `phaseMap[event.metadata.phase as string]` | `ChatMessage.phase` |
@@ -53,12 +53,10 @@ class cannot fire there. Churn-free by line-level economy.
 
 - R1 (REUSE): consume `asNullableString` from
   `packages/ui-core/src/lib/wire-string.ts` — the validator the issue
-  names. **Dependency note (owner decision):** `wire-string.ts` exists
-  only on open PR #499 (unmerged at d8eebe96). This branch carries the
-  file VERBATIM from pr-499 (identical content, no new validator
-  invented); whichever PR merges first, the other reconciles to the same
-  bytes. Alternative rejected: per-file private helper (duplicates the
-  validator, contradicts the issue's REUSE directive).
+  names. **Post-merge note:** PR #499 merged (d16a5940) BEFORE
+  ratification, so `wire-string.ts` now ships on main and this branch
+  imports it directly — the original "carry the file verbatim from
+  pr-499" decision is resolved by the merge (superseded, no action).
 - R2: every in-scope site normalizes — a truthy non-string AND an empty
   string abstain to the field's default/undefined spelling. `a2a-client`
   abstains `detail` to `""` (its standing falsy spelling); the
@@ -74,9 +72,8 @@ class cannot fire there. Churn-free by line-level economy.
     payload cast), `:1981-1988` (verification_step step/detail),
     `:2126-2134` (decision options mapping), `:1745`/`:1863`
     (`swRaw as string | number`).
-  - `ChatContainer.tsx:668/:938/:1514` (`approval_request_name`) are
-    #499's territory (already normalized on pr-499) — excluded to avoid
-    colliding with that open PR.
+  - `ChatContainer.tsx` `approval_request_name` casts are GONE — #499
+    merged and normalized them; verified absent at the merged HEAD.
 
 ## Acceptance cells
 
@@ -131,5 +128,6 @@ push only at zero actionable items.
 
 - R4's follow-up issue holds the out-of-table siblings (decline-first,
   receipted).
-- `wire-string.ts` provenance: carried verbatim from pr-499; if #499
-  merges first this PR's copy is byte-identical at rebase.
+- Merge note: d16a5940 (PR #499) merged into this branch pre-ratification;
+  all in-scope sites re-verified unchanged (ChatContainer sites shifted
+  +2 lines). No `wire-string.ts` carry needed — it ships on main.
