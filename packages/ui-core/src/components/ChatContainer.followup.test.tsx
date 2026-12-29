@@ -744,6 +744,38 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     cleanup();
   });
 
+  // Shared driver for the refusal-ladder cells: arms the follow-up
+  // transport with the given typed refusal, drives to terminal, asks the
+  // question, and pins the rendered prose plus the composer-stays-enabled
+  // epilogue (AC-6) — the cells supply only the payload and the
+  // expected/forbidden prose pair.
+  async function driveRefusedFollowup(answer: Record<string, unknown>, expectVisible: RegExp, expectAbsent?: RegExp): Promise<void> {
+    const transport = followupTransport();
+    transport.setAnswer({ rr_id: "rr-test-001", refused: true, ...answer });
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "can you restart prod?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(screen.getByText(expectVisible)).toBeVisible());
+    if (expectAbsent) expect(screen.queryByText(expectAbsent)).toBeNull();
+    // The composer stays enabled for the next question (AC-6 parity).
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "what did you check?" } });
+    });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  }
+
   it("refused:true + refusal_reason renders verbatim (AC-6)", async () => {
     const transport = followupTransport();
     transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "the question is outside the recorded as-of-terminal context" });
@@ -776,31 +808,11 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
   // with the audit transcript's refusalReasonEmptyOnRecord arm.
   // FedRAMP AU-2/AU-3, SI-10; ASVS V5.1.
   it("UT-CONSOLE-480-002: refused:true + refusal_reason \"\" renders the empty-on-the-record prose, not the out-of-context name", async () => {
-    const transport = followupTransport();
-    transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "" });
-    vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_request, opts) => {
-      emitTerminalInvestigation(opts);
-    });
-
-    renderChat();
-    await driveToTerminal();
-    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
-
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "can you restart prod?" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await waitFor(() => expect(screen.getByText(/Refused: the refusal reason is empty on the record\./)).toBeVisible());
-    // The out-of-context fallback prose must NOT render for the empty reason.
-    expect(screen.queryByText(/Refused: the question is outside the recorded as-of-terminal context/)).toBeNull();
-    // The composer stays enabled for the next question (AC-6 parity).
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "what did you check?" } });
-    });
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    await driveRefusedFollowup(
+      { refusal_reason: "" },
+      /Refused: the refusal reason is empty on the record\./,
+      /Refused: the question is outside the recorded as-of-terminal context/,
+    );
   });
 
   // UT-CONSOLE-480-003: the ladder's absent arm — refused:true with
@@ -808,31 +820,11 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
   // renders the out-of-context fallback. Pins the three-way boundary so the
   // naming arm cannot swallow the fallback arm. FedRAMP SI-10.
   it("UT-CONSOLE-480-003: refused:true with refusal_reason absent renders the out-of-context fallback (absent ≠ empty)", async () => {
-    const transport = followupTransport();
-    transport.setAnswer({ rr_id: "rr-test-001", refused: true });
-    vi.stubGlobal("fetch", transport.fetchMock);
-    mockStreamA2A.mockImplementation(async (_request, opts) => {
-      emitTerminalInvestigation(opts);
-    });
-
-    renderChat();
-    await driveToTerminal();
-    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
-
-    const input = screen.getByRole("textbox", { name: /type your message/i });
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "can you restart prod?" } });
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await waitFor(() => expect(screen.getByText(/Refused: the question is outside the recorded as-of-terminal context/)).toBeVisible());
-    // The empty-on-record prose must NOT render for an absent reason.
-    expect(screen.queryByText(/Refused: the refusal reason is empty on the record\./)).toBeNull();
-    // The composer stays enabled for the next question (AC-6 parity).
-    await act(async () => {
-      fireEvent.change(input, { target: { value: "what did you check?" } });
-    });
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    await driveRefusedFollowup(
+      {},
+      /Refused: the question is outside the recorded as-of-terminal context/,
+      /Refused: the refusal reason is empty on the record\./,
+    );
   });
 
   it("the typed lifetime_cap_expired reaper refusal renders verbatim and the composer stays enabled (both reaper arms pinned)", async () => {
