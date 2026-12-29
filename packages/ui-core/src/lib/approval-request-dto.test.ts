@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { toApprovalRequest } from "./approval-request-dto";
+import { asNullableString } from "./approval-live";
 
 // Control objectives: OWASP ASVS V5.1 — the
 // kubernaut_get_approval_request payload is UNTRUSTED input and every
@@ -141,9 +142,13 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     // deadline, never a NaN countdown (asDeadline's finite-parse guard).
     const garbage = toApprovalRequest({ requiredBy: "garbage" }, "rar-1");
     expect(garbage.requiredBy).not.toBe("garbage");
-    expect(Date.parse(garbage.requiredBy) - (before + 300_000)).toBeLessThan(60_000);
+    const garbageDelta = Date.parse(garbage.requiredBy) - (before + 300_000);
+    expect(garbageDelta).toBeGreaterThanOrEqual(0);
+    expect(garbageDelta).toBeLessThan(60_000);
     const emptyRequired = toApprovalRequest({ required_by: "" }, "rar-1");
-    expect(Date.parse(emptyRequired.requiredBy) - (before + 300_000)).toBeLessThan(60_000);
+    const emptyDelta = Date.parse(emptyRequired.requiredBy) - (before + 300_000);
+    expect(emptyDelta).toBeGreaterThanOrEqual(0);
+    expect(emptyDelta).toBeLessThan(60_000);
     expect(toApprovalRequest({ requiredBy: "2027-01-01T00:00:00Z" }, "rar-1").requiredBy).toBe("2027-01-01T00:00:00Z");
   });
 
@@ -198,5 +203,24 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
   it("UT-CONSOLE-473-010 (boundary, asNullableString's empty-string spelling): an empty-string investigationSummary abstains like a non-string — the validator's null floor, not just its type check", () => {
     expect(toApprovalRequest({ investigationSummary: "" }, "rar-1").investigationSummary).toBeUndefined();
     expect(toApprovalRequest({ investigation_summary: "" }, "rar-1").investigationSummary).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-473-014 (boundary, the shared validator): asNullableString abstains on empty strings and non-strings, passes valid strings verbatim — the contract every mapper field now rests on", () => {
+    expect(asNullableString("x")).toBe("x");
+    expect(asNullableString("")).toBeNull();
+    expect(asNullableString(42)).toBeNull();
+    expect(asNullableString({ evil: 1 })).toBeNull();
+    expect(asNullableString(null)).toBeNull();
+    expect(asNullableString(undefined)).toBeNull();
+  });
+
+  it("UT-CONSOLE-473-015 (boundary, scalar sub-objects): a truthy non-record spec or metadata abstains — top-level fields are NOT silently discarded for a scalar spec", () => {
+    // Pre-fix receipt: `(parsed.spec as Record)` accepted "x"; `spec ??
+    // parsed` then selected the scalar and dropped every top-level field.
+    const scalarSpec = toApprovalRequest({ spec: "x", name: "rar-top" }, "rar-1");
+    expect(scalarSpec.name).toBe("rar-top");
+    const scalarMeta = toApprovalRequest({ metadata: 42, name: "rar-top" }, "rar-1");
+    expect(scalarMeta.name).toBe("rar-top");
+    expect(scalarMeta.namespace).toBeUndefined();
   });
 });

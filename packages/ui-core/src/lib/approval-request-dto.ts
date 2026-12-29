@@ -44,10 +44,12 @@ function asDeadline(value: unknown): string | null {
  * Shape-guards the wire's recommended-workflow projection. The DTO
  * family's id key is `name` (crd_tools.go maps RAR
  * RecommendedWorkflow.WorkflowID to recommended_workflow.name; version
- * optional, no rationale on the wire — the rar-stage-3 matrix); the
- * camel/snake/Go spellings are accepted for parity with
- * mapWorkflowSnapshot. A missing id abstains; missing version/rationale
- * map to the explicit unknown spelling "" (#473 sweep, ASVS V5.1).
+ * optional, no rationale on the wire — the rar-stage-3 matrix). The
+ * camel/snake/Go id spellings are accepted as a defensive fallback
+ * chain mirroring mapWorkflowSnapshot's ID chain; `version` and
+ * `rationale` accept their plain spellings only. A missing id abstains;
+ * missing version/rationale map to the explicit unknown spelling ""
+ * (#473 sweep, ASVS V5.1).
  */
 function asRecommendedWorkflow(value: unknown): ApprovalRequest["recommendedWorkflow"] {
   const record = asRecordOrNull(value);
@@ -145,9 +147,9 @@ export function parseApprovalToolResult(result: unknown): Record<string, unknown
  * ApprovalRequest.
  */
 export function toApprovalRequest(parsed: Record<string, unknown>, rarName: string): ApprovalRequest {
-  const spec = (parsed.spec as Record<string, unknown>) ?? undefined;
+  const spec = asRecordOrNull(parsed.spec);
   const data = spec ?? parsed;
-  const meta = parsed.metadata as Record<string, unknown> | undefined;
+  const meta = asRecordOrNull(parsed.metadata);
   return {
     name: asNullableString(meta?.name) ?? asNullableString(data.name) ?? rarName,
     namespace: asNullableString(meta?.namespace) ?? asNullableString(data.namespace) ?? undefined,

@@ -152,12 +152,11 @@ function extractToolPayload(result: McpResult): Record<string, unknown> | null {
   return null;
 }
 
-// Delegates to asNullableString: the two spellings of the wire family's
-// string validator share ONE implementation so the contract (truthy
-// non-string and empty string abstain) cannot drift (round-4 OCR finding).
-function asString(value: unknown): string | null {
-  return asNullableString(value);
-}
+// Alias, not a second implementation: the wire family's string
+// validator has ONE definition (asNullableString) so the contract (truthy
+// non-string and empty string abstain) cannot drift; the historical
+// spelling is kept for the 14 in-module call sites (round-5 ensemble).
+const asString = asNullableString;
 
 // Exported for the approval-request-dto mapping: the same wire family's
 // string-bearing fields that feed direct JSX children must normalize a

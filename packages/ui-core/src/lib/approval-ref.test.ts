@@ -33,9 +33,9 @@ function productionSources(dir: string): Array<{ name: string; source: string }>
   for (const entry of readdirSync(dir)) {
     const full = resolve(dir, entry);
     if (statSync(full).isDirectory()) {
-      // Test-directory spellings, not just "test": a helper file placed
-      // in any of them is test scaffolding, never production source.
-      if (["test", "tests", "__tests__"].includes(entry)) continue;
+      // Test-scaffolding directory spellings: a helper file placed in any
+      // of them is never production source.
+      if (["test", "tests", "__tests__", "__mocks__", "mocks", "fixtures"].includes(entry)) continue;
       out.push(...productionSources(full));
     } else if (/\.(ts|tsx)$/.test(entry) && !/\.(test|spec|stories)\./.test(entry)) {
       out.push({ name: relative(srcRoot, full), source: readFileSync(full, "utf8") });
@@ -147,12 +147,17 @@ describe("liveRarApprovalRef (single construction site, #470)", () => {
     // source — a constant indirection (`const s = "live-rar"`) is the most
     // likely way a second construction site erodes the guard silently, so
     // the census flags the quoted literal itself, allow-listing only the
-    // marker model's home file.
+    // marker model's home file. Detection limit (named, by design): a
+    // DELIBERATELY obfuscated construction (split strings, char codes) is
+    // outside any textual census — that is a review/lint concern, not a
+    // testable invariant.
     const literal = /["'`]\s*live-rar\s*["'`]/;
     const hits = productionSources(srcRoot)
       .filter(({ source }) => literal.test(source))
-      // Path separators normalize: the assertion is engine-independent.
-      .map(({ name }) => name.replace(/\\/g, "/"));
+      // Sorted + separators normalized: the assertion is
+      // traversal-order-independent and engine-independent.
+      .map(({ name }) => name.replace(/\\/g, "/"))
+      .sort();
     expect(hits).toEqual(["lib/approval-ref.ts"]);
   });
 });

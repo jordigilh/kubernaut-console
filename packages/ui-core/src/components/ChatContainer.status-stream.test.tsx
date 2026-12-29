@@ -1343,6 +1343,44 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.queryByTestId("approval-countdown")).not.toBeInTheDocument();
   });
 
+  it("UT-CONSOLE-473-013b (positive control + empty-string boundary): a VALID approval_request_name fetches exactly once; the empty-string spelling abstains the same as a non-string", async () => {
+    // Positive control first: the harness detects the happy path, so the
+    // 013 abstain assertions cannot pass spuriously (never-subscribed).
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockCallMcpTool.mockResolvedValue({ error: { code: -32000, message: "no binding" } });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-473-013b" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    const reads = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request");
+    expect(reads).toHaveLength(1);
+
+    // Empty-string boundary: "" abstains identically to {evil: 1}.
+    mockCallMcpTool.mockClear();
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "" });
+    });
+    const input2 = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input2, { target: { value: "again" } });
+      fireEvent.keyDown(input2, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(0);
+  });
+
   it("IT-CONSOLE-BANNER-012: duplicate approval card is not injected when the chat stream already rendered one for the same RR [console#115]", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
