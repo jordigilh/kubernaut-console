@@ -89,10 +89,12 @@ function Field({ label, value }: { label: string; value?: string }) {
   return <p>{label}: {value || "Unknown"}</p>;
 }
 
-// Grounded round-7 (F7) / round-9: ONE rule for follow-up payload fields —
-// undefined skips the field (the caller's guard), "" names the record
-// anomaly, anything else renders verbatim. Shared by the event-detail
-// sweep and the transcript exchange so neither can drift.
+// ONE rule for follow-up payload fields — undefined skips the field
+// (the caller's guard), "" names the record anomaly, anything else
+// renders verbatim. Shared by the event-detail sweep and the
+// transcript exchange so neither can drift. The refusal_reason field
+// is the single deliberate exception: it keys on the trim-aware
+// isTrimEmptyReason (its own row below) per the ratified supersession.
 const EMPTY_ON_RECORD = "empty on the record";
 const followupValue = (value: string): string => (value === "" ? EMPTY_ON_RECORD : value);
 

@@ -228,10 +228,29 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
     // "Unknown" regression would flip the raw-text pin).
     expect(screen.queryByText("Follow-up question: empty on the record")).toBeNull();
     expect(screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "Follow-up question:  ")).toBeVisible();
+    // Whitespace-PADDED content stays verbatim and untrimmed — the row
+    // never trims real content into the anomaly arm.
+    cleanup();
+    render(
+      <AuditEventScreen
+        route={eventRoute}
+        read={{
+          status: "ready",
+          event: {
+            ...approvalEvent,
+            type: "apifrontend.followup.out_of_scope_refused",
+            category: "followup",
+            refusalReason: " x ",
+          },
+        }}
+        auditAccess
+      />,
+    );
+    expect(screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "Refusal reason:  x ")).toBeVisible();
     // No inline comment prose may render as DOM text on this screen —
     // // lines inside a JSX fragment's children compile as visible
-    // text (probe for the round-6 defect class; any comment string
-    // appearing here is the misplaced-block regression).
+    // text; any comment string appearing here is the misplaced-block
+    // regression class.
     expect(document.body.textContent).not.toMatch(/is the one payload field|keeps the ""-only rule/);
   });
 
