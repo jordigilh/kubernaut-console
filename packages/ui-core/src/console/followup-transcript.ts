@@ -46,7 +46,7 @@ export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
 /**
  * The refused-render ladder's single home — consumed by both the audit
  * transcript render (audit-screen.tsx) and the live chat render
- * (useChat.ts): the #415-ruled empty-anomaly message, the absent-reason
+ * (useChat.ts): the ruled empty-anomaly message, the absent-reason
  * fallback, and the verbatim reason each resolve here, so neither the
  * prose nor the "Refused: " prefix can drift between the surfaces.
  */

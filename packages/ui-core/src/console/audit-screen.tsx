@@ -339,7 +339,7 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
       // the string comparison as the type-boundary backstop — a
       // hand-constructed exchange carrying refusalReason "" without the
       // flag still renders named, never "Refused: ". refusalText owns
-      // the full ladder prose (#480).
+      // the full ladder prose.
       return <p role="alert">{refusalText(exchange.refusalReasonEmptyOnRecord ? "" : exchange.refusalReason)}</p>;
     }
     case "empty":

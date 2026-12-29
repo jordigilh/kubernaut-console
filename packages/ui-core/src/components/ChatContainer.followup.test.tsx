@@ -770,11 +770,11 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
   });
 
-  // UT-CONSOLE-480-002: a live refusal with an EMPTY refusal_reason renders
-  // the #415-ruled anomaly prose ("empty on the record"), never the
-  // out-of-context fallback — the parser preserves "" and the render names
-  // it. Live-path parity with the audit transcript's
-  // refusalReasonEmptyOnRecord arm. FedRAMP AU-2/AU-3, SI-10; ASVS V5.1.
+  // A live refusal with an EMPTY refusal_reason renders the anomaly by
+  // name ("empty on the record"), never the out-of-context fallback —
+  // the parser preserves "" and the render names it. Live-path parity
+  // with the audit transcript's refusalReasonEmptyOnRecord arm.
+  // FedRAMP AU-2/AU-3, SI-10; ASVS V5.1.
   it("UT-CONSOLE-480-002: refused:true + refusal_reason \"\" renders the empty-on-the-record prose, not the out-of-context name", async () => {
     const transport = followupTransport();
     transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "" });

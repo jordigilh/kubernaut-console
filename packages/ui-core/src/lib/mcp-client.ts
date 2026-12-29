@@ -204,8 +204,8 @@ export function parseFollowupQueryResult(result: unknown): FollowupQueryResult |
   if (value.refused !== undefined && typeof value.refused !== "boolean") return undefined;
   const refused = value.refused === true;
   const answer = typeof value.answer === "string" && value.answer.length > 0 ? value.answer : undefined;
-  // #480 (#415 §1 ruling): refusal_reason "" is a preserved record anomaly,
-  // not absence — presence and emptiness are separate; the render names "".
+  // refusal_reason "" is a preserved record anomaly, not absence —
+  // presence and emptiness are separate; the render names "".
   const refusalReason = typeof value.refusal_reason === "string" ? value.refusal_reason : undefined;
   const asOfTerminal = typeof value.as_of_terminal === "string" && value.as_of_terminal.length > 0 ? value.as_of_terminal : undefined;
   if (!refused && answer === undefined) return undefined;

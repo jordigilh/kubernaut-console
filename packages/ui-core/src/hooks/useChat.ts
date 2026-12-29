@@ -1464,9 +1464,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         }
         if (parsed.refused) {
           // AC-6: a refusal with a reason renders it verbatim; an EMPTY
-          // reason gets its #415-ruled name, an ABSENT one the out-of-context
-          // fallback (#480: never fabricate a reason the record does not
-          // carry). The composer stays enabled for the next question.
+          // reason renders by its anomaly name, an ABSENT one the
+          // out-of-context fallback — never fabricate a reason the record
+          // does not carry. The composer stays enabled for the next
+          // question.
           reportOutcome({ kind: "refused" });
           updateAgent({
             isStreaming: false,
