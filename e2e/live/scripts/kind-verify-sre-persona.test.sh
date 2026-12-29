@@ -1,20 +1,9 @@
 #!/usr/bin/env bash
-# Execution probe for kind-verify-sre-persona.sh (#489 tool-grant preflight).
-#
-# Exercises the preflight WITHOUT a real cluster by stubbing curl and kubectl
-# on PATH in a temp dir. The real jq must be present (no jq stub is allowed:
-# the script's JWT decode path must run against real jq semantics).
-#
-# The cell taxonomy is inherited from kind-verify-deny-persona.test.sh (the
-# sibling preflight probe): usage/env/URL-shape cells never reach the
-# credential transport; every other case rides the token-endpoint path with
-# credentials supplied via LIVE_E2E_KEYCLOAK_USERNAME / _PASSWORD and the
-# direct-grant client's secret via LIVE_E2E_SRE_CLIENT_SECRET, asserting the
-# stdin-transport contract through the curl stub's stdin log. The sre-specific
-# cells cover the per-tool can-i loop: per-tool no (names the tool), the
-# loop-continuation cell (tool N+1 probed after tool N's denial), the
-# multi-denial report-all cell, and per-tool error/Unauthorized branches.
-#
+# Execution probe for kind-verify-sre-persona.sh (#489). Runs the preflight
+# WITHOUT a real cluster by stubbing curl and kubectl on PATH (real jq; no
+# jq stub). Cell taxonomy inherited from kind-verify-deny-persona.test.sh
+# plus the sre-specific tool-loop cells (per-tool denial, loop continuation,
+# report-all, per-tool error branches).
 # Debug knob: PROBE_KEEP_WORK=1 keeps (and prints) the temp workdir.
 set -u
 
@@ -34,9 +23,7 @@ mkdir -p "$BIN"
 
 # ---------------------------------------------------------------------------
 # Stub curl: pins the transport contract (--resolve loopback pin, --data @-,
-# credential on STDIN) and serves the canned token-endpoint response from
-# CURL_BODY / CURL_CODE. CURL_MODE=netfail simulates a network failure.
-# No single quotes appear in this stub, so it embeds cleanly below.
+# credential on STDIN); serves CURL_BODY / CURL_CODE; CURL_MODE=netfail.
 # ---------------------------------------------------------------------------
 # shellcheck disable=SC2016  # the stub body is single-quoted on purpose: it is a literal script
 printf '%s' '#!/usr/bin/env bash
@@ -86,34 +73,11 @@ printf "%s\n%s" "${CURL_BODY}" "${CURL_CODE:-200}"
 chmod +x "$BIN/curl"
 
 # ---------------------------------------------------------------------------
-# Stub kubectl: three subcommands, each with its own wiring/isolation pins.
-#   config view — KUBECONFIG must be the hub kubeconfig (the build reads the
-#     admin kubeconfig); pins --minify --flatten -o json. KCTL_CFGVIEW
-#     modes: serve (the admin kubeconfig JSON WITH client-certificate-data /
-#     client-key-data — the shadowing credential the bearer build must
-#     strip, served from KCTL_HUB_VIEW), fail (kubectl stderr + exit 1 —
-#     pipeline error), jqfail (invalid JSON, kubectl exit 0 — the jq half
-#     of the pipeline error), nocluster (valid JSON, empty clusters —
-#     sanity-check failure).
-#   auth can-i — pins the resourceName-scoped SAR form (use
-#     tools.kubernaut.ai/<name>) and --token; KUBECONFIG must be a file
-#     that is NOT the hub kubeconfig and carries no client credential
-#     keys. KCTL_CANI modes answer EVERY tool probe: no / yes / err /
-#     empty / unauth / errcapsword. KCTL_CANI_ONE applies its mode to the
-#     single tool named by KCTL_CANI_ONE_TOOL only (all others yes).
-#   auth whoami — pins --token AND -o json; the same bearer-isolation
-#     pins. KCTL_WHOAMI modes: ok (username = the case s
-#     LIVE_E2E_KEYCLOAK_USERNAME, JSON-encoded via jq -Rrs @json), admin
-#     (kubernetes-admin + X509 credential-id extra — the shadowing
-#     identity), wronguser, prefixed (oidc:<user>), slashed
-#     (keycloak/<user>), emptyusername, nousername, fail (Unauthorized
-#     stderr + exit 1), err (non-auth tool error, exit 2), errcapsword
-#     (stderr mentions Unauthorized without kubectl's parenthesized
-#     shape), override (arbitrary username via KCTL_WHOAMI_OVERRIDE).
-# Each auth invocation appends to its KCTL_*_LOG so a case can prove which
-# branch fired (an unauthenticatable token must be answered by the first
-# can-i probe, with whoami never reached). No single quotes appear in this
-# stub, so it embeds cleanly below.
+# Stub kubectl: config view (KCTL_CFGVIEW: serve/fail/jqfail/nocluster),
+# auth can-i (KCTL_CANI modes answer EVERY tool probe; KCTL_CANI_ONE applies
+# its mode to the KCTL_CANI_ONE_TOOL space-separated list only), auth whoami
+# (KCTL_WHOAMI modes). Both auth subcommands pin the bearer-isolation
+# contract and append to their KCTL_*_LOG so a case proves which branch fired.
 # ---------------------------------------------------------------------------
 # shellcheck disable=SC2016  # the stub body is single-quoted on purpose: it is a literal script
 printf '%s' '#!/usr/bin/env bash
@@ -150,9 +114,8 @@ if [[ "$MODE_SUB" == "cfgview" ]]; then
   esac
   exit 0
 fi
-# Shared bearer-isolation pins for the auth probes (can-i + whoami): the
-# probe must ride a real file that is not the hub kubeconfig and carries
-# no client credential keys — the cert-shadowing hazard this gate closes.
+# Bearer-isolation pins: a real file, not the hub kubeconfig, no client
+# credential keys, and the hub server/CA retained (value-anchored).
 [[ -n "${KUBECONFIG:-}" ]] || {
   echo "stub kubectl: bearer-only probe invoked with KUBECONFIG unset" >&2
   exit 3
@@ -174,10 +137,6 @@ elif [[ $_grep_st -gt 1 ]]; then
   echo "stub kubectl: cannot inspect the bearer-only kubeconfig (grep exit ${_grep_st}): ${KUBECONFIG}" >&2
   exit 3
 fi
-# Retention pin: stripping credentials must not strip the cluster — the
-# bearer kubeconfig keeps the hub server and CA or the probe dials nothing.
-# Value-anchored: a build writing a DIFFERENT server/CA must fail here,
-# not just one omitting the keys.
 grep -q "\"server\": \"https://kubernaut-hub:6443\"" "${KUBECONFIG}" 2>/dev/null || {
   echo "stub kubectl: bearer-only kubeconfig lost or changed the hub server: ${KUBECONFIG}" >&2
   exit 3
@@ -191,9 +150,6 @@ token_val=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --token)
-      # Guard the positional before reading it: if --token is the FINAL
-      # argument there is no $2, and shift 2 would fail under set -u
-      # leaving the loop stuck on the same token.
       if [[ $# -ge 2 ]]; then
         [[ -n "$2" ]] && { token_ok=1; token_val="$2"; }
         shift 2
@@ -224,9 +180,6 @@ if [[ "$MODE_SUB" == "cani" ]]; then
   printf "%s\n" "$INV" >> "${KCTL_CANI_LOG:-/dev/null}"
   mode="${KCTL_CANI:-yes}"
   if [[ -n "${KCTL_CANI_ONE_TOOL:-}" ]]; then
-    # Space-separated tool list; a name is matched with a TRAILING SPACE
-    # boundary only (the resource is always followed by " --token"), so
-    # kubernaut_investigate never prefix-matches kubernaut_investigate_alert.
     mode="yes"
     for t in ${KCTL_CANI_ONE_TOOL}; do
       case "$INV" in
@@ -280,13 +233,9 @@ chmod +x "$BIN/kubectl"
 
 export PATH="$BIN:$PATH"
 export CURL_STDIN_LOG="$STDIN_LOG"
-# The exact -w value the script must pass (literal backslash-n + http_code
-# placeholder); the curl stub compares its -w argument against this.
 export CURL_EXPECT_W='\n%{http_code}'
-# The hub kubeconfig: a real file with cert data (the admin kubeconfig the
-# bearer build reads and strips). It is passed as --hub-kubeconfig AND
-# served by the config-view stub (KCTL_HUB_VIEW), because kubectl config
-# view --minify --flatten -o json of this file is this file's shape.
+# The hub kubeconfig: a real file with cert data, also served by the
+# config-view stub (minify --flatten -o json of this file is its own shape).
 KCTL_EXPECT_KUBECONFIG="$WORK/kubeconfig"
 cat > "$KCTL_EXPECT_KUBECONFIG" <<'HUB_KC_FIXTURE'
 {
@@ -327,9 +276,6 @@ export KCTL_CFGVIEW_LOG="$WORK/cfgview.log"
 export KCTL_CANI_LOG="$WORK/cani.log"
 export KCTL_WHOAMI_LOG="$WORK/whoami.log"
 
-# ---------------------------------------------------------------------------
-# Mint real JWTs (base64url, unpadded) with jq.
-# ---------------------------------------------------------------------------
 b64url() { printf '%s' "$1" | jq -Rj '@base64' | tr '+/' '-_' | tr -d '='; }
 make_jwt() {
   printf '%s.%s.%s' \
@@ -339,18 +285,11 @@ make_jwt() {
 }
 JWT_HEADER="$(b64url '{"alg":"RS256","typ":"JWT"}')"
 JWT_OK="$(make_jwt '{"groups":["sre"],"iss":"https://keycloak:8443/realms/kubernaut-demo","aud":["kubernaut-console","kubernaut-apifrontend"]}')"
-# #465: bare-name matching — the near-miss is a bare different group; the
-# legacy slashed spelling is a distinct explicit-reject shape (a partial
-# revert of #465 keeping either spelling must fail this cell).
 JWT_NOGROUP="$(make_jwt '{"groups":["some-other-group"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_LEGACY_SLASHED="$(make_jwt '{"groups":["/sre"],"iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_STRING_GROUP="$(make_jwt '{"groups":"sre","iss":"https://keycloak:8443/realms/kubernaut-demo"}')"
 JWT_TAMPERED="${JWT_HEADER}.$(b64url 'this-is-not-json').stub-signature"
-# Valid base64url of valid JSON that is NOT an object — hits the decode
-# branch's error("payload is not an object") path, distinct from garbage.
 JWT_ARRAY_PAYLOAD="$(make_jwt '[1,2]')"
-# Invalid base64url characters in the payload — hits the @base64d failure
-# path, distinct from the fromjson error.
 JWT_BAD_B64="${JWT_HEADER}.!!!!not-base64!!!!.stub-signature"
 
 token_body() { printf '{"access_token":"%s"}' "$1"; }
@@ -360,13 +299,11 @@ BODY_NO_TOKEN='{"token_type":"Bearer"}'
 
 KC_URL="https://keycloak:8443/realms/kubernaut-demo"
 ARGS=(--hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "$KC_URL")
-# Credentials ride the environment, never argv. The sre persona rides the
-# job-level pair the workflow already exports; the direct-grant secret
-# rides the sre-named step env (same realm client as the deny preflight).
+# e2e dummy credentials pinned in the upstream realm fixture.
 SRE_ENV=(LIVE_E2E_KEYCLOAK_USERNAME="sre-user" LIVE_E2E_KEYCLOAK_PASSWORD='sre-pass-123!' LIVE_E2E_SRE_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
-# The exact credential body the script must put on curl's stdin: jq @uri
-# percent-encodes the password's `!` as %21. The --stdin assertions compare
-# the stub's stdin log against this byte for byte.
+# The exact credential body the script must put on curl's stdin (jq @uri
+# percent-encodes the password's `!` as %21); --stdin assertions compare
+# the stub's log against this byte for byte.
 EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=sre-user&password=sre-pass-123%21'
 
 PASS=0
@@ -374,22 +311,14 @@ FAIL=0
 FAILED_NAMES=()
 RUN_CASE_OK=0
 
-# stdin_log_matches <log-path> <expected-body> — the stdin-transport
-# assertion. The script sends the credential body via a here-string, so the
-# stub's log is the body plus the here-string's single trailing newline;
-# cmp compares that byte for byte, so any extra or missing trailing bytes
-# fail the case.
 stdin_log_matches() {
   [[ -f "$1" ]] || return 1
   cmp -s <(printf '%s\n' "$2") "$1"
 }
 
-# run_case <name> <expected-exit> <output-fragment> [--not <forbidden-fragment>]
-#   [--stdin <credential-fragment>] [--no-sre-env] -- <env assignments...> --
-#   <args...>
-# Credentials default to SRE_ENV; --no-sre-env drops them so a case can pin
-# the unset/empty-env usage failure. --not adds a NEGATIVE assertion with its
-# own pass status inside the case — never adjacency with a neighboring case.
+# run_case <name> <expected-exit> <output-fragment>
+#   [--not <forbidden-fragment>] [--stdin <credential-fragment>] [--no-sre-env]
+#   -- <env assignments...> -- <args...>
 run_case() {
   local name="$1" expected="$2" fragment="$3"; shift 3
   local stdin_fragment="" not_fragment=""
@@ -405,10 +334,8 @@ run_case() {
   shift
   rm -f "$STDIN_LOG" "$KCTL_CFGVIEW_LOG" "$KCTL_CANI_LOG" "$KCTL_WHOAMI_LOG"
   local out code
-  # -u keeps the parent shell from leaking LIVE_E2E_KEYCLOAK_* and the per-case
-  # stub modes into cases that pin the unset/empty-env failure or rely on a
-  # stub default; each case supplies its own via envs. KCTL_EXPECT_KUBECONFIG
-  # is deliberately NOT scrubbed — it is the harness-level wiring pin.
+  # -u keeps the parent shell from leaking per-case env into cases that pin
+  # the unset/empty-env failure or rely on a stub default.
   out="$(env -u LIVE_E2E_KEYCLOAK_USERNAME -u LIVE_E2E_KEYCLOAK_PASSWORD -u LIVE_E2E_SRE_CLIENT_SECRET -u KCTL_CANI -u KCTL_CANI_ONE -u KCTL_CANI_ONE_TOOL -u KCTL_WHOAMI -u KCTL_WHOAMI_OVERRIDE -u KCTL_CFGVIEW -u KCTL_EXPECT_TOKEN "${envs[@]+"${envs[@]}"}" "$SCRIPT_UNDER_TEST" "$@" 2>&1)"
   code=$?
   local ok=1
@@ -440,132 +367,83 @@ run_case() {
 
 echo "=== sre-persona preflight probe: $(basename "$SCRIPT_UNDER_TEST") ==="
 
-# 1. No args → usage, exit 2 (never reaches the credential transport).
+# 1. Usage and env failures (never reach the credential transport).
 run_case "missing-arg usage" 2 "tool-grant" -- --
-
-# Usage window must cover the WHOLE header comment block: the env-borne
-# invocation (the last lines of the Usage block) must appear in usage
-# output, not be truncated before it.
 run_case "usage covers env invocation (env line)" 2 "LIVE_E2E_KEYCLOAK_USERNAME=<user>" -- --
 run_case "usage covers env invocation (script+flags line)" 2 "kind-verify-sre-persona.sh --hub-kubeconfig <kc> --keycloak-url <url>" -- --
-
-# 1b. Credentials ride the environment: LIVE_E2E_KEYCLOAK_USERNAME /
-#     _PASSWORD / LIVE_E2E_SRE_CLIENT_SECRET unset → usage exit 2,
-#     never the credential transport.
 run_case "unset sre env vars" 2 "tool-grant" --no-sre-env -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
-
-# 1c. Empty sre env vars → usage exit 2 (missing and empty are the same
-#     failure).
 run_case "empty sre env vars" 2 "tool-grant" --no-sre-env -- \
   LIVE_E2E_KEYCLOAK_USERNAME="" LIVE_E2E_KEYCLOAK_PASSWORD="" LIVE_E2E_SRE_CLIENT_SECRET="" \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
-
-# 1d. Credential flags are never accepted: env-borne only.
 run_case "--sre-password rejected (unknown arg)" 2 "unknown arg: --sre-password" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
   "${ARGS[@]}" --sre-password 'sre-pass-123!'
-
-# 1e. Symmetric pin: --sre-username is equally gone (the deny probe's
-#     sibling cell — a credential-on-argv leak must not pass uncaught).
 run_case "--sre-username rejected (unknown arg)" 2 "unknown arg: --sre-username" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
   "${ARGS[@]}" --sre-username "sre-user"
-
-# 1f. A value-bearing flag without its value hits the need_value usage
-#     exit 2 (never a silent empty value).
 run_case "flag without a value" 2 "needs a value" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
   "${ARGS[@]}" --hub-kubeconfig
 
-# 2. Keycloak URL without a port fails loudly (not as "network").
+# 2. Keycloak URL shapes.
 run_case "no port in keycloak URL" 1 "carries no port" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
   --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://keycloak/realms/kubernaut-demo"
-
-# 2b. Non-https scheme → rejected before the token request.
 run_case "http scheme in keycloak URL" 1 "not https" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
   --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "http://keycloak:8443/realms/kubernaut-demo"
-
-# 2c. EMPTY port (https://keycloak:/...) → its own fragment.
 run_case "empty port in keycloak URL" 1 "non-numeric or empty port" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
   --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://keycloak:/realms/kubernaut-demo"
-
-# 2d. NON-NUMERIC port → the same numeric-port assert.
 run_case "non-numeric port in keycloak URL" 1 "non-numeric or empty port" -- \
   CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
   --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://keycloak:not-a-port/realms/kubernaut-demo"
+run_case "userinfo in keycloak URL" 1 "carries userinfo (@)" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes -- \
+  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://user:secret@keycloak:8443/realms/kubernaut-demo"
+run_case "no host in keycloak URL" 1 "carries no host" -- \
+  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
+  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://:8443/realms/kubernaut-demo"
 
-# 3. curl network failure fails the preflight.
+# 3. Token endpoint failures.
 run_case "curl network failure" 1 "failed (network)" -- \
   CURL_MODE=netfail KCTL_CANI=yes -- "${ARGS[@]}"
-
-# 4. HTTP 401 → the realm-drift message, with the credential still on stdin.
 run_case "HTTP 401 realm drift" 1 "realm drift removed the persona" \
   --stdin "$EXPECTED_STDIN_BODY" -- \
   CURL_MODE=serve CURL_BODY="$BODY_401" CURL_CODE=401 KCTL_CANI=yes -- "${ARGS[@]}"
-
-# 5. 200 without access_token fails.
 run_case "missing access_token" 1 "missing access_token" -- \
   CURL_MODE=serve CURL_BODY="$BODY_NO_TOKEN" CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
 
-# 6. Tampered JWT payload → decode error, explicitly NOT realm drift.
+# 6. JWT decode failures — all NOT realm drift.
 run_case "JWT decode error" 1 "not realm drift" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_TAMPERED")" CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
-
-# 6b. Valid JSON, non-object payload → the same decode-error branch.
 run_case "JWT payload is not an object" 1 "not realm drift" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_ARRAY_PAYLOAD")" CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
-
-# 6c. Invalid base64url in the payload segment → @base64d failure.
 run_case "JWT payload is not base64url" 1 "not realm drift" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_BAD_B64")" CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
 
-# 7. Token without the sre group → missing-group failure (distinct message).
+# 7. Group-claim failures.
 run_case "missing sre group" 1 "no sre group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_NOGROUP")" CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
-
-# 7b. Legacy slashed spelling → same missing-group failure (whole-element
-#     match: "/sre" !== "sre").
 run_case "legacy slashed group spelling" 1 "no sre group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_LEGACY_SLASHED")" CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
-
-# 14. String-typed groups claim (not an array) fails the group check —
-#     a scalar claim must never satisfy the array contract.
 run_case "string-typed groups claim" 1 "no sre group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_STRING_GROUP")" CURL_CODE=200 KCTL_CANI=yes -- "${ARGS[@]}"
 
-# --- The sre-specific tool-loop cells ---
-
-# 8. One tool answers no → the preflight fails naming the tool, with the
-#    upstream re-file pointer. KCTL_EXPECT_TOKEN pins that the can-i probe
-#    forwards the exact JWT the curl stub served.
+# 8. The sre-specific tool-loop cells.
 run_case "one tool denied (named)" 1 "denied 1 of 11 consumed tools: kubernaut_get_approval_request" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes \
   KCTL_CANI_ONE=no KCTL_CANI_ONE_TOOL=kubernaut_get_approval_request KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 run_case "denial carries the upstream re-file pointer" 1 "re-filing against kubernaut#1869 / kubernaut-operator#278" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes \
   KCTL_CANI_ONE=no KCTL_CANI_ONE_TOOL=kubernaut_get_approval_request KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8m. Multi-denial report-all: two tools denied → BOTH named in one failure
-#     (the complete-failure-set precedent; a fail-on-first loop names only
-#     one and fails this cell).
 run_case "two tools denied (report-all)" 1 "denied 2 of 11 consumed tools: kubernaut_investigate kubernaut_get_approval_request" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes \
   KCTL_CANI_ONE=no KCTL_CANI_ONE_TOOL="kubernaut_investigate kubernaut_get_approval_request" KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8n. Loop continuation: with only ONE tool denied, the tool AFTER it is
-#     still probed — the can-i log must carry every tool, proving the loop
-#     did not stop at the first denial. (A fail-on-first loop stops the
-#     probes and fails this cell even if its failure message matches.)
 run_case "loop continues past a denial" 1 "denied 1 of 11 consumed tools" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes \
   KCTL_CANI_ONE=no KCTL_CANI_ONE_TOOL=kubernaut_investigate KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-# grep -c already prints "0" on a zero-match log (exit 1), so the fallback
-# must not echo a second count; a missing log yields an empty capture that
-# defaults to 0.
 CANI_INVOCATIONS="$(grep -c 'auth can-i use tools.kubernaut.ai/' "$KCTL_CANI_LOG" 2>/dev/null)" || true
 CANI_INVOCATIONS="${CANI_INVOCATIONS:-0}"
 if [[ $RUN_CASE_OK -eq 1 && "$CANI_INVOCATIONS" -eq 11 ]]; then
@@ -575,29 +453,23 @@ else
   echo "FAIL: all 11 tools probed despite the early denial — case ok=${RUN_CASE_OK}, can-i invocations: ${CANI_INVOCATIONS}"
 fi
 
-# 9. All tools granted + attributed → the preflight PASSES.
+# 9-11. Happy path and per-tool error branches.
 run_case "all granted (happy path)" 0 "holds all 11 consumed tool grants — attributed as sre-user" \
   --stdin "$EXPECTED_STDIN_BODY" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 10. can-i tool error (garbage stdout, exit 2) → fail-closed, naming the
-#     tool; a non-auth tool error must NOT claim the OIDC upstream-gap
-#     cause (its own negative assertion).
 run_case "can-i tool error (garbage)" 1 "can-i probe for kubernaut_investigate errored" --not "cannot authenticate the sre persona" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=err KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 10b. The error branch carries the captured kubectl stderr.
 run_case "can-i tool error surfaces stderr" 1 "stderr: 'connection refused'" --not "cannot authenticate the sre persona" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=err KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 11. can-i tool error (empty stdout, exit 2) → fail-closed.
 run_case "can-i tool error (empty)" 1 "errored" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=empty KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "can-i error mentioning Unauthorized (not auth-shaped)" 1 "can-i probe for" \
+  --not "cannot authenticate the sre persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=errcapsword \
+  KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
-# 8b. can-i Unauthorized: the upstream-gap message fires on the FIRST
-#     tool probe; whoami (the attribution step) is never reached for an
-#     unauthenticatable token. The empty whoami log is this case's own
-#     named assertion, not adjacency.
+# Unauthorized ordering: can-i fires first (whoami log stays empty), whoami
+# reached only when can-i passes.
 run_case "can-i unauthorized (upstream gap)" 1 "cannot authenticate the sre persona" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=unauth KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 if [[ $RUN_CASE_OK -eq 1 && ! -e "$KCTL_WHOAMI_LOG" ]]; then
@@ -606,9 +478,6 @@ else
   FAIL=$((FAIL+1)); FAILED_NAMES+=("can-i unauthorized: whoami never invoked")
   echo "FAIL: can-i unauthorized: whoami never invoked — case ok=${RUN_CASE_OK}, whoami log: $(cat "$KCTL_WHOAMI_LOG" 2>/dev/null)"
 fi
-
-# 8c. whoami Unauthorized: the SAME upstream-gap message, from the whoami
-#     branch — positively asserted: whoami WAS reached.
 run_case "whoami unauthorized (upstream gap)" 1 "cannot authenticate the sre persona" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=fail KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 if [[ $RUN_CASE_OK -eq 1 && -e "$KCTL_WHOAMI_LOG" ]]; then
@@ -618,67 +487,7 @@ else
   echo "FAIL: whoami unauthorized: whoami was reached — case ok=${RUN_CASE_OK}, whoami log absent (the can-i branch fired instead)"
 fi
 
-# 8d. whoami tool error (non-auth): fail-closed, and must NOT claim the OIDC
-#     cause.
-run_case "whoami tool error" 1 "whoami attribution probe errored" --not "cannot authenticate the sre persona" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=err KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8e. whoami kubernetes-admin + X509 credential-id: the cert-shadowing
-#     identity — the grants are NOT the sre persona's; fail-closed.
-run_case "whoami admin shadow (attribution failure)" 1 "not positively attributable to the sre persona" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=admin KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8f. whoami someone-else: same attribution failure.
-run_case "whoami wrong user (attribution failure)" 1 "not positively attributable to the sre persona" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=wronguser KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8g. whoami oidc:<user> and keycloak/<user>: the accepted identity shapes
-#     (single colon / slash prefix).
-run_case "whoami prefixed identity accepted" 0 "holds all 11 consumed tool grants" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=prefixed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "whoami slashed identity accepted" 0 "holds all 11 consumed tool grants" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=slashed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8g2. whoami username "" (present but empty): matches no accepted shape.
-run_case "whoami empty username" 1 "not positively attributable to the sre persona" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=emptyusername KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8g4. Multi-segment prefixes are REJECTED (the deny preflight's option-B
-#      ruling): a serviceaccount-shaped identity whose final segment equals
-#      the persona name must not pass attribution.
-run_case "whoami multi-segment colon prefix rejected" 1 "not positively attributable to the sre persona" -- \
-  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="system:serviceaccount:kube-system:sre-user" \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
-  KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "whoami mixed-separator prefix rejected" 1 "not positively attributable to the sre persona" -- \
-  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="oidc:realm/sre-user" \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
-  KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8g5. EMPTY prefix segments are rejected: ':<user>' and '/<user>' carry
-#      no prefix at all.
-run_case "whoami empty colon prefix rejected" 1 "not positively attributable to the sre persona" -- \
-  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE=":sre-user" \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
-  KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "whoami empty slash prefix rejected" 1 "not positively attributable to the sre persona" -- \
-  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="/sre-user" \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
-  KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8h. whoami payload without a username: fail-closed, never assumed.
-run_case "whoami no username" 1 "carries no username" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=nousername KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 8b2. A non-auth tool error whose stderr MENTIONS the word "Unauthorized"
-#      without kubectl's parenthesized shape must fall to the tool-error
-#      branch, NOT the OIDC upstream-gap cause.
-run_case "can-i error mentioning Unauthorized (not auth-shaped)" 1 "can-i probe for" \
-  --not "cannot authenticate the sre persona" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=errcapsword \
-  KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-
-# 9b/9d/9c. Bearer-build failure taxonomy (pipeline, jq, sanity).
+# Bearer-build failure taxonomy.
 run_case "bearer build pipeline error" 1 "cannot build the bearer-only kubeconfig" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=fail KCTL_CANI=yes -- "${ARGS[@]}"
 run_case "bearer build pipeline error surfaces stderr" 1 "config view failed (simulated)" -- \
@@ -692,17 +501,41 @@ run_case "bearer build jq error surfaces parse error" 1 "parse error" -- \
 run_case "bearer build no cluster server" 1 "no cluster server" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CFGVIEW=nocluster KCTL_CANI=yes -- "${ARGS[@]}"
 
-# 13/13b. URL-shape near-misses.
-run_case "userinfo in keycloak URL" 1 "carries userinfo (@)" -- \
-  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes -- \
-  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://user:secret@keycloak:8443/realms/kubernaut-demo"
-run_case "no host in keycloak URL" 1 "carries no host" -- \
-  CURL_MODE=serve CURL_CODE=200 KCTL_CANI=yes -- \
-  --hub-kubeconfig "$WORK/kubeconfig" --keycloak-url "https://:8443/realms/kubernaut-demo"
+# Attribution shapes: accepted (bare/prefixed/slashed), rejected (admin
+# shadow, wrong user, empty username, multi-segment and empty prefixes),
+# fail-closed (no username, tool errors).
+run_case "whoami tool error" 1 "whoami attribution probe errored" --not "cannot authenticate the sre persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=err KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami admin shadow (attribution failure)" 1 "not positively attributable to the sre persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=admin KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami wrong user (attribution failure)" 1 "not positively attributable to the sre persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=wronguser KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami prefixed identity accepted" 0 "holds all 11 consumed tool grants" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=prefixed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami slashed identity accepted" 0 "holds all 11 consumed tool grants" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=slashed KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami empty username" 1 "not positively attributable to the sre persona" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=emptyusername KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami multi-segment colon prefix rejected" 1 "not positively attributable to the sre persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="system:serviceaccount:kube-system:sre-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami mixed-separator prefix rejected" 1 "not positively attributable to the sre persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="oidc:realm/sre-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami empty colon prefix rejected" 1 "not positively attributable to the sre persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE=":sre-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami empty slash prefix rejected" 1 "not positively attributable to the sre persona" -- \
+  KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="/sre-user" \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
+  KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
+run_case "whoami no username" 1 "carries no username" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_CANI=yes KCTL_WHOAMI=nousername KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
-# 12b. Newline-bearing credentials must survive encoding (the deny
-#      harness's #437 follow-up): jq -Rsr slurps the whole input so
-#      embedded/trailing newlines encode as %0A.
+# 12b. Encoding survival: newlines and special characters (jq -Rsr slurps).
 {
   SRE_ENV=(LIVE_E2E_KEYCLOAK_USERNAME="sre-user" LIVE_E2E_KEYCLOAK_PASSWORD=$'sre-pass\nsecond-line\n' LIVE_E2E_SRE_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
   EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=sre-user&password=sre-pass%0Asecond-line%0A'
@@ -718,8 +551,8 @@ run_case "no host in keycloak URL" 1 "carries no host" -- \
   EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=sre-user&password=sre-pass-123%21'
 }
 
-# 8g3. Glob metacharacters in the persona name: the quoted case patterns
-#      must match LITERALLY.
+# 8g3. Glob metacharacters in the persona name: quoted case patterns must
+#      match literally (bare, glob-near-miss, and prefix-arm near-miss).
 run_case "metachar persona name accepted" 0 "holds all 11 consumed tool grants" -- \
   LIVE_E2E_KEYCLOAK_USERNAME="sre-*user" CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=yes KCTL_WHOAMI=ok KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
@@ -732,9 +565,8 @@ run_case "metachar prefix-arm near-miss rejected" 1 "not positively attributable
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_CANI=yes KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
-# 18. Harness self-test: the stdin-transport assertion compares byte for
-#     byte — a stdin log carrying the expected body PLUS trailing garbage
-#     fails the case (a substring match would pass it).
+# 18. Harness self-tests: the stdin matcher is byte-exact (rejects trailing
+#     garbage and extra trailing newlines).
 printf '%s' "${EXPECTED_STDIN_BODY}&extra=trailing-garbage" > "$STDIN_LOG"
 if stdin_log_matches "$STDIN_LOG" "$EXPECTED_STDIN_BODY"; then
   FAIL=$((FAIL+1)); FAILED_NAMES+=("stdin exact-match self-test")
@@ -742,9 +574,6 @@ if stdin_log_matches "$STDIN_LOG" "$EXPECTED_STDIN_BODY"; then
 else
   PASS=$((PASS+1)); echo "PASS: stdin exact-match self-test: garbage-bearing log rejected"
 fi
-
-# 18b. Harness self-test: trailing newlines beyond the single here-string
-#      newline also fail the match.
 printf '%s\n\n\n' "$EXPECTED_STDIN_BODY" > "$STDIN_LOG"
 if stdin_log_matches "$STDIN_LOG" "$EXPECTED_STDIN_BODY"; then
   FAIL=$((FAIL+1)); FAILED_NAMES+=("stdin trailing-newline exactness self-test")

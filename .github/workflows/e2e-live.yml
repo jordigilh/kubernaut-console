@@ -1411,9 +1411,8 @@ jobs:
         # fixture (test/infrastructure/keycloak-realm-demo.json).
         env:
           LIVE_E2E_DENY_CLIENT_SECRET: ${{ vars.LIVE_E2E_DENY_CLIENT_SECRET || 'e2e-apifrontend-secret' }}
-          # The sre direct-grant secret is step-scoped like the deny secret
-          # (#459 pattern); it is the SAME realm client (kubernaut-apifrontend),
-          # so the sre-named var falls back to the deny-named repo var.
+          # Same realm direct-grant client as the deny secret; sre-named var
+          # falls back to the deny-named repo var.
           LIVE_E2E_SRE_CLIENT_SECRET: ${{ vars.LIVE_E2E_SRE_CLIENT_SECRET || vars.LIVE_E2E_DENY_CLIENT_SECRET || 'e2e-apifrontend-secret' }}
         run: |
           set -euo pipefail
@@ -1448,13 +1447,8 @@ jobs:
           # (the deny-persona credentials ride the env: the persona pair at
           # the job level — LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD —
           # and the step-scoped LIVE_E2E_DENY_CLIENT_SECRET above)
-          # #489: the sre persona's tool grants (operator-rendered
-          # kubernaut-system-tool-sre + the harness roles) drift silently —
-          # run 52269367342 burned 2h3m on cascading suite timeouts from
-          # one missing grant while every setup-time check passed. Fail the
-          # lane HERE, before any fixture or journey step, naming every
-          # denied tool. (The sre credentials ride the job-level
-          # LIVE_E2E_KEYCLOAK_USERNAME / LIVE_E2E_KEYCLOAK_PASSWORD pair.)
+          # #489: fail the lane HERE if the sre persona is denied any
+          # consumed tool, instead of hours of suite timeouts.
           e2e/live/scripts/kind-verify-sre-persona.sh \
             --hub-kubeconfig "${HUB_KUBECONFIG}" \
             --keycloak-url "${LIVE_E2E_KEYCLOAK_URL}"
