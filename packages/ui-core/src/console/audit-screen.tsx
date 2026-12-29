@@ -21,7 +21,7 @@
 import { useId, useMemo, useState } from "react";
 import { validAuditEventReference } from "./audit-adapter";
 import { groupAuditEventsByPhase } from "./audit-phases";
-import { projectFollowupTranscript, REFUSAL_REASON_EMPTY_ON_RECORD_PROSE, type FollowupExchange } from "./followup-transcript";
+import { projectFollowupTranscript, REFUSAL_REASON_EMPTY_ON_RECORD_PROSE, REFUSAL_OUTSIDE_RECORDED_CONTEXT_PROSE, type FollowupExchange } from "./followup-transcript";
 import { NotLiveReadyScreen } from "./console-screens";
 import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
 import { screenHeadings } from "./screen-content";
@@ -345,7 +345,7 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
       if (exchange.refusalReason !== undefined) {
         return <p role="alert">Refused: {exchange.refusalReason}</p>;
       }
-      return <p role="alert">Refused: the question is outside the recorded as-of-terminal context.</p>;
+      return <p role="alert">Refused: {REFUSAL_OUTSIDE_RECORDED_CONTEXT_PROSE}</p>;
     }
     case "empty":
       return <p role="alert">The answer content is empty on the record.</p>;

@@ -51,6 +51,13 @@ export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
 export const REFUSAL_REASON_EMPTY_ON_RECORD_PROSE =
   "the refusal reason is empty on the record.";
 
+/**
+ * The absent-reason fallback prose — the second shared string of the
+ * refused-render ladder (with REFUSAL_REASON_EMPTY_ON_RECORD_PROSE),
+ * consumed by both the audit transcript render and the live chat render.
+ */
+export const REFUSAL_OUTSIDE_RECORDED_CONTEXT_PROSE =
+  "the question is outside the recorded as-of-terminal context.";
 
 /** One Q&A exchange, reconstructed from typed follow-up events. */
 export interface FollowupExchange {
