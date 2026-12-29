@@ -12,7 +12,7 @@ non-string passes the cast at runtime: template interpolation renders
 `[object Object]`, `new Date(object)` stamps NaN, and JSX-rendered fields
 reach the React-child crash class (#473's family).
 
-## Preflight receipts (HEAD 15064351 = d8eebe96 + merge of main @ d16a5940, PR #499 merged; sites re-verified at the merged HEAD)
+## Preflight receipts (rebased HEAD 24b102a3 = origin/main d16a5940 + this slice's doc commits; branch rebased onto main at owner request, unpushed, no force-push)
 
 ### Live blind casts — in scope
 
@@ -128,6 +128,8 @@ push only at zero actionable items.
 
 - R4's follow-up issue holds the out-of-table siblings (decline-first,
   receipted).
-- Merge note: d16a5940 (PR #499) merged into this branch pre-ratification;
-  all in-scope sites re-verified unchanged (ChatContainer sites shifted
-  +2 lines). No `wire-string.ts` carry needed — it ships on main.
+- Merge note superseded by the owner-requested rebase: this branch now
+  sits linearly on d16a5940 (PR #499's changes carried; branch unpushed,
+  rebase involves no force-push). All in-scope sites re-verified
+  unchanged at the rebased HEAD; the three `approval_request_name`
+  casts are gone (normalized by #499).
