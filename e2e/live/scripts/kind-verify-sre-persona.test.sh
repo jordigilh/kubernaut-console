@@ -351,7 +351,13 @@ run_case() {
   local -a envs=("${SRE_ENV[@]}")
   if [[ "${1:-}" == "--no-sre-env" ]]; then envs=(); shift; fi
   [[ "${1:-}" == "--" ]] && shift
-  while [[ "${1:-}" != "--" ]]; do envs+=("$1"); shift; done
+  # Guard: a case omitting the closing -- would otherwise spin forever
+  # appending empties under set -u.
+  while [[ "${1:-}" != "--" ]]; do
+    envs+=("$1")
+    shift
+    [[ $# -ge 1 ]] || { echo "run_case ${name}: missing closing --" >&2; exit 2; }
+  done
   shift
   rm -f "$STDIN_LOG" "$KCTL_CFGVIEW_LOG" "$KCTL_SAR_LOG" "$KCTL_WHOAMI_LOG"
   local out code
