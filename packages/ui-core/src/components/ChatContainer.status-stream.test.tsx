@@ -5575,6 +5575,15 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     onComplete?.();
   }
 
+  function wireBareRRViaChatStream() {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitBareRRFromChatStream(opts);
+    });
+  }
+
   function sendAndSettle(input: HTMLElement) {
     return act(async () => {
       fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
@@ -5584,12 +5593,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
   }
 
   it("UT-CONSOLE-497-001: truthy non-string statusMetadata fields abstain from the investigation-context bar", async () => {
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      emitBareRRFromChatStream(opts);
-    });
+    wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Investigating", {
         alert_name: { bad: 1 }, namespace: { bad: 1 },
@@ -5613,19 +5617,19 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     expect(bar.textContent).not.toContain("Cluster");
   });
 
-  it("UT-CONSOLE-497-001b: empty-string statusMetadata fields abstain like non-strings (the #497 boundary)", async () => {
-    // A validator that only checked typeof === "string" would pass 001 and
-    // 007 while regressing the empty-string abstain half of the contract.
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      emitBareRRFromChatStream(opts);
-    });
+  it("UT-CONSOLE-497-001b: empty-string primary spellings abstain — the fallback spelling renders (the discriminating boundary)", async () => {
+    // Discriminating probe (closed-form): a typeof-only validator returns
+    // "" for the primary spelling — "" is NOT nullish, so the ?? chain
+    // STOPS there and the falsy render guard hides the field; the true
+    // abstain convention converts "" to null and falls THROUGH to the
+    // fallback spelling, which renders. Only the real convention passes.
+    wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Investigating", {
-        alert_name: "", signal_name: "", namespace: "",
-        target_namespace: "", target: "", resource: "", cluster_id: "",
+        alert_name: "", signal_name: "HighMemoryUsage",
+        namespace: "", target_namespace: "staging",
+        target: "", resource: "Deployment/api",
+        cluster_id: "",
       });
     });
 
@@ -5634,19 +5638,15 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     await sendAndSettle(input);
 
     const bar = await screen.findByTestId("investigation-context");
-    expect(bar.textContent).not.toContain("Alert");
-    expect(bar.textContent).not.toContain("Namespace");
-    expect(bar.textContent).not.toContain("Resource");
+    expect(bar).toHaveTextContent("HighMemoryUsage");
+    expect(bar).toHaveTextContent("staging");
+    expect(bar).toHaveTextContent("Deployment/api");
+    // cluster_id has no fallback slot: the empty primary abstains to nothing.
     expect(bar.textContent).not.toContain("Cluster");
   });
 
   it("UT-CONSOLE-497-007: valid statusMetadata strings render the investigation-context bar fields verbatim", async () => {
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      emitBareRRFromChatStream(opts);
-    });
+    wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Investigating", {
         alert_name: "KubePodCrashLooping", namespace: "demo",
@@ -5666,12 +5666,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
   });
 
   it("UT-CONSOLE-497-007b: the secondary fallback branches render when only the alternate spellings are present", async () => {
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      emitBareRRFromChatStream(opts);
-    });
+    wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("Investigating", {
         signal_name: "HighMemoryUsage", target_namespace: "staging", resource: "Deployment/api",
