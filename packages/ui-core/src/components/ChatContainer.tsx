@@ -988,6 +988,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // round boundary for this RR's first read.
       markerUidAtReadRef.current = {};
       markerUidAtPhaseExitRef.current = new Map();
+      approvalTokenRoundUidRef.current = {};
       // awaitingPhaseMemoryRef needs NO reset here: the rrId switch resets
       // statusPhase to undefined first, and the phase effect's undefined
       // branch clears the memory before any defined phase can arrive —

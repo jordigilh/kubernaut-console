@@ -2760,7 +2760,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         }
         return read();
       }
-      if (toolName === "kubernaut_approve" && options.approveError) {
+      if (toolName === "kubernaut_approve") {
+        if (!options.approveError) throw new Error("Approve clicked without approveError configured — the flow-broken fallback would synthesize a -1 'unknown outcome' the cell can't observe");
         options.onApproveError?.();
         return Promise.resolve({ error: options.approveError });
       }
@@ -3021,11 +3022,23 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Read 1: the marker is uid-less (the legacy shape) — no uid to clear.
     await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
 
-    // The wire mints uid-1 MID-ROUND (after read 1, before the boundary).
+    // The wire mints uid-1 MID-ROUND (after read 1, before the boundary) —
+    // asserted BEFORE the re-arm so the boundary capture's input is pinned.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request", { name: "rar-i", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Mid-round mint", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
       await drainMicrotasks(2);
     });
+    await waitFor(() => {
+      const markers = screen.getAllByTestId("approval-ref-marker");
+      expect(markers.length).toBeGreaterThan(0);
+    });
+    // The mid-round uid-1 is observable via the abstention it causes: a
+    // DIFFERENT-uid resolution cannot stamp while it owns the marker.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-i", rarUid: "uid-9", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(2);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
     // The re-arm: the boundary captures uid-1; read 2 (UI-observable via
     // its distinct reason) clears it before the resolution is sent.
