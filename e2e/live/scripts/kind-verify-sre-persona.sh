@@ -80,7 +80,9 @@ TOKEN_JSON="$(curl -ksS --max-time 20 -o - -w '\n%{http_code}' \
 TOKEN_BODY="$(echo "${TOKEN_JSON}" | sed '$d')"
 TOKEN_CODE="$(echo "${TOKEN_JSON}" | tail -1)"
 if [[ "${TOKEN_CODE}" != "200" ]]; then
-  echo "::error::sre persona preflight: the sre persona could not authenticate (HTTP ${TOKEN_CODE}) — realm drift removed the persona or changed its credentials" >&2
+  # Squeeze newlines so the body renders on one line (multi-line bodies
+  # from the endpoint would otherwise split the ::error:: annotation).
+  echo "::error::sre persona preflight: the sre persona could not authenticate (HTTP ${TOKEN_CODE}, body: ${TOKEN_BODY//$'\n'/}) — realm drift removed the persona or changed its credentials" >&2
   exit 1
 fi
 ACCESS_TOKEN="$(jq -er '.access_token' <<<"${TOKEN_BODY}")" || {

@@ -133,7 +133,7 @@ exit 0
 EOF
 chmod +x "${WORK}/bin/curl"
 if run_script 'e2e-apifrontend-secret'; then fail "a 401 passed the preflight"; fi
-grep -q 'could not authenticate (HTTP 401)' "${WORK}/stderr.txt" || fail "401 reported the wrong failure: $(cat "${WORK}/stderr.txt")"
+grep -q 'could not authenticate (HTTP 401, body: {"error":"unauthorized_client"})' "${WORK}/stderr.txt" || fail "401 reported the wrong failure: $(cat "${WORK}/stderr.txt")"
 
 if run_script ''; then fail "a missing client secret passed the preflight"; fi
 grep -q 'Usage:' "${WORK}/stdout.txt" || fail "missing secret did not fail with usage: $(cat "${WORK}/stdout.txt")"
