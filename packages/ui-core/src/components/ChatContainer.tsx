@@ -1822,8 +1822,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           if (bindingDenial) {
             // Proven denial under drift: release AND drop the binding on
             // both sides (4981715923 — the retry must re-read, never
-            // re-send the token the backend just rejected).
+            // re-send the token the backend just rejected). The denial
+            // proves the round moved HERE TOO — retire the dispatched uid
+            // so the drifted transcript's fresh round does not abstain
+            // against it (the same-investigation branch's reasoning).
             delete approvalReviewTokensRef.current[rarName];
+            invalidateStaleMarkerUid(rarName, dispatchedMarkerUid);
             stripCardBindingToken(rarName);
           }
           return (provablyPreExecution || bindingDenial) ? false : undefined;
