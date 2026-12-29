@@ -141,7 +141,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
     [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete, historyIncompleteRef } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete, historyIncompleteRef, cappedGapFloorRef, markHistoryIncomplete } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -407,7 +407,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (messages.length === 0 && draftRef.current === "") return;
     ensureAbandonmentSeeded();
     const conversationId = getConversationId();
-    if (conversationId) history.store.save({
+    if (conversationId) {
+      const saved = history.store.save({
       conversationId,
       messages,
       phase: currentPhase,
@@ -422,10 +423,20 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // mid-stream would persist the stale stored value while the stamped
       // appends advance the next floor — burial without a note). With NO
       // restored snapshot the ref is meaningless (seeds false) — omit, and
-      // the store carries the stored value instead of clearing it.
-      historyIncomplete: history?.restored ? historyIncompleteRef.current : undefined,
+      // the store carries the stored value instead of clearing it. A
+      // signal-set TRUE ref persists regardless of restore (a fresh
+      // owner's trim loss must survive the remount). The checkpoint
+      // follows the same restored shape as the message-change save.
+      historyIncomplete: historyIncompleteRef.current === true ? true : history?.restored ? historyIncompleteRef.current : undefined,
+      cappedGapFloor: history?.restored ? cappedGapFloorRef.current : cappedGapFloorRef.current !== null ? cappedGapFloorRef.current : undefined,
     });
-  }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
+    // The store's trim signal: the marker already landed in that save
+    // (store-atomic); sync the ref AND state so a hidden-then-revealed
+    // tab renders the note. Success-gated — a refused save persisted
+    // nothing, so no loss happened.
+    if (saved && history.store.wasLastSaveTrimmedKeyged()) markHistoryIncomplete();
+    }
+  }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded, historyIncompleteRef, cappedGapFloorRef, markHistoryIncomplete]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one
   // captured when the edit happened (a stream settling inside the debounce
   // window must not be overwritten by the older transcript).
