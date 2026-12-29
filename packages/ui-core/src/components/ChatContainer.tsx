@@ -988,7 +988,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // round boundary for this RR's first read.
       markerUidAtReadRef.current = {};
       markerUidAtPhaseExitRef.current = new Map();
-      approvalTokenRoundUidRef.current = {};
+      // approvalTokenRoundUidRef stays: it is RAR-scoped and lives with the
+      // cached token, which a retained card carries across the RR switch —
+      // clearing it here would orphan the association a later denial keys
+      // on. It dies with the token (stripCardBindingToken) or the
+      // conversation (clearConversation).
       // awaitingPhaseMemoryRef needs NO reset here: the rrId switch resets
       // statusPhase to undefined first, and the phase effect's undefined
       // branch clears the memory before any defined phase can arrive —
@@ -1664,6 +1668,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       return rest;
     });
     delete approvalReviewTokensRef.current[rarName];
+    // The token's uid association dies with the token — a later denial must
+    // not key on an association whose binding no longer exists.
+    delete approvalTokenRoundUidRef.current[rarName];
   }, []);
 
   // A binding denial proves the DISPATCHED uid (the token-read's observed

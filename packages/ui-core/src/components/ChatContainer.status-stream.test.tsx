@@ -3146,13 +3146,18 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
 
     // Release the held re-read — the refresh completes without disturbing
-    // the stamped resolution.
+    // the stamped resolution. The card becomes DECIDABLE again (the
+    // accepted read-landing residual: the Pending read has no marker
+    // resolution to override, so the offer state re-arms while the
+    // transcript keeps the Approved stamp) — asserted so the accepted
+    // behavior is recorded, not accidental.
     await act(async () => {
       h.releaseHeldRead();
       await drainMicrotasks(4);
     });
     await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
   });
 
   // The FALLBACK horn of the token-uid conflation, pinned as a conscious
