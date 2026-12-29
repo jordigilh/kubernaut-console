@@ -153,6 +153,20 @@ if [[ "$MODE_SUB" == "sar" ]]; then
       *) echo "stub kubectl: SAR resourceAttributes.${attr} is \"${val}\", expected use/kubernaut.ai/tools" >&2; exit 3 ;;
     esac
   done
+  # Identity pins: the SAR must carry the JWT identity (preferred_username,
+  # which the script consistency guard proves equals the login username;
+  # groups ["sre"]) — a regression swapping, dropping or mis-encoding them
+  # dies here, never passes silently.
+  expected_user="${LIVE_E2E_KEYCLOAK_USERNAME:-}"
+  sar_user="$(jq -er ".spec.user // empty" <<<"$sar")" || {
+    echo "stub kubectl: SAR spec carries no user" >&2; exit 3
+  }
+  [[ "$sar_user" == "$expected_user" ]] || {
+    echo "stub kubectl: SAR spec.user is \"${sar_user}\", expected the JWT preferred_username \"${expected_user}\"" >&2; exit 3
+  }
+  jq -e ".spec.groups == [\"sre\"]" <<<"$sar" >/dev/null || {
+    echo "stub kubectl: SAR spec.groups is not the JWT groups claim [\"sre\"]" >&2; exit 3
+  }
   printf "%s\n" "$sar" >> "${KCTL_SAR_LOG:-/dev/null}"
   mode="${KCTL_SAR:-allow}"
   if [[ -n "${KCTL_SAR_ONE_TOOL:-}" ]]; then
