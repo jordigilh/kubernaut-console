@@ -3,6 +3,7 @@ import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent, type SessionTranscriptRead } from "../console/session-transcript-read";
+import { REFUSAL_REASON_EMPTY_ON_RECORD_PROSE } from "../console/followup-transcript";
 import { compareRFC3339, compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED } from "../lib/chat-history-store";
@@ -1471,7 +1472,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           updateAgent({
             isStreaming: false,
             text: `Refused: ${parsed.refusalReason === ""
-              ? "the refusal reason is empty on the record."
+              ? REFUSAL_REASON_EMPTY_ON_RECORD_PROSE
               : (parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context.")}`,
           });
           return true;

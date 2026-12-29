@@ -803,6 +803,38 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
   });
 
+  // UT-CONSOLE-480-003: the ladder's absent arm — refused:true with
+  // refusal_reason OMITTED (undefined, distinct from the "" anomaly of 002)
+  // renders the out-of-context fallback. Pins the three-way boundary so the
+  // naming arm cannot swallow the fallback arm. FedRAMP SI-10.
+  it("UT-CONSOLE-480-003: refused:true with refusal_reason absent renders the out-of-context fallback (absent ≠ empty)", async () => {
+    const transport = followupTransport();
+    transport.setAnswer({ rr_id: "rr-test-001", refused: true });
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "can you restart prod?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(screen.getByText(/Refused: the question is outside the recorded as-of-terminal context/)).toBeVisible());
+    // The empty-on-record prose must NOT render for an absent reason.
+    expect(screen.queryByText(/Refused: the refusal reason is empty on the record\./)).toBeNull();
+    // The composer stays enabled for the next question (AC-6 parity).
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "what did you check?" } });
+    });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  });
+
   it("the typed lifetime_cap_expired reaper refusal renders verbatim and the composer stays enabled (both reaper arms pinned)", async () => {
     // Plan §4b: the AF reaper's 4h lifetime cap refuses lazily at tool-call
     // time with the typed lifetime_cap_expired refusal while the session

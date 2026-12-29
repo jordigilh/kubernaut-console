@@ -114,15 +114,19 @@ open http://localhost:30418
 
 ### Dex Configuration
 
-Ensure Dex has the console's redirect URI registered:
+Ensure Dex has the console's redirect URI registered — the client the
+Kind proxy Secret carries is `kubernaut-apifrontend` and the redirect is
+the proxy's `--redirect-url` (see `deploy/kind/dex-client.yaml` and the
+[Local/Kind deployment with an IdP](#localkind-deployment-with-an-idp)
+section below for the full guide):
 
 ```yaml
 staticClients:
-  - id: kubernaut-console
-    name: Kubernaut Console
-    secret: <client-secret>
+  - id: kubernaut-apifrontend
+    name: Kubernaut API Frontend
+    secret: e2e-client-secret
     redirectURIs:
-      - http://localhost:30418/oauth2/callback
+      - http://localhost:4180/oauth2/callback
 ```
 
 ---
@@ -255,6 +259,22 @@ signature verification failed"). Always set the explicit JWKS path (Dex:
 `.../dex/keys`; Keycloak: `.../realms/<realm>/protocol/openid-connect/certs`).
 
 ### 4. Verify
+
+Host access first: Dex listens on the in-cluster Service
+(`dex.kubernaut-system.svc:5556`), so both the token request below and the
+browser's round-trip through Dex need a port-forward, and the callback
+lands on the proxy's `--redirect-url` port (4180), which the NodePort does
+not cover:
+
+```bash
+kubectl -n kubernaut-system port-forward svc/dex 5556:5556 &
+kubectl -n kubernaut-system port-forward svc/kubernaut-console 4180:4180 &
+```
+
+(The issuer URL bakes `dex.kubernaut-system.svc` into the browser flow;
+add a `127.0.0.1 dex.kubernaut-system.svc` /etc/hosts entry, or use the
+[kubernaut-demo-scenarios](https://github.com/jordigilh/kubernaut-demo-scenarios)
+setup, which wires host access for the demo lane.)
 
 ```bash
 # A token from Dex (ROPC against /token):
