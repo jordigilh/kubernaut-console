@@ -43,6 +43,19 @@ export const FOLLOWUP_EVENT_TYPES = {
 export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
   "Follow-up Q&A content is not carried by this audit read yet: DataStorage must upgrade together with API Frontend (kubernaut#2899), and older correlation readers reject the apifrontend.followup.* event types. The transcript projection fails closed.";
 
+/**
+ * The refused-render ladder's single home — consumed by both the audit
+ * transcript render (audit-screen.tsx) and the live chat render
+ * (useChat.ts): the ruled empty-anomaly message, the absent-reason
+ * fallback, and the verbatim reason each resolve here, so neither the
+ * prose nor the "Refused: " prefix can drift between the surfaces.
+ */
+export function refusalText(refusalReason: string | undefined): string {
+  if (refusalReason === "") return "Refused: the refusal reason is empty on the record.";
+  if (refusalReason === undefined) return "Refused: the question is outside the recorded as-of-terminal context.";
+  return `Refused: ${refusalReason}`;
+}
+
 /** One Q&A exchange, reconstructed from typed follow-up events. */
 export interface FollowupExchange {
   /** The recorded question (query_received; answer_delivered may re-carry it). */

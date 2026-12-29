@@ -30,6 +30,14 @@ export const CHAT_HISTORY_TOMBSTONE_KEY = "kubernaut-console-history-logout"; //
 
 export const CHAT_HISTORY_VERSION = 1;
 export const CHAT_HISTORY_MAX_MESSAGES = 200;
+/**
+ * The checkpoint value for a gap whose lower bound is UNKNOWN: a
+ * pre-change (legacy, floor-less) walk that ended truncated left un-walked
+ * pages below whose times are unbounded — no `after` floor exists to bound
+ * them. Converts on the FIRST computed bridge floor (any floor may exclude
+ * the interval). Distinct from every RFC3339 value by construction.
+ */
+export const CAPPED_GAP_FLOOR_UNBOUNDED = "unbounded";
 export const CHAT_HISTORY_MAX_BYTES = 256 * 1024;
 export const CHAT_HISTORY_TTL_MS = 24 * 60 * 60 * 1000;
 const TOMBSTONE_MAX_ENTRIES = 16;
@@ -315,13 +323,25 @@ export interface RestoredChatHistory {
    */
   stitchingProvenance?: "bridge";
   /**
-   * Set when a truncated resync left a
-   * permanent gap (window-cut events the floor can no longer reach) —
-   * the incomplete-history note renders from this across remounts,
-   * independent of the latest read's completeness, until backward paging
-   * recovers the gap.
+   * Set when recorded progress was permanently lost: a truncated resync
+   * that left a gap the floor can no longer reach, a save-time byte-trim
+   * eviction of a COMPLETE bridge pair (store-atomic persist), or a capped
+   * gap a later floor passed (the checkpoint convert). The
+   * incomplete-history note renders from this across remounts, independent
+   * of the latest read's completeness.
    */
   historyIncomplete?: true;
+  /**
+   * The recoverable-gap checkpoint: the earliest time among the tail events
+   * the eviction guard's cap WITHHELD (they stay re-fetchable while the
+   * read floor does not pass it), or the unbounded sentinel when the gap's
+   * lower bound is unknown (a floor-less pre-change walk that ended
+   * truncated — the un-walked region converts on the first bridge floor).
+   * Sanitized at projection — a non-RFC3339, non-sentinel stored value
+   * drops (field-level, like the marker above; never rejects the
+   * snapshot).
+   */
+  cappedGapFloor?: string;
   /**
    * #340 M-6: rr_ids whose investigation had a cancellation REQUESTED on
    * page abandonment (kubernaut#2370 contract; best-effort delivery, server
@@ -362,6 +382,13 @@ interface StoredSnapshot {
    * only, never fatal).
    */
   historyIncomplete?: true;
+  /**
+   * The recoverable-gap checkpoint (earliest withheld event time). Absent
+   * on legacy snapshots; a non-RFC3339 stored value drops at projection
+   * (field-level fail-open — never rejects the snapshot, never NaN-compares
+   * downstream).
+   */
+  cappedGapFloor?: string;
 }
 
 /** Fields persisted per message — the exhaustive D7 allowlist. */
@@ -1666,6 +1693,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     // rather than rejecting the snapshot (unlike the stitching stamp, it
     // decides no mode).
     historyIncomplete: snapshot.historyIncomplete === true ? true : undefined,
+    cappedGapFloor: typeof snapshot.cappedGapFloor === "string" && (isValidRFC3339Timestamp(snapshot.cappedGapFloor) || snapshot.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED) ? snapshot.cappedGapFloor : undefined,
   };
 }
 
@@ -1818,9 +1846,17 @@ export interface ChatHistorySaveInput {
    * The gap marker. `true` persists it, `false` clears it, and
    * `undefined` CARRIES FORWARD the same conversation's stored value (the
    * M-6 rule — the draft/pagehide flushes omit the field and must never
-   * drop the marker).
+   * drop the marker). A byte-trim eviction of a COMPLETE pair overrides
+   * the resolved value to `true` inside save() (store-atomic persist).
    */
   historyIncomplete?: boolean;
+  /**
+   * The recoverable-gap checkpoint (earliest withheld event time).
+   * `undefined` carries forward the stored value (the M-6 rule);
+   * `null` clears; an RFC3339 string sets. Sanitized at projection: a
+   * non-RFC3339 value drops (fail-open to no-checkpoint).
+   */
+  cappedGapFloor?: string | null;
   /**
    * #340 M-6: the abandonment-cancellation record. `undefined` carries
    * forward the record currently stored for the SAME conversation (the
@@ -1845,6 +1881,14 @@ export type DiscardResult = "removed" | "skipped-peer" | "skipped-unreadable" | 
 export interface ChatHistoryStore {
   load(): RestoredChatHistory | null;
   save(input: ChatHistorySaveInput): boolean;
+  /**
+   * True when the LAST save()'s byte trim evicted a COMPLETE bridge pair
+   * (store-observed permanent loss). Read right after a save() that
+   * returned TRUE — a false return means nothing reached at rest (the
+   * degrade and fence-rollback exits), so the signal must not be acted
+   * on. Reset at each save's start.
+   */
+  wasLastSaveTrimmedKeyged(): boolean;
   /**
    * #340 M-6: records that rr_id's investigation had a cancellation
    * requested on abandonment, appending `abandonmentCancelledRrIds` to the
@@ -1915,6 +1959,18 @@ export interface ChatHistoryStore {
    * be dropped when the predecessor's key is removed.
    */
   readAbandonmentCancelledRrIds(): string[];
+  /**
+   * Round 8 (review 943ce0f0): the CURRENT drawer's persisted gap state
+   * (marker + checkpoint), validated by the shared carry-forward reader —
+   * same-conversation values carry; a foreign id, an absent drawer, or an
+   * unbound store fails closed to { historyIncomplete: false,
+   * cappedGapFloor: null }. The automatic rotation reads it BEFORE
+   * retargetKeys (after the retarget the store's carry reads the empty
+   * successor drawer) so the successor save can carry the predecessor's —
+   * possibly peer-written — protection explicitly. Best-effort by design:
+   * it must never throw, degrade, or fail the rekey that called it.
+   */
+  readPersistedGapState(): { historyIncomplete: boolean; cappedGapFloor: string | null };
   resumeFromRekey(epoch: number): void;
   /** Round 9: capture the current drawer's key+raw before a retarget
    * (suspension in effect — artifact-free); refuses when closed. */
@@ -2153,8 +2209,8 @@ export function createChatHistoryStore(options: {
    */
   // The shared carry-forward reader: the same-conversation, parseable,
   // in-budget stored snapshot — the M-6 rule's guards, one definition for
-  // both carried fields (a second tab's snapshot must never bleed a
-  // marker into this conversation's save).
+  // all carried fields (a second tab's snapshot must never bleed a marker
+  // or a checkpoint into this conversation's save).
   const readCarryableSnapshot = (conversationId: string): StoredSnapshot | undefined => {
     try {
       const raw = storage.getItem(keys.snapshot);
@@ -2177,6 +2233,19 @@ export function createChatHistoryStore(options: {
     const ids = wire.filter((id): id is string => typeof id === "string");
     return ids.length > 0 ? ids : undefined;
   };
+
+  // The gap-state resolution for the carried fields (marker + checkpoint),
+  // ONE definition for the save carry and the rotation's predecessor read
+  // (the read must resolve exactly what a carry would). The restore-side
+  // projection keeps its own undefined-vs-null copy in projectStoredSnapshot
+  // — a different nullability contract, deliberately not consolidated.
+  const carriedGapStateFrom = (snapshot: StoredSnapshot | undefined): { historyIncomplete: boolean; cappedGapFloor: string | null } => ({
+    historyIncomplete: snapshot?.historyIncomplete === true,
+    cappedGapFloor:
+      typeof snapshot?.cappedGapFloor === "string" && (isValidRFC3339Timestamp(snapshot.cappedGapFloor) || snapshot.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED)
+        ? snapshot.cappedGapFloor
+        : null,
+  });
 
   const load = (): RestoredChatHistory | null => {
     if (closed) return null;
@@ -2236,8 +2305,16 @@ export function createChatHistoryStore(options: {
     return restoredView;
   };
 
+  // Per-save signal — true when THIS save's byte trim evicted a COMPLETE
+  // bridge pair (store-observed permanent loss: the evicted pairs sit below
+  // the surviving floor anchor and can never be re-fetched). Reset at each
+  // save's start; read by the hook's save consumers right after the save
+  // returns so the sticky marker's ref/state sync in the SAME task.
+  let lastSaveTrimmedKeyged = false;
+
   const save = (input: ChatHistorySaveInput): boolean => {
     if (closed) return false;
+    lastSaveTrimmedKeyged = false;
     // CodeRabbit #360 round 10 (r4949584068): a save whose conversation id
     // does not match the store's BOUND drawer is an artifact of a rotation
     // race — refuse it rather than landing B's id under A's key (the
@@ -2287,15 +2364,25 @@ export function createChatHistoryStore(options: {
     // id (the drawer key's lineage) — the successor id would be the exact
     // wrong-lineage artifact the suspension exists to prevent.
     const persistedConversationId = allowedPredecessorWrite ? expectedConversationId! : input.conversationId;
-    // One stored-snapshot read carries both M-6 fields when their inputs
-    // are omitted (the double parse of two independent readers was a
-    // review finding — saves fire per message-change).
+    // One stored-snapshot read carries all carried fields (the M-6 ids, the
+    // marker, the checkpoint) when their inputs are omitted (the double
+    // parse of two independent readers was a review finding — saves fire
+    // per message-change).
     let abandonmentCancelledRrIds: readonly string[] | undefined = input.abandonmentCancelledRrIds;
     let resolvedHistoryIncomplete = input.historyIncomplete;
-    if (abandonmentCancelledRrIds === undefined || resolvedHistoryIncomplete === undefined) {
+    // The checkpoint carries like the M-6 fields: undefined carries the
+    // stored value; an explicit null or string sets/clears. Sanitized:
+    // only an RFC3339-valid string persists.
+    let resolvedCappedGapFloor: string | null | undefined = input.cappedGapFloor;
+    if (abandonmentCancelledRrIds === undefined || resolvedHistoryIncomplete === undefined || resolvedCappedGapFloor === undefined) {
       const carryable = readCarryableSnapshot(persistedConversationId);
       if (abandonmentCancelledRrIds === undefined) abandonmentCancelledRrIds = carriedIdsFrom(carryable);
-      if (resolvedHistoryIncomplete === undefined) resolvedHistoryIncomplete = (carryable?.historyIncomplete === true) ? true : false;
+      // Round 8: the marker+checkpoint resolution is the shared
+      // carriedGapStateFrom — one definition for this carry and the
+      // rotation's predecessor read.
+      const carriedGap = carriedGapStateFrom(carryable);
+      if (resolvedHistoryIncomplete === undefined) resolvedHistoryIncomplete = carriedGap.historyIncomplete;
+      if (resolvedCappedGapFloor === undefined) resolvedCappedGapFloor = carriedGap.cappedGapFloor;
     }
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
@@ -2306,6 +2393,7 @@ export function createChatHistoryStore(options: {
       phase: input.phase ?? null,
       interruptedAtSave,
       ...(resolvedHistoryIncomplete === true ? { historyIncomplete: true as const } : {}),
+      ...(resolvedCappedGapFloor !== null && resolvedCappedGapFloor !== undefined ? { cappedGapFloor: resolvedCappedGapFloor } : {}),
       ...(abandonmentCancelledRrIds && abandonmentCancelledRrIds.length > 0
         ? { abandonmentCancelledRrIds }
         : {}),
@@ -2340,9 +2428,31 @@ export function createChatHistoryStore(options: {
       }
       while (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length > 1) {
         const hugeIdx = messages.findIndex((message) => !isCompleteBridgePair(message) && BufferLike.byteLength(message.text) > CHAT_HISTORY_MAX_BYTES);
-        messages = hugeIdx === -1
-          ? evictOneByReplayability(messages)
-          : [...messages.slice(0, hugeIdx), truncateMessageText(messages[hugeIdx]!, TRUNCATION_MARKER), ...messages.slice(hugeIdx + 1)];
+        if (hugeIdx === -1) {
+          // A byte-budget eviction of a COMPLETE pair is store-observed
+          // permanent loss. Pair-count the eviction (a keyless eviction is
+          // the pre-existing browser-only protection, not recorded loss):
+          // on a drop, signal the trim AND persist the marker into THIS
+          // save's output (store-atomic) — before the next serialize(),
+          // so every loop exit carries it. The OR overrides every resolved
+          // value including an explicit false; a consumer that passed
+          // explicit false syncs its ref from the signal right after.
+          // clearHistory's fresh start is safe for a different reason: its
+          // explicit rotation's successor save is empty or pair-free (the
+          // messages.length > 0 || draft !== "" guard below at the call
+          // site), so no signal can fire there.
+          // trimToCountCap's keyed drops (the count-cap crossing) are the
+          // same burial class but pre-existing behavior that predates this
+          // PR — tracked as a follow-up issue, outside this change.
+          const pairsBefore = messages.filter(isCompleteBridgePair).length;
+          messages = evictOneByReplayability(messages);
+          if (messages.filter(isCompleteBridgePair).length < pairsBefore) {
+            lastSaveTrimmedKeyged = true;
+            resolvedHistoryIncomplete = true;
+          }
+        } else {
+          messages = [...messages.slice(0, hugeIdx), truncateMessageText(messages[hugeIdx]!, TRUNCATION_MARKER), ...messages.slice(hugeIdx + 1)];
+        }
         serialized = serialize();
       }
       if (BufferLike.byteLength(serialized) > CHAT_HISTORY_MAX_BYTES && messages.length === 1) {
@@ -2491,6 +2601,7 @@ export function createChatHistoryStore(options: {
   return {
     load,
     save,
+    wasLastSaveTrimmedKeyged: () => lastSaveTrimmedKeyged,
     recordAbandonmentCancelled,
     clearConversationSnapshot,
     close() { closed = true; },
@@ -2519,6 +2630,13 @@ export function createChatHistoryStore(options: {
       } catch {
         return [];
       }
+    },
+    readPersistedGapState(): { historyIncomplete: boolean; cappedGapFloor: string | null } {
+      // Round 8: the shared carry reader's guards (same-conversation,
+      // parseable, in-budget) with the store's own binding — an unbound
+      // store carries nothing, fail-closed.
+      const carryable = expectedConversationId === undefined ? undefined : readCarryableSnapshot(expectedConversationId);
+      return carriedGapStateFrom(carryable);
     },
     suspendForRekey(epoch: number, options?: { allowPredecessorWrites?: boolean }) {
       rekeySuspendedEpoch = epoch;

@@ -4,6 +4,8 @@ import { A2A_DISPATCH_FAILED_MESSAGE, FRESH_CONTEXT_ERROR, FOLLOWUP_DISPATCH_FAI
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isBodyQuotingMcpError, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
+import { liveRarApprovalRef } from "../lib/approval-ref";
+import { asNullableString } from "../lib/wire-string";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
 import { DEFAULT_SHOW_RAW_THINKING } from "../lib/preferences";
@@ -141,7 +143,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
     [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete, historyIncompleteRef, cappedGapFloorRef, historyIncompleteSeedRef, cappedGapFloorSeedRef, markHistoryIncomplete } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -407,7 +409,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (messages.length === 0 && draftRef.current === "") return;
     ensureAbandonmentSeeded();
     const conversationId = getConversationId();
-    if (conversationId) history.store.save({
+    if (conversationId) {
+      const saved = history.store.save({
       conversationId,
       messages,
       phase: currentPhase,
@@ -416,11 +419,24 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // explicit array sets/clears (clearConversation resets to []), and
       // null (no restore, no abandonment yet) means undefined: preserve
       // whatever the same conversation stored.
-      // The gap marker rides the same M-6 carry rule — this flush
-      // omits historyIncomplete and the store preserves the stored value.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
+      // The gap inputs are DIRTY-TRACKED against their mount seeds: an
+      // unchanged value is OMITTED (the store's carry preserves a PEER
+      // tab's persisted marker/checkpoint for the same drawer — a
+      // pagehide flush passing explicit false/null would clear it); a
+      // deliberate set or clear (this mount changed the ref from its
+      // seed) passes explicitly. The store-atomic trim persist is
+      // unaffected (it overrides inside save()).
+      historyIncomplete: historyIncompleteRef.current !== historyIncompleteSeedRef.current ? historyIncompleteRef.current : undefined,
+      cappedGapFloor: cappedGapFloorRef.current !== cappedGapFloorSeedRef.current ? cappedGapFloorRef.current : undefined,
     });
-  }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded]);
+    // The store's trim signal: the marker already landed in that save
+    // (store-atomic); sync the ref AND state so a hidden-then-revealed
+    // tab renders the note. Success-gated — a refused save persisted
+    // nothing, so no loss happened.
+    if (saved && history.store.wasLastSaveTrimmedKeyged?.()) markHistoryIncomplete();
+    }
+  }, [history, getConversationId, messages, currentPhase, ensureAbandonmentSeeded, historyIncompleteRef, cappedGapFloorRef, markHistoryIncomplete]);
   // The debounce timer must fire the LATEST persistSnapshot, not the one
   // captured when the edit happened (a stream settling inside the debounce
   // window must not be overwritten by the older transcript).
@@ -651,8 +667,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       return;
     }
 
-    const rarName = (statusMetadata?.approval_request_name as string) ?? undefined;
-    if (!rarName || approvalFetchedRef.current?.rarName === rarName) return;
+    // Normalize: a truthy non-string OR empty-string approval_request_name
+    // abstains, never stamping an invalid value into the marker/fetch
+    // path; the empty-string boundary has its own cell.
+    const rarName = asNullableString(statusMetadata?.approval_request_name);
+    if (rarName === null || approvalFetchedRef.current?.rarName === rarName) return;
     // R18-2: this fetch owns its latch entry until it settles.
     const fetchToken = ++approvalFetchTokenRef.current;
     approvalFetchedRef.current = { rarName, token: fetchToken };
@@ -768,7 +787,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // CR #6: a DIFFERENT RAR's marker — the prior RAR's resolution is
           // not this RAR's history. Dropping it mirrors the side card's
           // name-guard; the ref-unchanged early return above preserves it.
-          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: { ref: approvalData.name, source: "live-rar" }, approvalResolution: undefined };
+          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: liveRarApprovalRef(approvalData.name), approvalResolution: undefined };
           return updated;
         }
         // role is always "agent": the A2A stream is the sole contract for
@@ -785,7 +804,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           text: "",
           timestamp: Date.now(),
           rrId: effectiveRrId,
-          approvalRef: { ref: approvalData.name, source: "live-rar" },
+          approvalRef: liveRarApprovalRef(approvalData.name),
         }];
       });
       // The verified read feeds the permission-gated side card (the
@@ -922,9 +941,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // Accepted residual: an SSE marker whose status replays never
   // carry approval_request_name keeps the watchdog armed for the bounded
   // 600s window (~20 resyncs) — noisy, not silent.
-  const currentRarName = statusMetadata?.approval_request_name as string | undefined;
+  const currentRarName = asNullableString(statusMetadata?.approval_request_name);
   const approvalSurfaceEstablished =
-    (sideCardApproval !== null && !sideCardStale && currentRarName !== undefined && matchesRarName(sideCardApproval.name, currentRarName)) ||
+    (sideCardApproval !== null && !sideCardStale && currentRarName !== null && matchesRarName(sideCardApproval.name, currentRarName)) ||
     approvalDenied;
   const watchdogArmed =
     Boolean(effectiveRrId)
@@ -1498,8 +1517,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // stays a generic no-binding result.
       if (res.error) {
         if (isPermissionDeniedError(res.error)) {
-          const currentName = statusMetadata?.approval_request_name as string | undefined;
-          if (currentName !== undefined && matchesRarName(rarName, currentName)) {
+          const currentName = asNullableString(statusMetadata?.approval_request_name);
+          if (currentName !== null && matchesRarName(rarName, currentName)) {
             setApprovalDenied(true);
           }
           if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {

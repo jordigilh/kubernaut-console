@@ -499,7 +499,6 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // latch B's card. B's Execute stays available while A is pending.
   it("IT-CONSOLE-WORKFLOW-SELECTION-001: a hung selection for A does not disable B's Execute", async () => {
     let resolveSelect: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
-    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     const streams: Array<Parameters<typeof streamA2A>[1]> = [];
     const selectCalls: Array<unknown[]> = [];
     mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
@@ -566,7 +565,6 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      statusOpts = opts;
       opts.onPhaseChange("Investigating", {});
     });
 
@@ -1311,6 +1309,113 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(/invalid resource_id format/i);
     });
     expect(screen.queryByText(/don't have permission to view/i)).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-473-013: a truthy non-string approval_request_name abstains — no approval read, no card", async () => {
+    // Control objectives: ASVS V5.1 — the status-stream metadata is
+    // untrusted; pre-fix the blind cast passed an object into rarName,
+    // stamping it into the marker/fetch path.
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: { evil: 1 } });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    // Non-vacuous proof first (subscription established, phase
+    // delivered), then the abstain asserted after flushing the async
+    // fetch path deterministically — advanceTimersByTimeAsync drains the
+    // microtask queue at every step, so the assertion cannot depend on
+    // today's exact microtask depth (mirroring 013b's waitFor).
+    await waitFor(() => {
+      expect(mockSubscribeStatus).toHaveBeenCalled();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    // The malformed name never becomes a fetch key — and with no fetch,
+    // no downstream marker write (the status-path marker stamps only
+    // after a successful read).
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(0);
+    expect(screen.queryByTestId("approval-countdown")).not.toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-473-013b (positive control): a VALID approval_request_name fetches the approval read exactly once — the 013 abstain cell cannot pass spuriously", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-473-013b" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // "Exactly once" pinned BOTH ways: waitFor until the first read
+    // lands, then flush the async path and assert the count STAYS 1 — a
+    // duplicate-fetch regression fails here, not at the first call.
+    await waitFor(() => {
+      expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(1);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(1);
+    expect(mockSubscribeStatus).toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-473-013c (empty-string boundary): approval_request_name \"\" abstains identically to a non-string — a fresh mount, never a reused subscription", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "" });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+    // Subscription established and phase delivered — the abstain is the
+    // normalization's, not a dead harness. advanceTimersByTimeAsync
+    // drains the microtask queue at every step: the zero-read assertion
+    // is depth-independent.
+    await waitFor(() => {
+      expect(mockSubscribeStatus).toHaveBeenCalled();
+    });
+    // The mount is fresh: exactly ONE subscription, never a reused one.
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(0);
+    expect(screen.queryByTestId("approval-countdown")).not.toBeInTheDocument();
   });
 
   it("IT-CONSOLE-BANNER-012: duplicate approval card is not injected when the chat stream already rendered one for the same RR [console#115]", async () => {
@@ -4769,9 +4874,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       }
       opts.onComplete?.();
     });
-    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      statusOpts = opts;
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-never" });
     });
     mockCallMcpTool.mockImplementation((toolName: string) => {
