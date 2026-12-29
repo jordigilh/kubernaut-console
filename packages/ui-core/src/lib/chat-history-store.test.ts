@@ -4046,7 +4046,12 @@ describe("createChatHistoryStore readPersistedGapState (CodeRabbit round 8)", ()
     storage.setItem(keys.snapshot, JSON.stringify(base(CONVERSATION_B, { historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })));
     expect(store.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
 
-    // An absent drawer and an unbound store both fail closed.
+    // An absent drawer fails closed for a BOUND store too (the raw read
+    // returns null — nothing to carry).
+    storage.removeItem(keys.snapshot);
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
+
+    // An unbound store fails closed regardless of the drawer's content.
     const unbound = createChatHistoryStore({ keys, storage, now: clock });
     expect(unbound.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
   });
