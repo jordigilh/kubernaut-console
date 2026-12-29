@@ -202,8 +202,9 @@ fi
 # 4. Tool grants via SubjectAccessReview — the same object the backend's
 #    SAR checker creates (pkg/apifrontend/auth/sar.go): user and groups come
 #    from the JWT, so the probe measures the real enforcement path and is
-#    immune to the local lane's missing apiserver --oidc-groups-claim
-#    (#489 live receipt: direct can-i --token loses the sre group).
+#    immune to the local lane's apiserver OIDC group mapping (kubernaut#2965
+#    live receipt: the wiring omitted --oidc-groups-claim, fixed upstream;
+#    the SAR design stays either way — it probes the backend's actual path).
 JWT_USERNAME="$(jq -er '.preferred_username // empty' <<<"${JWT_PAYLOAD}")" || {
   echo "::error::sre persona preflight: token carries no preferred_username claim — cannot build the SAR identity" >&2
   exit 1
