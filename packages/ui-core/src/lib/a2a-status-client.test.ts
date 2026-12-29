@@ -475,6 +475,58 @@ describe("subscribeRRStatus", () => {
     }));
   });
 
+  it("UT-CONSOLE-STATUS-497-002: a non-numeric error code abstains to undefined — not_found never misroutes, no coerced code surfaces", async () => {
+    // #497 round-5 hazard sweep: the whole envelope, not just the field a
+    // finding named. code: {bad:1} previously flowed into StatusStreamError
+    // unchecked; now it abstains.
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        error: { code: { bad: 1 }, message: "boom" },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, onNotFound: vi.fn(), maxRetries: 0 });
+
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: "boom",
+      code: undefined,
+    }));
+  });
+
+  it("UT-CONSOLE-STATUS-497-003: a closing frame with a non-string reason and truthy-object reconnect abstains — empty reason, complete (never a bogus retry)", async () => {
+    // #497 round-5 hazard sweep: the closing params are the same untrusted
+    // payload family at the same choke point.
+    const onClosing = vi.fn();
+    const onReconnecting = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1", method: "status/closing",
+        params: { reason: { bad: 1 }, reconnect: { bad: 1 } },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError: vi.fn(), onClosing, onReconnecting, maxRetries: 3 });
+
+    expect(onClosing).toHaveBeenCalledWith("");
+    expect(onReconnecting).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-STATUS-497-004: a truthy non-boolean final flag abstains — the frame is terminal only on a real boolean or a terminal phase", async () => {
+    const onTerminal = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1", method: "status/update",
+        params: { phase: "Investigating", final: { bad: 1 }, metadata: {} },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError: vi.fn(), onTerminal, maxRetries: 0 });
+
+    expect(onTerminal).not.toHaveBeenCalled();
+  });
+
   // kubernaut-console#90 (F-12): `params.phase` was cast straight to
   // RRPhase with no runtime check; a missing/non-string phase would
   // propagate to onPhaseChange unchecked.

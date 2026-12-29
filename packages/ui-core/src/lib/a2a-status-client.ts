@@ -16,8 +16,8 @@ export const STATUS_STREAM_IDLE_TIMEOUT_MS = 300_000;
 const RR_NOT_FOUND_CODE = -32001;
 
 export class StatusStreamError extends Error {
-  code: number;
-  constructor(message: string, code: number) {
+  code: number | undefined;
+  constructor(message: string, code: number | undefined) {
     super(message);
     this.code = code;
     this.name = "StatusStreamError";
@@ -130,32 +130,40 @@ async function attemptSubscription(
     (parsed) => {
       if (!(options.isCurrent?.() ?? true)) return "stale";
       if (parsed.error) {
-        // #497: the error envelope is untrusted wire payload — the message
-        // abstains (asNullableString) exactly like streamA2A's sibling path.
-        const err = parsed.error as { code: number; message: string };
+        // #497 (round-5 hazard sweep — the WHOLE envelope at this choke
+        // point, not just the field a finding named): message and code are
+        // untrusted wire payload; the cast types say so, the guards enforce
+        // it. A non-numeric code abstains to undefined (never misrouting
+        // not_found, never surfacing a coerced object).
+        const err = parsed.error as { code: unknown; message: unknown };
         const msg = asNullableString(err.message) ?? "";
+        const code = typeof err.code === "number" ? err.code : undefined;
         if (isAuthenticationRejectionMessage(msg)) {
           return handleAuthenticationRejection(
             options,
-            new StatusStreamError(msg || "Authentication required", err.code),
+            new StatusStreamError(msg || "Authentication required", code),
           );
         }
-        if (err.code === RR_NOT_FOUND_CODE) {
+        if (code === RR_NOT_FOUND_CODE) {
           return "not_found";
         }
-        options.onError(new StatusStreamError(msg || "Received an error response from the server.", err.code));
+        options.onError(new StatusStreamError(msg || "Received an error response from the server.", code));
         return "fatal";
       }
 
       if (parsed.method === "status/closing" && parsed.params) {
-        const params = parsed.params as { reason: string; reconnect: boolean };
-        options.onClosing?.(params.reason);
-        if (params.reconnect) return "retryable";
+        // #497 hazard sweep: the closing params are the same untrusted
+        // payload family — reason abstains to "" (the callback's string
+        // contract), a non-boolean reconnect abstains to false (complete,
+        // never a bogus retry).
+        const params = parsed.params as { reason: unknown; reconnect: unknown };
+        options.onClosing?.(asNullableString(params.reason) ?? "");
+        if (params.reconnect === true) return "retryable";
         return "complete";
       }
 
       if (parsed.method === "status/update" && parsed.params) {
-        const params = parsed.params as { phase: unknown; final?: boolean; metadata: Record<string, unknown> };
+        const params = parsed.params as { phase: unknown; final?: unknown; metadata: Record<string, unknown> };
         // kubernaut-console#90 (F-12): `phase` was cast straight to RRPhase
         // with no runtime check -- a missing/non-string phase (e.g. server
         // sends `phase: null`) would propagate to onPhaseChange unchecked.
@@ -171,7 +179,7 @@ async function attemptSubscription(
         const phase = params.phase as RRPhase;
         options.onPhaseChange(phase, params.metadata ?? {});
 
-        if (params.final || TERMINAL_PHASES.has(phase)) {
+        if (params.final === true || TERMINAL_PHASES.has(phase)) {
           options.onTerminal?.(phase);
           return "terminal";
         }
