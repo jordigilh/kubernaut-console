@@ -136,7 +136,10 @@ describe("liveRarApprovalRef (single construction site, #470)", () => {
     // census walks ALL production source (not a remembered file list)
     // and matches single- and double-quoted spellings.
     const literal = /source:\s*["'`]\s*live-rar\s*["'`]/;
-    const hits = productionSources(resolve(process.cwd(), "src"))
+    // Anchored to THIS file's location, never the runner's cwd: the census
+    // must not depend on where vitest was launched from.
+    const srcDir = resolve(import.meta.dirname, "..");
+    const hits = productionSources(srcDir)
       .filter(({ source }) => literal.test(source))
       .map(({ name }) => name);
     expect(hits).toEqual(["approval-ref.ts"]);

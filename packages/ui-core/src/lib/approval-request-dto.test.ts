@@ -67,11 +67,18 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(mapped.reviewToken).toBe("tok-1");
   });
 
-  it("UT-CONSOLE-473-006 (sweep, evidenceCollected): a non-array abstains; non-string items drop; an all-malformed array abstains — every surviving item renders as a direct JSX child", () => {
+  it("UT-CONSOLE-473-006 (sweep, evidenceCollected): a non-array abstains; non-string items drop; an all-malformed or EMPTY array abstains — every surviving item renders as a direct JSX child", () => {
     expect(toApprovalRequest({ evidenceCollected: { evil: 1 } }, "rar-1").evidenceCollected).toBeUndefined();
     expect(toApprovalRequest({ evidence_collected: "not-an-array" }, "rar-1").evidenceCollected).toBeUndefined();
     expect(toApprovalRequest({ evidenceCollected: ["log-1", { evil: 1 }, 42] }, "rar-1").evidenceCollected).toEqual(["log-1"]);
     expect(toApprovalRequest({ evidenceCollected: [{ evil: 1 }] }, "rar-1").evidenceCollected).toBeUndefined();
+    // Exact-boundary: [] and an all-malformed array take the SAME abstain
+    // path — a wrong implementation returning [] would fail here.
+    expect(toApprovalRequest({ evidenceCollected: [] }, "rar-1").evidenceCollected).toBeUndefined();
+    // Mixed spelling: a malformed camel value must fall through to a valid
+    // snake value (normalize first, then fall through).
+    const mixed = toApprovalRequest({ evidenceCollected: 42, evidence_collected: ["log-1"] }, "rar-1");
+    expect(mixed.evidenceCollected).toEqual(["log-1"]);
   });
 
   it("UT-CONSOLE-473-007 (sweep, policyEvaluation): a shape that fails the policy-name guard abstains; matched rules keep only string items; the valid shape passes verbatim", () => {
@@ -81,6 +88,13 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(toApprovalRequest({ policyEvaluation: { policyName: 42, matchedRules: ["r"] } }, "rar-1").policyEvaluation).toBeUndefined();
     const guarded = toApprovalRequest({ policyEvaluation: { policyName: "prod-require-approval", matchedRules: ["rule-1", 7], decision: 42 } }, "rar-1");
     expect(guarded.policyEvaluation).toEqual({ policyName: "prod-require-approval", matchedRules: ["rule-1"], decision: "" });
+    // Mixed spelling inside the policy guard: a malformed camel matchedRules
+    // falls through to a valid snake matched_rules.
+    const mixedRules = toApprovalRequest({ policyEvaluation: { policyName: "p", matchedRules: 42, matched_rules: ["r-1"] } }, "rar-1");
+    expect(mixedRules.policyEvaluation).toEqual({ policyName: "p", matchedRules: ["r-1"], decision: "" });
+    // A malformed camel policy object falls through to a valid snake one.
+    const mixedPolicy = toApprovalRequest({ policyEvaluation: 42, policy_evaluation: { policyName: "p", matchedRules: ["r-1"] } }, "rar-1");
+    expect(mixedPolicy.policyEvaluation).toEqual({ policyName: "p", matchedRules: ["r-1"], decision: "" });
   });
 
   it("UT-CONSOLE-473-008 (sweep, token/binding fields): truthy non-string review_token, decision, and decided_by all abstain — the token-binding path takes the missing-binding refresh, never forwards a malformed token", () => {
@@ -104,14 +118,63 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(empty.decidedBy).toBeUndefined();
   });
 
-  it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-number confidence takes the 0 default; a non-string or empty requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {
+  it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-finite or non-number confidence takes the 0 default; a non-string or empty requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {
     expect(toApprovalRequest({ confidence: { evil: 1 } }, "rar-1").confidence).toBe(0);
     expect(toApprovalRequest({ confidence: "87" }, "rar-1").confidence).toBe(0);
     expect(toApprovalRequest({ confidence: 0 }, "rar-1").confidence).toBe(0);
+    // NaN/Infinity are typeof "number" but no valid confidence.
+    expect(toApprovalRequest({ confidence: Number.NaN }, "rar-1").confidence).toBe(0);
+    expect(toApprovalRequest({ confidence: Number.POSITIVE_INFINITY }, "rar-1").confidence).toBe(0);
+    // Tolerance, not string equality: the mapper computes its own
+    // Date.now() — a tick between the two calls must not flake the cell.
+    const before = Date.now();
     const badRequired = toApprovalRequest({ requiredBy: { evil: 1 } }, "rar-1");
-    expect(badRequired.requiredBy).toBe(new Date(Date.now() + 300_000).toISOString());
-    expect(toApprovalRequest({ required_by: "" }, "rar-1").requiredBy).toBe(new Date(Date.now() + 300_000).toISOString());
+    const delta = Date.parse(badRequired.requiredBy) - (before + 300_000);
+    expect(delta).toBeGreaterThanOrEqual(0);
+    expect(delta).toBeLessThan(60_000);
+    const emptyRequired = toApprovalRequest({ required_by: "" }, "rar-1");
+    expect(Date.parse(emptyRequired.requiredBy) - (before + 300_000)).toBeLessThan(60_000);
     expect(toApprovalRequest({ requiredBy: "2027-01-01T00:00:00Z" }, "rar-1").requiredBy).toBe("2027-01-01T00:00:00Z");
+  });
+
+  it("UT-CONSOLE-473-011 (sweep, identity fields): truthy non-string name/namespace/remediationRequestName abstain to their fallbacks — name falls back to the RAR name, never an object into a typed string field", () => {
+    const mapped = toApprovalRequest({
+      metadata: { name: { evil: 1 }, namespace: 42 },
+      remediationRequestRef: { name: { evil: 1 } },
+      remediation_request: ["rr-1"],
+    }, "rar-fallback");
+    expect(mapped.name).toBe("rar-fallback");
+    expect(mapped.namespace).toBeUndefined();
+    expect(mapped.remediationRequestName).toBeUndefined();
+    const valid = toApprovalRequest({
+      metadata: { name: "rar-meta", namespace: "ns-1" },
+      remediationRequestRef: { name: "rr-ref" },
+    }, "rar-fallback");
+    expect(valid.name).toBe("rar-meta");
+    expect(valid.namespace).toBe("ns-1");
+    expect(valid.remediationRequestName).toBe("rr-ref");
+    expect(toApprovalRequest({ remediation_request: "rr-1" }, "rar-1").remediationRequestName).toBe("rr-1");
+  });
+
+  it("UT-CONSOLE-473-012 (sweep, recommended trio): malformed shapes abstain; valid shapes pass verbatim; malformed camel values fall through to valid snake values", () => {
+    expect(toApprovalRequest({ recommendedWorkflow: { evil: 1 } }, "rar-1").recommendedWorkflow).toBeUndefined();
+    expect(toApprovalRequest({ recommendedWorkflow: { workflowId: "wf-1", version: "1", rationale: { evil: 1 } } }, "rar-1").recommendedWorkflow).toBeUndefined();
+    expect(toApprovalRequest({ recommendedActions: "not-an-array" }, "rar-1").recommendedActions).toBeUndefined();
+    expect(toApprovalRequest({ recommendedActions: [{ action: "run", rationale: { evil: 1 } }] }, "rar-1").recommendedActions).toBeUndefined();
+    expect(toApprovalRequest({ recommendedActions: [] }, "rar-1").recommendedActions).toBeUndefined();
+    expect(toApprovalRequest({ alternativesConsidered: [{ approach: 42, prosCons: "ok" }] }, "rar-1").alternativesConsidered).toBeUndefined();
+    // Valid shapes pass verbatim; malformed items drop, valid items survive.
+    const valid = toApprovalRequest({
+      recommendedWorkflow: { workflowId: "wf-1", version: "1", rationale: "safest" },
+      recommendedActions: [{ action: "run", rationale: "fast" }, { action: 42 }],
+      alternativesConsidered: [{ approach: "patch", prosCons: "small blast radius" }],
+    }, "rar-1");
+    expect(valid.recommendedWorkflow).toEqual({ workflowId: "wf-1", version: "1", rationale: "safest" });
+    expect(valid.recommendedActions).toEqual([{ action: "run", rationale: "fast" }]);
+    expect(valid.alternativesConsidered).toEqual([{ approach: "patch", prosCons: "small blast radius" }]);
+    // Mixed spelling: malformed camel falls through to valid snake.
+    const mixed = toApprovalRequest({ recommendedActions: 42, recommended_actions: [{ action: "run", rationale: "fast" }] }, "rar-1");
+    expect(mixed.recommendedActions).toEqual([{ action: "run", rationale: "fast" }]);
   });
 
   it("UT-CONSOLE-473-010 (boundary, asNullableString's empty-string spelling): an empty-string investigationSummary abstains like a non-string — the validator's null floor, not just its type check", () => {

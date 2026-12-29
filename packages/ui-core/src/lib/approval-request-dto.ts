@@ -26,10 +26,66 @@ function asEvidenceCollected(value: unknown): string[] | undefined {
 }
 
 /**
+ * Shape-guards the wire's recommended-workflow projection: workflowId,
+ * version, and rationale are required strings; anything else abstains
+ * (#473 sweep, ASVS V5.1 — the payload is untrusted).
+ */
+function asRecommendedWorkflow(value: unknown): ApprovalRequest["recommendedWorkflow"] {
+  const record = asRecordOrNull(value);
+  if (!record) return undefined;
+  const workflowId = asNullableString(record.workflowId) ?? asNullableString(record.workflow_id);
+  const version = asNullableString(record.version);
+  const rationale = asNullableString(record.rationale);
+  if (!workflowId || !version || !rationale) return undefined;
+  return { workflowId, version, rationale };
+}
+
+/**
+ * Shape-guards a wire list of string-record items: only an array keeps
+ * the field, and only items whose projection yields a value survive
+ * (#473 sweep, ASVS V5.1). An all-malformed or empty list abstains.
+ */
+function asItemList<T>(value: unknown, project: (record: Record<string, unknown>) => T | null): T[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.flatMap((item) => {
+    const record = asRecordOrNull(item);
+    if (!record) return [];
+    const projected = project(record);
+    return projected === null ? [] : [projected];
+  });
+  return items.length > 0 ? items : undefined;
+}
+
+/**
+ * Shape-guards the wire's recommended actions: each item needs a string
+ * action and rationale (#473 sweep, ASVS V5.1).
+ */
+function asRecommendedActions(value: unknown): ApprovalRequest["recommendedActions"] {
+  return asItemList(value, (record) => {
+    const action = asNullableString(record.action);
+    const rationale = asNullableString(record.rationale);
+    return action !== null && rationale !== null ? { action, rationale } : null;
+  });
+}
+
+/**
+ * Shape-guards the wire's alternatives-considered list: each item needs
+ * a string approach and prosCons (#473 sweep, ASVS V5.1).
+ */
+function asAlternativesConsidered(value: unknown): ApprovalRequest["alternativesConsidered"] {
+  return asItemList(value, (record) => {
+    const approach = asNullableString(record.approach);
+    const prosCons = asNullableString(record.prosCons) ?? asNullableString(record.pros_cons);
+    return approach !== null && prosCons !== null ? { approach, prosCons } : null;
+  });
+}
+
+/**
  * Shape-guards the wire's policy evaluation: a missing/non-string
  * policy name abstains (the whole section), matched rules keep only
- * string items (each renders as a direct JSX child), and the decision
- * string normalizes like its siblings (#473 sweep, ASVS V5.1).
+ * string items (each renders as a direct JSX child), and a missing
+ * decision maps to the empty-string "no decision" spelling so consumers
+ * can distinguish it from a recorded decision (#473 sweep, ASVS V5.1).
  */
 function asPolicyEvaluation(value: unknown): ApprovalRequest["policyEvaluation"] {
   const record = asRecordOrNull(value);
@@ -38,7 +94,7 @@ function asPolicyEvaluation(value: unknown): ApprovalRequest["policyEvaluation"]
   if (!policyName) return undefined;
   return {
     policyName,
-    matchedRules: asEvidenceCollected(record.matchedRules ?? record.matched_rules) ?? [],
+    matchedRules: asEvidenceCollected(record.matchedRules) ?? asEvidenceCollected(record.matched_rules) ?? [],
     decision: asNullableString(record.decision) ?? "",
   };
 }
@@ -71,25 +127,27 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
   const data = spec ?? parsed;
   const meta = parsed.metadata as Record<string, unknown> | undefined;
   return {
-    name: (meta?.name as string) ?? (data.name as string) ?? rarName,
-    namespace: (meta?.namespace as string) ?? (data.namespace as string) ?? undefined,
-    remediationRequestName: (data.remediationRequestRef as { name?: string })?.name
-      ?? (data.remediation_request as string) ?? (data.remediationRequest as string) ?? undefined,
-    confidence: typeof data.confidence === "number" ? data.confidence : 0,
+    name: asNullableString(meta?.name) ?? asNullableString(data.name) ?? rarName,
+    namespace: asNullableString(meta?.namespace) ?? asNullableString(data.namespace) ?? undefined,
+    remediationRequestName: asNullableString((data.remediationRequestRef as { name?: unknown } | undefined)?.name)
+      ?? asNullableString(data.remediation_request) ?? asNullableString(data.remediationRequest) ?? undefined,
+    confidence: typeof data.confidence === "number" && Number.isFinite(data.confidence) ? data.confidence : 0,
     confidenceLevel: asNullableString(data.confidence_level) ?? asNullableString(data.confidenceLevel) ?? "Medium",
     reason: asNullableString(data.reason) ?? asNullableString(data.whyApprovalRequired)
       ?? asNullableString(data.why_approval_required) ?? "Workflow execution requires human approval.",
     whyApprovalRequired: asNullableString(data.whyApprovalRequired) ?? asNullableString(data.why_approval_required) ?? undefined,
-    recommendedWorkflow: (data.recommendedWorkflow ?? data.recommended_workflow) as ApprovalRequest["recommendedWorkflow"],
-    recommendedActions: (data.recommendedActions ?? data.recommended_actions) as ApprovalRequest["recommendedActions"],
-    alternativesConsidered: (data.alternativesConsidered ?? data.alternatives_considered) as ApprovalRequest["alternativesConsidered"],
-    // The wire family normalizes untrusted values at the mapping boundary
-    // (#473 sweep, ASVS V5.1): every field a consumer renders, coerces, or
-    // forwards takes its abstain/default spelling on a non-string shape —
-    // a blind cast would pass objects through into typed fields.
+    recommendedWorkflow: asRecommendedWorkflow(data.recommendedWorkflow) ?? asRecommendedWorkflow(data.recommended_workflow),
+    recommendedActions: asRecommendedActions(data.recommendedActions) ?? asRecommendedActions(data.recommended_actions),
+    alternativesConsidered: asAlternativesConsidered(data.alternativesConsidered)
+      ?? asAlternativesConsidered(data.alternatives_considered),
+    // The untrusted wire family normalizes at the mapping boundary (#473
+    // sweep, ASVS V5.1): every mapped field takes its abstain/default
+    // spelling on a malformed shape, and the camel/snake fallbacks
+    // normalize FIRST so a malformed camel value falls through to a valid
+    // snake value — a blind cast would pass objects into typed fields.
     investigationSummary: asNullableString(data.investigationSummary) ?? asNullableString(data.investigation_summary) ?? undefined,
-    evidenceCollected: asEvidenceCollected(data.evidenceCollected ?? data.evidence_collected),
-    policyEvaluation: asPolicyEvaluation(data.policyEvaluation ?? data.policy_evaluation),
+    evidenceCollected: asEvidenceCollected(data.evidenceCollected) ?? asEvidenceCollected(data.evidence_collected),
+    policyEvaluation: asPolicyEvaluation(data.policyEvaluation) ?? asPolicyEvaluation(data.policy_evaluation),
     requiredBy: asNullableString(data.requiredBy) ?? asNullableString(data.required_by)
       ?? new Date(Date.now() + 300_000).toISOString(),
     reviewToken: asNullableString(data.review_token) ?? asNullableString(data.reviewToken) ?? undefined,
