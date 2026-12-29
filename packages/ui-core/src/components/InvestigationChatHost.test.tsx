@@ -130,8 +130,12 @@ const FakeOwnerHost: ChatSurfacePresenterComponents["OwnerHost"] = ({ paneId, hi
       hasUserContent: (fakeState.handles[paneId] as { hasUserContent?: boolean } | undefined)?.hasUserContent ?? false,
       abandon: () => { bump(paneId, { abandonCalls: ((fakeState.handles[paneId] as { abandonCalls?: number } | undefined)?.abandonCalls ?? 0) + 1 } as Partial<PaneOwnerHandle>); },
       // #403: the handle's sign-out seam — the banner chip consumes it via
-      // the host's PRESENTED-session projection.
-      signOut: () => { bump(paneId, { signOutCalls: ((fakeState.handles[paneId] as { signOutCalls?: number } | undefined)?.signOutCalls ?? 0) + 1 } as Partial<PaneOwnerHandle>); },
+      // the host's PRESENTED-session projection. A bump-provided signOut
+      // passes through so the latest-closure discipline is probeable (the
+      // default counter closure re-creates per report, exactly like the
+      // real owner's handleSignOut).
+      signOut: (fakeState.handles[paneId] as { signOut?: PaneOwnerHandle["signOut"] } | undefined)?.signOut
+        ?? (() => { bump(paneId, { signOutCalls: ((fakeState.handles[paneId] as { signOutCalls?: number } | undefined)?.signOutCalls ?? 0) + 1 } as Partial<PaneOwnerHandle>); }),
     });
   }, [paneId, onHandle, active, handleSnapshot]);
   return (
@@ -163,6 +167,8 @@ interface ProbeApi {
   liveCount: number;
   sessions: PaneSnippet[];
   openPanel: (paneId: string) => void;
+  /** #403: the PRESENTED session's sign-out handle (null when nothing presents or the surface is fenced). */
+  signOut: ((event: React.MouseEvent<HTMLAnchorElement>) => void) | null;
 }
 
 const probeRef: { api: ProbeApi | null } = { api: null };
@@ -180,6 +186,7 @@ function Probe() {
           liveCount: host.liveCount,
           sessions: host.sessions,
           openPanel: host.openPanel,
+          signOut: host.signOut,
         }
       : null;
   });
@@ -2509,4 +2516,38 @@ it("IT-CONSOLE-POPOVER-073 [CC6.1/AU-2/AU-3]: a retired attach entry cannot veto
     openGate.hold = undefined;
     openGate.release = undefined;
   }
+});
+
+// #403: the host's PRESENTED-session sign-out projection — the banner
+// chip's handle source in the dock topology (decision C: active pane only).
+// Control objectives: FedRAMP AC-12, SC-7; OWASP ASVS V3.3.
+it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENTED session's sign-out — always the LATEST closure, and the fence takes the projection away", async () => {
+  await openSessionOnFreshHost("sign-out projection");
+  const paneId = sessionIdOf(0);
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  act(() => { probeRef.api!.signOut!({ preventDefault: () => {} } as unknown as React.MouseEvent<HTMLAnchorElement>); });
+  // The click lands on the PRESENTING pane's handle only (pane isolation).
+  await waitFor(() => expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1));
+  for (const [other, handle] of Object.entries(fakeState.handles)) {
+    if (other !== paneId) expect((handle as { signOutCalls?: number }).signOutCalls).toBeUndefined();
+  }
+  // LATEST-closure discipline (the abandon seam's class): a re-reported
+  // handle must replace the projected closure, never stay dedupe-pinned.
+  let replacementCalls = 0;
+  act(() => bump(paneId, { signOut: () => { replacementCalls += 1; }, rrId: "rr-signout-projection" } as Partial<PaneOwnerHandle>));
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  act(() => { probeRef.api!.signOut!({ preventDefault: () => {} } as unknown as React.MouseEvent<HTMLAnchorElement>); });
+  expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1); // the ORIGINAL counter did not advance
+  await waitFor(() => expect(replacementCalls).toBe(1));
+  // A sign-out fence (surfaceFenced) must project null: after the fence the
+  // chip's auth-lifecycle fallback owns the click, never a stale handle.
+  act(() => notifyAuthLifecycleChanged("signout-started"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  expect(probeRef.api?.signOut).toBeNull();
+});
+
+it("IT-CONSOLE-SURFACE-403-002 [AC-12]: with nothing presenting the projection is null — an unpresented handle never leaks to the banner", async () => {
+  renderHost();
+  await waitFor(() => expect(probeRef.api).not.toBeNull());
+  expect(probeRef.api?.signOut).toBeNull();
 });

@@ -17,26 +17,26 @@ import { useInvestigationChatHost } from "./InvestigationChatHost";
  * lands, this link becomes the menu item, the accessible name moves
  * verbatim, and the avatar trigger must NOT carry the sign-out label.
  *
- * Sources, in order: the chat-surface host's PRESENTED-session handle (dock
- * topology — decision C, active pane only, the same handle the retired
- * avatar used), else the scoped owner context (page topology), else the
- * no-session fallback. With no session surface and no verified principal
- * (pre-verification) the chip renders nothing — the session surface owns
- * the sign-in path (decision B).
+ * Routing: the chat-surface HOST fully owns the decision in its topology —
+ * a mounted host means host.signOut decides (presented session handle, or
+ * the lifecycle fallback when fenced / nothing presents, exactly as the
+ * host's signOut contract documents). Only in the page topology (no host)
+ * does the scoped owner's handleSignOut carry the click. Identity is the
+ * VERIFIED auth principal only — without one (pre-verification) the chip
+ * renders nothing: the session surface owns the sign-in path (decision B).
  */
 export function GlobalIdentityChip() {
   const auth = useContext(AuthContext);
   const owner = useContext(ChatOwnerContext);
   const host = useInvestigationChatHost();
-  // The owner carries identity even without an AuthContext (its own default
-  // projection); the dock's banner reads the verified principal instead.
-  // Decision B: with neither an owner session nor a verified principal
-  // (pre-verification), nothing renders — the session surface owns the
-  // sign-in path.
-  const identity = owner ? { name: owner.user.name, email: owner.user.email } : auth?.user;
+  // Decision B on CONTENT, not object truthiness: only a VERIFIED auth
+  // principal renders the chip. The owner's never-null default projection
+  // (empty name/email) can never mint an unverified affordance, and no
+  // owner can carry identity its AuthContext did not supply.
+  const identity = auth?.user ? { name: auth.user.name, email: auth.user.email } : null;
   if (!identity) return null;
   const userIdentity = formatUserIdentity(identity.name, identity.email);
-  const signOut = host?.signOut ?? owner?.handleSignOut;
+  const signOut = host ? host.signOut : owner?.handleSignOut;
   const onSignOut = (event: MouseEvent<HTMLAnchorElement>) => {
     if (signOut) {
       signOut(event);

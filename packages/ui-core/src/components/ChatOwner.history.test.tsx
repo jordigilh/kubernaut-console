@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import React from "react";
 import * as Chat from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
+import { AuthContext } from "../providers/auth";
+import { CHIP_AUTH } from "./banner-chip-test-support";
 import { followupFetchStub } from "./followup-test-support";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
@@ -308,7 +310,11 @@ it("IT-CONSOLE-167-016: New conversation on a restored pane clears the restored 
 // the pagehide flush from re-persisting it mid-sign-out.
 it("IT-CONSOLE-167-005: new conversation drops the snapshot; sign-out sweeps and tombstones", async () => {
   const keys = await seedSnapshot(SCOPE_A);
-  render(<ScopedOwner scope={SCOPE_A}><GlobalIdentityChip /><Chat.ChatPresenter /></ScopedOwner>);
+  render(
+    <AuthContext.Provider value={CHIP_AUTH}>
+      <ScopedOwner scope={SCOPE_A}><GlobalIdentityChip /><Chat.ChatPresenter /></ScopedOwner>
+    </AuthContext.Provider>,
+  );
   await waitFor(() => expect(screen.getByText("Investigation summary")).toBeInTheDocument());
 
   fireEvent.click(screen.getByRole("button", { name: "New conversation" }));

@@ -13,6 +13,8 @@
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
+import { AuthContext } from "../providers/auth";
+import { CHIP_AUTH } from "./banner-chip-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import type { StatusSubscribeOptions } from "../lib/a2a-status-client";
@@ -1303,7 +1305,11 @@ describe("Chat Integration", () => {
       opts.onComplete?.();
     });
 
-    render(<ChatSurfaceFixture />);
+    render(
+      <AuthContext.Provider value={CHIP_AUTH}>
+        <ChatSurfaceFixture />
+      </AuthContext.Provider>,
+    );
     expect(screen.queryByText("private incident details")).not.toBeInTheDocument();
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {

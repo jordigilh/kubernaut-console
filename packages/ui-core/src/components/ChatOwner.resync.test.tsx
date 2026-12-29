@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import React from "react";
 import * as Chat from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
+import { AuthContext } from "../providers/auth";
+import { CHIP_AUTH } from "./banner-chip-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -337,7 +339,11 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   await seedSnapshot();
   let resolveRead: ((r: Response) => void) | undefined;
   fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
-  render(<ScopedOwner scope={SCOPE}><GlobalIdentityChip /><Chat.ChatPresenter /></ScopedOwner>);
+  render(
+    <AuthContext.Provider value={CHIP_AUTH}>
+      <ScopedOwner scope={SCOPE}><GlobalIdentityChip /><Chat.ChatPresenter /></ScopedOwner>
+    </AuthContext.Provider>,
+  );
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   // The pending mock consumed the TRANSCRIPT READ (OCR round: the
   // utils' read-URL contract — a stray request stealing it would leave the
