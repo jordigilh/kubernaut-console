@@ -776,8 +776,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // Only THIS RAR's marker suppresses the write (name-matched): a
           // re-armed RAR overwrites a stale marker on the same message, and
           // the either-order convergence (this RAR's marker stamped by
-          // either path) still skips.
-          if (prev[idx].approvalRef?.ref === approvalData.name) return prev;
+          // either path) still skips — except a wire-minted rarUid, which
+          // this read cannot vouch for (it carries no instance identity):
+          // drop it, keeping the marker and any stamped resolution, so a
+          // later resolution falls to the name-only fallback instead of
+          // abstaining against a stale uid.
+          if (prev[idx].approvalRef?.ref === approvalData.name) {
+            if (prev[idx].rarUid === undefined) return prev;
+            const keep = [...prev];
+            keep[idx] = { ...prev[idx], rarUid: undefined };
+            return keep;
+          }
           const updated = [...prev];
           // CR #6: a DIFFERENT RAR's marker — the prior RAR's resolution is
           // not this RAR's history. Dropping it mirrors the side card's

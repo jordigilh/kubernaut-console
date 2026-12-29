@@ -2665,6 +2665,78 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
   });
 
+  // The same-RAR status-path read cannot vouch for a wire-minted round
+  // identity: it clears the marker's rarUid (keeping the marker and any
+  // stamped resolution), so the NEXT round's own resolution falls to the
+  // name-only fallback instead of abstaining against a stale uid.
+  // Control objectives: AC-12, SOC2 CC6.1.
+  it("UT-CONSOLE-494-002: a same-name status-path read drops the marker's stale wire uid — the next round's resolution stamps, never abstains", async () => {
+    let emit: ((event: unknown) => void) | undefined;
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+        metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-c", rarUid: "uid-c", confidence: 0.9, confidenceLevel: "High", reason: "Prior arming",
+          requiredBy: new Date(Date.now() + 300_000).toISOString(),
+        }) }] } },
+        metadata: { type: "approval_request" },
+      });
+      opts.onComplete?.();
+      emit = opts.onEvent;
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-c" });
+    });
+    mockCallMcpTool.mockImplementation((toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") {
+        return Promise.resolve({
+          result: { content: [{ type: "text", text: JSON.stringify({
+            name: "rar-c", namespace: "kubernaut-system", review_token: `v1:${"aa".repeat(32)}`,
+            reason: "Production approval required", confidence: 0.95, confidence_level: "High",
+            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
+          }) }] },
+        });
+      }
+      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // The same-name status read lands; the marker keeps its ref but loses
+    // the wire-minted uid.
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-c"));
+
+    // The NEXT round's resolution (different uid) stamps via the
+    // name-only fallback — the stale uid-c never blocks it.
+    await act(async () => {
+      emit?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-c", rarUid: "uid-d", decision: "Approved", decidedBy: "reviewer@acme.com",
+        }) }] } },
+        metadata: { type: "approval_request_resolved" },
+      });
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+  });
+
   // A SAME-TOKEN re-arm — the card's
   // name:reviewToken key is unchanged, so the prior-round card INSTANCE
   // survives into the re-arm. The stale round's success must RELEASE the

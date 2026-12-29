@@ -268,7 +268,8 @@ export interface ChatMessage {
   approvalResolution?: ApprovalResolution;
   /** The RAR instance UID stamped with the marker — the approval-round
    * identity. Absent on status-minted and restored markers; those fall to
-   * the name-only fallback. Never persisted: identity rides every wire
+   * the name-only fallback. Never persisted: the history store's save-side
+   * allowlist (toSnapshotMessage) drops it — identity rides every wire
    * event, not client state. */
   rarUid?: string;
   rrId?: string;
@@ -1986,6 +1987,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             const idx = prev.findLastIndex((m) => m.approvalRef?.ref === parsed.name);
             if (idx !== -1) {
               if (!isSameApprovalRound(prev[idx].rarUid, parsed.rarUid)) return prev;
+              // The stamp never BACK-FILLS the marker's uid: an uid-less
+              // marker's identity is unknown, and fabricating one would make
+              // the NEXT round's own resolution abstain against it —
+              // identity comes from the mint, never the stamp.
               const updated = [...prev];
               updated[idx] = { ...updated[idx], approvalResolution: parsed };
               return updated;
