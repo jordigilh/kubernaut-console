@@ -4,6 +4,8 @@ import { A2A_DISPATCH_FAILED_MESSAGE, FRESH_CONTEXT_ERROR, FOLLOWUP_DISPATCH_FAI
 import { useRRStatus } from "../hooks/useRRStatus";
 import { callMcpTool, isBodyQuotingMcpError, isFollowupBlockingRejection, isPermissionDeniedError, isStaleMcpResult, McpClient, type McpClientOptions } from "../lib/mcp-client";
 import { isReviewBindingDenial } from "../lib/approval-live";
+import { liveRarApprovalRef } from "../lib/approval-ref";
+import { asNullableString } from "../lib/wire-string";
 import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
 import { DEFAULT_SHOW_RAW_THINKING } from "../lib/preferences";
@@ -665,8 +667,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       return;
     }
 
-    const rarName = (statusMetadata?.approval_request_name as string) ?? undefined;
-    if (!rarName || approvalFetchedRef.current?.rarName === rarName) return;
+    // Normalize: a truthy non-string OR empty-string approval_request_name
+    // abstains, never stamping an invalid value into the marker/fetch
+    // path; the empty-string boundary has its own cell.
+    const rarName = asNullableString(statusMetadata?.approval_request_name);
+    if (rarName === null || approvalFetchedRef.current?.rarName === rarName) return;
     // R18-2: this fetch owns its latch entry until it settles.
     const fetchToken = ++approvalFetchTokenRef.current;
     approvalFetchedRef.current = { rarName, token: fetchToken };
@@ -794,7 +799,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // The prior RAR's rarUid dies with it — a stale uid under the
           // new marker would misfire useChat's uid-mismatch abstention
           // against this RAR's FRESH round.
-          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: { ref: approvalData.name, source: "live-rar" }, approvalResolution: undefined, rarUid: undefined };
+          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: liveRarApprovalRef(approvalData.name), approvalResolution: undefined, rarUid: undefined };
           return updated;
         }
         // role is always "agent": the A2A stream is the sole contract for
@@ -811,7 +816,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           text: "",
           timestamp: Date.now(),
           rrId: effectiveRrId,
-          approvalRef: { ref: approvalData.name, source: "live-rar" },
+          approvalRef: liveRarApprovalRef(approvalData.name),
         }];
       });
       // The verified read feeds the permission-gated side card (the
@@ -948,9 +953,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // Accepted residual: an SSE marker whose status replays never
   // carry approval_request_name keeps the watchdog armed for the bounded
   // 600s window (~20 resyncs) — noisy, not silent.
-  const currentRarName = statusMetadata?.approval_request_name as string | undefined;
+  const currentRarName = asNullableString(statusMetadata?.approval_request_name);
   const approvalSurfaceEstablished =
-    (sideCardApproval !== null && !sideCardStale && currentRarName !== undefined && matchesRarName(sideCardApproval.name, currentRarName)) ||
+    (sideCardApproval !== null && !sideCardStale && currentRarName !== null && matchesRarName(sideCardApproval.name, currentRarName)) ||
     approvalDenied;
   const watchdogArmed =
     Boolean(effectiveRrId)
@@ -1524,8 +1529,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // stays a generic no-binding result.
       if (res.error) {
         if (isPermissionDeniedError(res.error)) {
-          const currentName = statusMetadata?.approval_request_name as string | undefined;
-          if (currentName !== undefined && matchesRarName(rarName, currentName)) {
+          const currentName = asNullableString(statusMetadata?.approval_request_name);
+          if (currentName !== null && matchesRarName(rarName, currentName)) {
             setApprovalDenied(true);
           }
           if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {

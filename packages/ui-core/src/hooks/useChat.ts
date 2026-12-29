@@ -3,6 +3,7 @@ import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent, type SessionTranscriptRead } from "../console/session-transcript-read";
+import { refusalText } from "../console/followup-transcript";
 import { compareRFC3339, compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED } from "../lib/chat-history-store";
@@ -17,7 +18,7 @@ import { CONVERSATION_ID_SLOT, type PageChatSession } from "../lib/page-chat-ses
 import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, type RestoredChatHistory } from "../lib/chat-history-store";
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
-import type { ApprovalRefMarker } from "../lib/approval-ref";
+import { liveRarApprovalRef, type ApprovalRefMarker } from "../lib/approval-ref";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
 import {
   FOLLOWUP_MAX_QUESTION_BYTES,
@@ -1485,12 +1486,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return true;
         }
         if (parsed.refused) {
-          // AC-6: the marker-anywhere refusal renders verbatim with its
-          // reason; the composer stays enabled for the next question.
+          // AC-6: a refusal with a reason renders it verbatim; an EMPTY
+          // reason renders by its anomaly name, an ABSENT one the
+          // out-of-context fallback — never fabricate a reason the record
+          // does not carry. The composer stays enabled for the next
+          // question.
           reportOutcome({ kind: "refused" });
           updateAgent({
             isStreaming: false,
-            text: `Refused: ${parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context."}`,
+            text: refusalText(parsed.refusalReason),
           });
           return true;
         }
@@ -1945,7 +1949,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // absent or different — never this RAR's preserved pair).
               // rarUid is set-or-clear — the spread would keep a prior
               // round's/RAR's stale uid under the fresh marker.
-              ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" }, approvalResolution: undefined, rarUid: parsed.rarUid }
+              ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: undefined, rarUid: parsed.rarUid }
               : m));
           });
         } catch {
@@ -2001,7 +2005,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // on the turn message while the marker later lands elsewhere —
             // the ref+resolution same-message match (sideCardResolution,
             // AgentBubble) never converges. rarUid is set-or-clear.
-            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: { ref: parsed.name, source: "live-rar" }, approvalResolution: parsed, rarUid: parsed.rarUid } : m));
+            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: parsed, rarUid: parsed.rarUid } : m));
           });
         } catch {
           // Non-JSON approval_request_resolved payload
