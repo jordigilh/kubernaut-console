@@ -531,35 +531,47 @@ describe("subscribeRRStatus", () => {
     expect(onTerminal).not.toHaveBeenCalled();
   });
 
-  it("UT-CONSOLE-STATUS-497-005: a non-object metadata payload abstains to the empty record", async () => {
+  it("UT-CONSOLE-STATUS-497-005: a non-object metadata payload (string or array) abstains to the empty record", async () => {
     const onPhaseChange = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", id: "1", method: "status/update",
         params: { phase: "Investigating", metadata: "not-an-object" },
+      }), sseFrame({
+        jsonrpc: "2.0", id: "2", method: "status/update",
+        params: { phase: "Investigating", metadata: ["x"] },
       })])
     );
 
     await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), maxRetries: 0 });
 
-    expect(onPhaseChange).toHaveBeenCalledWith("Investigating", {});
+    // Both malformed shapes abstain; the array must not masquerade as the
+    // record (the shared isRecord accepts arrays).
+    expect(onPhaseChange).toHaveBeenNthCalledWith(1, "Investigating", {});
+    expect(onPhaseChange).toHaveBeenNthCalledWith(2, "Investigating", {});
   });
 
-  it("UT-CONSOLE-STATUS-497-006: a non-finite code (NaN) abstains to undefined — never surfaces NaN", async () => {
+  it("UT-CONSOLE-STATUS-497-006: malformed code shapes reachable on the JSON wire abstain to undefined", async () => {
+    // JSON cannot carry NaN/Infinity (they serialize to null) — the
+    // reachable malformed shapes are null and the string spellings; the
+    // Number.isFinite conjunct stays as defense-in-depth for non-JSON
+    // entry paths. The cell pins what the wire can actually deliver. A
+    // fatal frame ends the stream, so each shape gets its own subscription.
     const onError = vi.fn();
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      createSSEResponse([sseFrame({
-        jsonrpc: "2.0", id: "1",
-        error: { code: NaN, message: "boom" },
-      })])
-    );
-
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    fetchMock.mockResolvedValueOnce(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: "NaN", message: "boom" },
+    })]));
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, maxRetries: 0 });
+    fetchMock.mockResolvedValueOnce(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "2",
+      error: { code: null, message: "boom2" },
+    })]));
     await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, maxRetries: 0 });
 
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-      message: "boom",
-      code: undefined,
-    }));
+    expect(onError).toHaveBeenNthCalledWith(1, expect.objectContaining({ message: "boom", code: undefined }));
+    expect(onError).toHaveBeenNthCalledWith(2, expect.objectContaining({ message: "boom2", code: undefined }));
   });
 
   // kubernaut-console#90 (F-12): `params.phase` was cast straight to

@@ -179,9 +179,10 @@ async function attemptSubscription(
         }
         const phase = params.phase as RRPhase;
         // #497 hazard sweep completion: metadata is part of the same
-        // untrusted params envelope — a non-object abstains to the empty
-        // record (every consumer reads it with normalized optional access).
-        options.onPhaseChange(phase, isRecord(params.metadata) ? params.metadata : {});
+        // untrusted params envelope — a non-object (arrays included; the
+        // shared isRecord accepts them, and an array must not masquerade
+        // as the record every consumer reads) abstains to the empty record.
+        options.onPhaseChange(phase, isRecord(params.metadata) && !Array.isArray(params.metadata) ? params.metadata : {});
 
         if (params.final === true || TERMINAL_PHASES.has(phase)) {
           options.onTerminal?.(phase);
