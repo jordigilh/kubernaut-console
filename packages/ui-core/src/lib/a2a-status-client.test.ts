@@ -490,8 +490,12 @@ describe("subscribeRRStatus", () => {
       })])
     );
 
-    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, onNotFound: vi.fn(), maxRetries: 0 });
+    const onNotFound = vi.fn();
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, onNotFound, maxRetries: 0 });
 
+    // The malformed code must NOT route to the not_found arm — the
+    // cell's name claims it, so the negative is pinned, not implied.
+    expect(onNotFound).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({
       message: "boom",
       code: undefined,
