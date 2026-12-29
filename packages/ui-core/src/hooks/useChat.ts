@@ -2853,10 +2853,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // nothing merges (no duplicate hazard), and the next mount's
           // read covers the send's recorded content; claiming "caught up"
           // for the pre-send window is the honest zero-delta verdict for
-          // the snapshot as it stood at fire time. The round-8 retire
-          // shares this grounding: a completed send adds content but
-          // never resurrects the gap the empty read proved absent.
-          // Round 8 (review 943ce0f0): a complete EMPTY read proves nothing
+          // the snapshot as it stood at fire time.
+          // A complete EMPTY read proves nothing
           // exists at or after the floor — the gap resolved, so a retained
           // checkpoint (exact, conservative, or the pre-change sentinel)
           // retires here: the sibling of the merge-exit recovery clear
@@ -3020,7 +3018,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // STRICTLY past the bound buries the gap (the convert at the floor
         // computation above); a complete uncapped walk recovers it (the
         // clear below), as does a complete empty first read at the empty
-        // branch (round 8: the same resolved-gap rule).
+        // branch (the same resolved-gap rule).
         // A failed walk's retained stamps bury the
         // un-walked remainder below the next floor; the marker is the
         // honest standing note. Gated on the merge appending (the outside
