@@ -653,7 +653,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalRoundByRarRef.current = {};
       markerUidAtReadRef.current = {};
       markerUidAtPhaseExitRef.current = new Map();
-      awaitingPhaseMemoryRef.current = false;
       // The new conversation owes no side card.
       setSideCardApproval(null);
       setSideCardApprovalRound(null);
@@ -1022,7 +1021,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // round boundary for this RR's first read.
       markerUidAtReadRef.current = {};
       markerUidAtPhaseExitRef.current = new Map();
-      awaitingPhaseMemoryRef.current = false;
+      // awaitingPhaseMemoryRef needs NO reset here: the rrId switch resets
+      // statusPhase to undefined first, and the phase effect's undefined
+      // branch clears the memory before any defined phase can arrive —
+      // no spurious transition for the new RR.
       // CR #9: the per-RR reset clears a stale access-changed notice with
       // the rest of the approval owner state.
       setApprovalAccessRevoked(null);
