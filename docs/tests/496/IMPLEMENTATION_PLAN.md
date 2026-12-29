@@ -84,3 +84,8 @@ preemption/fixture passes; PR `Closes #496`; owner merges.
 
 None new. The prior slice's disposition 1 is superseded per §1 (owner ratified on the issue
 thread, issuecomment-8187558183, 2026-12-29). Findings 2/3 closed by fact-refutation (§ Preflight).
+
+`refusalReasonEmptyOnRecord` is a projection-side data-model marker, render-inert by design
+(owner-acked 2026-12-29): the render arms key on `isTrimEmptyReason` directly, and the flag
+documents the anomaly in the exported `FollowupExchange` API; its consumers are the API and
+the pinning cells.

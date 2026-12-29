@@ -93,7 +93,8 @@ function Field({ label, value }: { label: string; value?: string }) {
 // undefined skips the field (the caller's guard), "" names the record
 // anomaly, anything else renders verbatim. Shared by the event-detail
 // sweep and the transcript exchange so neither can drift.
-const followupValue = (value: string): string => (value === "" ? "empty on the record" : value);
+const EMPTY_ON_RECORD = "empty on the record";
+const followupValue = (value: string): string => (value === "" ? EMPTY_ON_RECORD : value);
 
 function AuditEventFields({ event }: { event: AuditEventRecord }) {
   return <>
@@ -127,11 +128,12 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     {event.answer !== undefined && <Field label="Follow-up answer" value={followupValue(event.answer)} />}
     {event.contextAsOf !== undefined && <Field label="Context as of" value={followupValue(event.contextAsOf)} />}
     {event.mcpSessionId !== undefined && <Field label="Follow-up session" value={followupValue(event.mcpSessionId)} />}
-    // The refusal reason is the one payload field whose emptiness rule
-    // is TRIM-AWARE (isTrimEmptyReason) — it must not disagree with the
-    // "Refused:" alert on the same record value; every other field
-    // keeps the ""-only rule below.
-    {event.refusalReason !== undefined && <Field label="Refusal reason" value={isTrimEmptyReason(event.refusalReason) ? "empty on the record" : event.refusalReason} />}
+    {/* The refusal reason is the one payload field whose emptiness rule
+     * is TRIM-AWARE (isTrimEmptyReason) — it shows the raw
+     * refusal_reason column and must not disagree with the resolved
+     * "Refused:" alert on the same record value; every other field
+     * keeps the ""-only rule of followupValue. */}
+    {event.refusalReason !== undefined && <Field label="Refusal reason" value={isTrimEmptyReason(event.refusalReason) ? EMPTY_ON_RECORD : event.refusalReason} />}
     {event.boundPrincipal !== undefined && <Field label="Bound principal" value={followupValue(event.boundPrincipal)} />}
     {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={followupValue(event.requestedRrId)} />}
     {/* #438 (OCR round escalation, sibling sweep): the eighth follow-up

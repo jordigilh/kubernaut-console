@@ -199,10 +199,11 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
 
   it("UT-CONSOLE-496-003: a whitespace-only refusal_reason on the event detail names the empty anomaly, agreeing with the refusal alert on the same value", () => {
     // CONTRACT: the Refusal reason row keys on isTrimEmptyReason — the
-    // same single rule as the refusal alert — so the two prose arms on
-    // one audit surface cannot disagree; every other payload field
-    // keeps the ""-only rule (the whitespace question below stays
-    // verbatim, pinned by its own cells). FedRAMP SI-10 / AU-2.
+    // same single rule as the refusal alert (whose arm is pinned in
+    // followup-transcript.test on the same value shape) — so the two
+    // prose arms on one audit surface cannot disagree; every other
+    // payload field keeps the ""-only rule (the whitespace question
+    // below stays verbatim, pinned by its own cells). FedRAMP SI-10 / AU-2.
     render(
       <AuditEventScreen
         route={eventRoute}
@@ -222,8 +223,16 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
     expect(screen.getByText("Refusal reason: empty on the record")).toBeVisible();
     // The other fields are NOT trim-aware: a whitespace-only question
     // is server-owned text, never named as the empty anomaly (a
-    // trim-aware followupValue regression would flip this RED).
+    // trim-aware followupValue regression would flip this RED) — and
+    // the row itself must EXIST with the raw whitespace (a drop-row or
+    // "Unknown" regression would flip the raw-text pin).
     expect(screen.queryByText("Follow-up question: empty on the record")).toBeNull();
+    expect(screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "Follow-up question:  ")).toBeVisible();
+    // No inline comment prose may render as DOM text on this screen —
+    // // lines inside a JSX fragment's children compile as visible
+    // text (probe for the round-6 defect class; any comment string
+    // appearing here is the misplaced-block regression).
+    expect(document.body.textContent).not.toMatch(/is the one payload field|keeps the ""-only rule/);
   });
 
   it("renders the optional qualified-read context honestly when supplied, Unknown when absent", () => {
