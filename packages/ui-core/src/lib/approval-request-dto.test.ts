@@ -150,7 +150,9 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
       const expectedDefault = new Date(Date.now() + 300_000).toISOString();
       expect(toApprovalRequest({ confidence: { evil: 1 } }, "rar-1").confidence).toBe(0);
       expect(toApprovalRequest({ confidence: "87" }, "rar-1").confidence).toBe(0);
-      expect(toApprovalRequest({ confidence: 0 }, "rar-1").confidence).toBe(0);
+      // A valid in-range value passes through verbatim — distinguishes
+      // the guard from an always-0 implementation (0 cannot).
+      expect(toApprovalRequest({ confidence: 42 }, "rar-1").confidence).toBe(42);
       // NaN/Infinity are typeof "number" but no valid confidence.
       expect(toApprovalRequest({ confidence: Number.NaN }, "rar-1").confidence).toBe(0);
       expect(toApprovalRequest({ confidence: Number.POSITIVE_INFINITY }, "rar-1").confidence).toBe(0);
