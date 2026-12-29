@@ -460,6 +460,10 @@ run_case "legacy slashed group spelling" 1 "no sre group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_LEGACY_SLASHED")" CURL_CODE=200 KCTL_SAR=allow -- "${ARGS[@]}"
 run_case "string-typed groups claim" 1 "no sre group" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_STRING_GROUP")" CURL_CODE=200 KCTL_SAR=allow -- "${ARGS[@]}"
+run_case "empty preferred_username" 1 "preferred_username claim is empty" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$(make_jwt '{"groups":["sre"],"preferred_username":"","iss":"x"}')")" CURL_CODE=200 KCTL_WHOAMI=ok KCTL_SAR=allow -- "${ARGS[@]}"
+run_case "preferred_username diverges from login" 1 "does not match the login username" -- \
+  CURL_MODE=serve CURL_BODY="$(token_body "$(make_jwt '{"groups":["sre"],"preferred_username":"other-user","iss":"x"}')")" CURL_CODE=200 KCTL_WHOAMI=ok KCTL_SAR=allow -- "${ARGS[@]}"
 
 # 8. Bearer-build failure taxonomy (the build feeds whoami).
 run_case "bearer build pipeline error" 1 "cannot build the bearer-only kubeconfig" -- \

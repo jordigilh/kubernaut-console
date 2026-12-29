@@ -208,6 +208,18 @@ JWT_USERNAME="$(jq -er '.preferred_username // empty' <<<"${JWT_PAYLOAD}")" || {
   echo "::error::sre persona preflight: token carries no preferred_username claim — cannot build the SAR identity" >&2
   exit 1
 }
+# jq's `//` does not fire on an empty string — assert non-empty separately.
+[[ -n "${JWT_USERNAME}" ]] || {
+  echo "::error::sre persona preflight: token's preferred_username claim is empty — cannot build the SAR identity" >&2
+  exit 1
+}
+# Identity consistency: the SAR identity (preferred_username) must equal the
+# login identity the attribution check accepted; a realm mapping them apart
+# would probe a different persona than the one whoami attributed.
+[[ "${JWT_USERNAME}" == "${SRE_USERNAME}" ]] || {
+  echo "::error::sre persona preflight: token's preferred_username ('${JWT_USERNAME}') does not match the login username ('${SRE_USERNAME}') — realm drift split the persona identity; refusing to probe a persona other than the one attributed" >&2
+  exit 1
+}
 JWT_GROUPS_JSON="$(jq -c '.groups // []' <<<"${JWT_PAYLOAD}")"
 
 check_tool_grant() {
