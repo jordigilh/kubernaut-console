@@ -202,29 +202,46 @@ requests `--scope=openid email profile groups offline_access` with
 `--cookie-refresh=30m` — mirror that in the Keycloak client's optional
 scopes.
 
+Swapping Dex for Keycloak also means re-pointing every issuer reference
+at the realm, or the proxy still discovers the absent Dex service and
+its readiness `/oauth2/ping` never passes:
+
+- `deploy/kind/oauth2-proxy.yaml`: `--oidc-issuer-url` becomes the realm
+  URL (e.g. `http://keycloak.kubernaut-system.svc:8080/realms/<realm>`),
+  and the `oauth2-proxy-secret`'s `client-secret` becomes the Keycloak
+  client's credential (the client id stays `kubernaut-apifrontend`).
+- The Kubernaut CR's `spec.console.auth.issuerUrl` and
+  `spec.apiFrontend.jwtProviders[].issuerUrl`/`jwksURL` (step 3 below)
+  use the same realm URL and the Keycloak JWKS path
+  (`.../realms/<realm>/protocol/openid-connect/certs`).
+
 ### 2. (Optional) Connect kube-apiserver to the IdP
 
 **Not a console prerequisite.** The console chain (oauth2-proxy → API
 Frontend) never passes through the kube-apiserver; AF validates JWTs via
 its own `jwtProviders[].jwksURL`. The apiserver's `--oidc-*` flags matter
-only if you also want `kubectl` to accept Dex/Keycloak logins. With Kind,
-add them as `extraArgs` in the cluster config:
+only if you also want `kubectl` to accept Dex/Keycloak logins.
+
+**Inapplicable to this HTTP-only dev setup:** kube-apiserver's
+`--oidc-issuer-url` requires an **HTTPS** issuer whose CA the apiserver
+trusts (`--oidc-ca-file`). Pointing it at the plain-HTTP Dex or Keycloak
+above makes the apiserver fail at startup, so the recreated Kind cluster
+cannot come up. Use this step only with a TLS-fronted IdP (e.g. behind a
+reverse proxy with a trusted CA), as `extraArgs` in the cluster config:
 
 ```yaml
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 kubeadmConfigPatches:
   - |
-    apiVersion: kubelet.config.k8s.io/v1beta1
-    kind: KubeletConfiguration
-  - |
     apiVersion: kubeadm.k8s.io/v1beta3
     kind: ClusterConfiguration
     apiServer:
       extraArgs:
-        oidc-issuer-url: "http://dex.kubernaut-system.svc:5556/dex"
+        oidc-issuer-url: "https://<tls-fronted-idp>/realms/<realm>"
         oidc-client-id: "kubernaut-apifrontend"
         oidc-username-claim: "email"
+        oidc-ca-file: "/etc/kubernetes/pki/idp-ca.crt"
 ```
 
 (Recreate the cluster to apply — Kind cannot patch apiserver flags on a
@@ -277,20 +294,26 @@ add a `127.0.0.1 dex.kubernaut-system.svc` /etc/hosts entry, or use the
 setup, which wires host access for the demo lane.)
 
 ```bash
-# A token from Dex (ROPC against /token):
+# An id_token from Dex (ROPC against /token): Dex's access_token is
+# OPAQUE — request the openid scope and use the returned id_token, the
+# JWT the proxy's --skip-jwt-bearer-tokens check validates:
 TOKEN=$(curl -s -X POST http://localhost:5556/dex/token \
   -d grant_type=password \
   -d client_id=kubernaut-apifrontend \
   -d client_secret=e2e-client-secret \
   -d username=e2e-user@kubernaut.ai \
-  -d password=password | jq -r .access_token)
+  -d password=password \
+  -d scope="openid email profile groups" | jq -r .id_token)
 
-# Through the proxy, an authenticated call must pass:
+# Through the forwarded proxy port, the console's access check
+# (GET /a2a/access, as packages/ui-core/src/lib/access-check.ts sends):
 curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:30418/a2a/access -H 'Content-Type: application/json' -d '{}'
+  http://localhost:4180/a2a/access
 
-# Browser login at the console:
-open http://localhost:30418
+# Browser login at the console — via the same forwarded port (the
+# NodePort 30418 is host-reachable only with Kind extraPortMappings,
+# which the demo-scenarios cluster config adds):
+open http://localhost:4180
 # Login: e2e-user@kubernaut.ai / password
 ```
 
