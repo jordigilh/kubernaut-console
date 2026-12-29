@@ -334,7 +334,7 @@ export function InvestigationChatHostProvider({
         current.restored === handle.restored &&
         current.hasUserContent === handle.hasUserContent
       ) return prev;
-      return { ...prev, [paneId]: { ...handle, abandon: current?.abandon ?? handle.abandon } };
+      return { ...prev, [paneId]: { ...handle, abandon: current?.abandon ?? handle.abandon, signOut: current?.signOut ?? handle.signOut } };
     });
   }, []);
 
@@ -1355,7 +1355,15 @@ export function InvestigationChatHostProvider({
     presentedPaneId: surfaceFenced ? null : presentedPaneId,
     /** #389: the route whose unresolved attach presents at the seat (or null). */
     unresolvedSeatAttachRoute,
-  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute]);
+    /**
+     * #403 (decision C): the PRESENTED session's sign-out handle for the
+     * banner chip — the same sweep + tombstone + boundary semantics the
+     * retired chat-header avatar invoked. Null when nothing presents or the
+     * surface is fenced; the chip's no-session fallback then ends the
+     * session through the auth lifecycle (AC-12).
+     */
+    signOut: surfaceFenced || presentedPaneId === null ? null : handles[presentedPaneId]?.signOut ?? null,
+  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute, handles]);
 
   const popoverSession = popoverWindow.sessionId !== null
     ? snippets.find((s) => s.paneId === popoverWindow.sessionId) ?? null
@@ -1509,6 +1517,11 @@ export interface InvestigationChatHostValue {
    * live-at-route gate's second disjunct (plan §3.4b).
    */
   unresolvedSeatAttachRoute: string | null;
+  /**
+   * #403 (decision C): the PRESENTED session's sign-out handle for the
+   * banner chip; null when nothing presents or the surface is fenced.
+   */
+  signOut: ((event: React.MouseEvent<HTMLAnchorElement>) => void) | null;
 }
 const InvestigationChatHostContext = React.createContext<InvestigationChatHostValue | null>(null);
 // eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with ChatContainer (same reason as useChatConversationSnapshot)

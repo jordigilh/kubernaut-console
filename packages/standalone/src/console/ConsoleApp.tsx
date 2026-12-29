@@ -17,6 +17,7 @@ import {
   ConsoleShell,
   ConsoleRouteNotFound,
   ErrorBoundary,
+  GlobalIdentityChip,
   NotLiveReadyScreen,
   consoleScreenRenderers,
   formatConsoleRoute,
@@ -249,6 +250,10 @@ export function ConsoleApp({
           {/* #358 (ADR-014): the retired /chat header link went with the
               single-chat page — the dock overlays every screen, so the chat
               surface is reachable on any route without a header return path. */}
+          {/* #403 (variant C1): the global identity + sign-out chip — one
+              affordance on every screen (renders nothing pre-verification;
+              the session surface owns the sign-in path). */}
+          <GlobalIdentityChip />
           <button
             type="button"
             className="kn-console-theme-toggle"

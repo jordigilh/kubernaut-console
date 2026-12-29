@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import * as Chat from "./ChatContainer";
+import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { followupFetchStub } from "./followup-test-support";
 import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
@@ -147,7 +148,7 @@ it("IT-CONSOLE-170-013: sign-out proceeds after old state is cleared but success
   vi.spyOn(crypto, "randomUUID")
     .mockReturnValueOnce(ID_A)
     .mockReturnValueOnce("" as ReturnType<Crypto["randomUUID"]>);
-  render(<MemoryOwner><Chat.ChatPresenter /></MemoryOwner>);
+  render(<MemoryOwner><GlobalIdentityChip /><Chat.ChatPresenter /></MemoryOwner>);
   const signOut = screen.getByRole("link", { name: /sign out/i });
   const click = new MouseEvent("click", { bubbles: true, cancelable: true });
 

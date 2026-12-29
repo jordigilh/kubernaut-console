@@ -15,6 +15,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import * as Chat from "./ChatContainer";
+import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -326,7 +327,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     };
     render(
       <AuthContext.Provider value={{ ...authValue, lifecycle }}>
-        <Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
+        <Chat.PageLifetimeChatOwnerProvider><GlobalIdentityChip /><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
       </AuthContext.Provider>,
     );
 

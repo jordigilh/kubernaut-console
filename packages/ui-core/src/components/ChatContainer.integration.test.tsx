@@ -12,6 +12,7 @@
  */
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import type { StatusSubscribeOptions } from "../lib/a2a-status-client";
@@ -22,6 +23,8 @@ import { setShowRawThinking } from "../lib/preferences";
 const ChatSurfaceFixture = () => (
   <PageLifetimeChatOwnerProvider>
     <ChatPresenter />
+    {/* #403: the banner chip carries the sign-out link the retired avatar owned. */}
+    <GlobalIdentityChip />
   </PageLifetimeChatOwnerProvider>
 );
 

@@ -129,6 +129,9 @@ const FakeOwnerHost: ChatSurfacePresenterComponents["OwnerHost"] = ({ paneId, hi
       restored: handleSnapshot?.restored ?? false,
       hasUserContent: (fakeState.handles[paneId] as { hasUserContent?: boolean } | undefined)?.hasUserContent ?? false,
       abandon: () => { bump(paneId, { abandonCalls: ((fakeState.handles[paneId] as { abandonCalls?: number } | undefined)?.abandonCalls ?? 0) + 1 } as Partial<PaneOwnerHandle>); },
+      // #403: the handle's sign-out seam — the banner chip consumes it via
+      // the host's PRESENTED-session projection.
+      signOut: () => { bump(paneId, { signOutCalls: ((fakeState.handles[paneId] as { signOutCalls?: number } | undefined)?.signOutCalls ?? 0) + 1 } as Partial<PaneOwnerHandle>); },
     });
   }, [paneId, onHandle, active, handleSnapshot]);
   return (

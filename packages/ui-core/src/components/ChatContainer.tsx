@@ -2530,6 +2530,12 @@ export interface PaneOwnerHandle {
   hasUserContent: boolean;
   /** #358 §3: pane-close abandonment (same gate as the pagehide path). */
   abandon: () => void;
+  /**
+   * #403 (decision C): this pane's sign-out handle for the banner chip —
+   * the same sweep + tombstone + boundary semantics the retired chat-header
+   * avatar invoked; only the PRESENTED pane's handle reaches the banner.
+   */
+  signOut: (event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
 /**
@@ -2620,8 +2626,9 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
       restored,
       hasUserContent,
       abandon: owner.abandonActiveInvestigation,
+      signOut: owner.handleSignOut,
     });
-  }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, hasUserContent, owner.abandonActiveInvestigation, onHandle]);
+  }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, hasUserContent, owner.abandonActiveInvestigation, owner.handleSignOut, onHandle]);
   // Round 16 R16-10 (CodeRabbit re-review): the boundary stays MOUNTED with
   // the owner across pane switches — rendering neither the presenter nor
   // the fallback while inactive — so a failed presenter keeps its fallback
@@ -2667,7 +2674,7 @@ export function ChatPresenter() {
   const {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,
     currentPhase, investigationEngaged, rrId, effectiveRrId, statusConnection, statusMetadata,
-    bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user, userIdentity,
+    bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user,
     input, setInput, scrollRef, inputRef, lastRcaMessageId, rcaAnchorRef, handleScroll, userScrolledUpRef, savedScrollTopRef, programmaticScrollRef,
     clearConfirmOpen, setClearConfirmOpen, cancellingInvestigation, rawThinkingEnabled,
     showRawThinkingToggle, showRawThinking, handleToggleRawThinking,
@@ -2681,7 +2688,7 @@ export function ChatPresenter() {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
+    restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
     resyncOutcome,
     historyIncomplete,
     followupArmed, followupBlocked, followupPreparing, followupRestoredNotice,
@@ -2783,15 +2790,6 @@ export function ChatPresenter() {
             <path d="M3.5 5.75c0-.69.56-1.25 1.25-1.25h5.5a.75.75 0 000-1.5h-5.5A2.75 2.75 0 002 5.75v8.5A2.75 2.75 0 004.75 17h8.5A2.75 2.75 0 0016 14.25v-5.5a.75.75 0 00-1.5 0v5.5c0 .69-.56 1.25-1.25 1.25h-8.5c-.69 0-1.25-.56-1.25-1.25v-8.5z" />
           </svg>
         </button>
-        <a
-          href="/oauth2/sign_out"
-          onClick={handleSignOut}
-          className="kn-header-avatar"
-          title={userIdentity}
-          aria-label={`${user.initials} — sign out as ${userIdentity}`}
-        >
-          {user.initials}
-        </a>
       </header>
 
       <InvestigationContext

@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import * as Chat from "../components/ChatContainer";
+import { GlobalIdentityChip } from "../components/GlobalIdentityChip";
 import { ConfigContext } from "../providers/config";
 import { AuthContext } from "../providers/auth";
 import type { ChatOwnerScopeProp } from "../components/ChatContainer";
@@ -50,6 +51,9 @@ export function ChatHistoryFixture({ show, scope }: { show: boolean; scope?: Cha
         error: null,
       }}>
         <Chat.ScopedChatOwnerProvider scope={scope}>
+          {/* #403: the banner chip replaces the retired chat-header avatar —
+              the live e2e clicks THIS link for the sweep + tombstone cells. */}
+          <GlobalIdentityChip />
           {show ? <Chat.ChatPresenter /> : null}
         </Chat.ScopedChatOwnerProvider>      </AuthContext.Provider>
     </ConfigContext.Provider>
