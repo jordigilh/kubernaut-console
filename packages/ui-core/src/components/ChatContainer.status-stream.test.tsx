@@ -2696,7 +2696,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       opts.onComplete?.();
       emit = opts.onEvent;
     });
+    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
+      statusOpts = opts;
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-c" });
     });
     mockCallMcpTool.mockImplementation((toolName: string) => {
@@ -2719,22 +2721,46 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-c"));
 
-    // The NEXT round's resolution (different uid) stamps via the
-    // name-only fallback — the stale uid-c never blocks it.
+    // A pre-stamped resolution SURVIVES the same-name read (the keep branch
+    // clears only the uid — transcript history is not lost).
     await act(async () => {
       emit?.({
         kind: "status-update",
         taskId: "t1",
         contextId: "ctx-1",
         status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
-          name: "rar-c", rarUid: "uid-d", decision: "Approved", decidedBy: "reviewer@acme.com",
+          name: "rar-c", rarUid: "uid-c", decision: "Approved", decidedBy: "reviewer@acme.com",
         }) }] } },
         metadata: { type: "approval_request_resolved" },
       });
       await drainMicrotasks(2);
     });
-    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await act(async () => {
+      statusOpts!.onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-c" });
+      await drainMicrotasks(2);
+    });
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+
+    // The NEXT round's resolution (different uid) REPLACES the kept one via
+    // the name-only fallback — the stale uid-c never blocks it.
+    await act(async () => {
+      emit?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify({
+          name: "rar-c", rarUid: "uid-d", decision: "Rejected", decidedBy: "reviewer@acme.com",
+        }) }] } },
+        metadata: { type: "approval_request_resolved" },
+      });
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected"));
   });
 
   // A SAME-TOKEN re-arm — the card's
