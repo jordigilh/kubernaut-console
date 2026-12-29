@@ -2521,16 +2521,23 @@ it("IT-CONSOLE-POPOVER-073 [CC6.1/AU-2/AU-3]: a retired attach entry cannot veto
 // #403: the host's PRESENTED-session sign-out projection — the banner
 // chip's handle source in the dock topology (decision C: active pane only).
 // Control objectives: FedRAMP AC-12, SC-7; OWASP ASVS V3.3.
-it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENTED session's sign-out — always the LATEST closure, and the fence takes the projection away", async () => {
+it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENTED session's sign-out — isolated to the presenting pane, always the LATEST closure, and the fence takes the projection away", async () => {
   await openSessionOnFreshHost("sign-out projection");
-  const paneId = sessionIdOf(0);
+  const firstPaneId = sessionIdOf(0);
+  // A SECOND session claims the window (session-opened): the presented pane
+  // is the newest; the first stays backgrounded with its own handle — the
+  // isolation assertion below discriminates against a broadcast dispatch.
+  await openSession("second session");
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  const paneId = sessionIdOf(1);
   await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
   act(() => { probeRef.api!.signOut!({ preventDefault: () => {} } as unknown as React.MouseEvent<HTMLAnchorElement>); });
   // The click lands on the PRESENTING pane's handle only (pane isolation).
   await waitFor(() => expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1));
-  for (const [other, handle] of Object.entries(fakeState.handles)) {
-    if (other !== paneId) expect((handle as { signOutCalls?: number }).signOutCalls).toBeUndefined();
-  }
+  // The counter closure only writes when INVOKED, so an undefined entry
+  // proves the backgrounded pane's handle never fired (broadcast dispatch
+  // would leave signOutCalls: 1 here).
+  expect((fakeState.handles[firstPaneId] as { signOutCalls?: number } | undefined)?.signOutCalls).toBeUndefined();
   // LATEST-closure discipline (the abandon seam's class): a re-reported
   // handle must replace the projected closure, never stay dedupe-pinned.
   let replacementCalls = 0;
@@ -2539,6 +2546,7 @@ it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENT
   act(() => { probeRef.api!.signOut!({ preventDefault: () => {} } as unknown as React.MouseEvent<HTMLAnchorElement>); });
   expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1); // the ORIGINAL counter did not advance
   await waitFor(() => expect(replacementCalls).toBe(1));
+  expect((fakeState.handles[firstPaneId] as { signOutCalls?: number } | undefined)?.signOutCalls).toBeUndefined();
   // A sign-out fence (surfaceFenced) must project null: after the fence the
   // chip's auth-lifecycle fallback owns the click, never a stale handle.
   act(() => notifyAuthLifecycleChanged("signout-started"));
@@ -2550,4 +2558,40 @@ it("IT-CONSOLE-SURFACE-403-002 [AC-12]: with nothing presenting the projection i
   renderHost();
   await waitFor(() => expect(probeRef.api).not.toBeNull());
   expect(probeRef.api?.signOut).toBeNull();
+});
+
+it("IT-CONSOLE-SURFACE-403-003 [AC-12; ASVS V3.3]: before the presented session's first handle report the projection is NULL — the chip's fallback owns the click, never a silent no-op", async () => {
+  // The pre-report window: presentedPaneId is non-null the moment the
+  // session-open transition commits, but no owner handle exists yet. A
+  // no-handle dispatcher there would swallow the click while the anchor
+  // still navigates — no sweep, no tombstone, no fence. Null is the honest
+  // projection: the chip's documented auth-lifecycle fallback owns it.
+  let reportNow: (() => void) | null = null;
+  const GatedOwnerHost: ChatSurfacePresenterComponents["OwnerHost"] = ({ paneId, active, onHandle, children }) => {
+    useEffect(() => {
+      if (!active) return;
+      reportNow = () => onHandle(paneId, {
+        phase: undefined,
+        rrId: undefined,
+        streaming: false,
+        lastAgentText: undefined,
+        restored: false,
+        hasUserContent: false,
+        abandon: () => {},
+        signOut: () => {},
+      });
+      return () => { if (reportNow) reportNow = null; };
+    }, [paneId, active, onHandle]);
+    return <div data-fake-owner={paneId}>{children}</div>;
+  };
+  render(
+    <InvestigationChatHostProvider presenter={{ OwnerHost: GatedOwnerHost, Presenter: () => null }}>
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await act(async () => { await probeRef.api!.openSession("pre-report window"); });
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBeGreaterThan(0));
+  expect(probeRef.api?.signOut).toBeNull();
+  act(() => reportNow!());
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
 });

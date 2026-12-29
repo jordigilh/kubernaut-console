@@ -2,28 +2,11 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeAll, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
+import { CHIP_AUTH } from "./banner-chip-test-support";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 
-const authValue: AuthContextValue = {
-  provider: {
-    getToken: async () => "",
-    getUser: async () => ({
-      name: "sre-user",
-      email: "sre-user@kubernaut.ai",
-      initials: "SR",
-      principalKey: "test:sre-user",
-    }),
-  },
-    user: {
-      name: "sre-user",
-      email: "sre-user@kubernaut.ai",
-      initials: "SR",
-      principalKey: "test:sre-user",
-  },
-  isLoading: false,
-  error: null,
-};
+const authValue: AuthContextValue = CHIP_AUTH;
 
 // #294 (ADR-011): the standalone ChatContainer entry point was removed;
 // the tests mount the production page-memory owner/presenter pair.
@@ -91,9 +74,11 @@ describe("Chat presentation authentication control", () => {
     });
     expect(profile).toHaveAttribute("href", "/oauth2/sign_out");
     // #403 (variant C1): the visible chip text carries the NAME only; the
-    // email lives solely in the accessible name (PII posture). EXACT match —
-    // a substring assertion would not pin the email's absence.
-    expect(profile.parentElement?.textContent).toBe("sre-user · Sign out");
+    // email lives solely in the accessible name (PII posture). EXACT match on
+    // the chip's own container class — the stable contract — so a variant-B
+    // DOM restructure does not break the pin while the email stays absent.
+    const chip = document.querySelector(".kn-console-identity-chip");
+    expect(chip?.textContent).toBe("sre-user · Sign out");
   });
 
   it("IT-CONSOLE-170-PROD-005: the scoped MCP client is constructed with the fenced lifecycle and incarnation config", () => {

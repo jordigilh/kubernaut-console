@@ -1375,13 +1375,16 @@ export function InvestigationChatHostProvider({
      * surface is fenced; the chip's no-session fallback then ends the
      * session through the auth lifecycle (AC-12).
      */
-    signOut: surfaceFenced || presentedPaneId === null
+    signOut: surfaceFenced || presentedPaneId === null || !handles[presentedPaneId]
       ? null
       // Ref-read at CALL time (the abandon discipline): the owner host
       // re-creates handleSignOut per report, so the banner must reach the
-      // LATEST closure, never a dedupe-pinned stale one.
+      // LATEST closure, never a dedupe-pinned stale one. Null until the
+      // presented pane has REPORTED a handle — in the pre-report window the
+      // chip's documented auth-lifecycle fallback owns the click (a
+      // no-handle dispatcher here would silently skip the sweep).
       : (event) => { signOutRef.current[presentedPaneId]?.(event); },
-  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute]);
+  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute, handles]);
 
   const popoverSession = popoverWindow.sessionId !== null
     ? snippets.find((s) => s.paneId === popoverWindow.sessionId) ?? null

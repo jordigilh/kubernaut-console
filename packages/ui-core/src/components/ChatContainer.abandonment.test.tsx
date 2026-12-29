@@ -16,6 +16,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import React from "react";
 import * as Chat from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
+import { CHIP_AUTH } from "./banner-chip-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -89,13 +90,9 @@ const CONVERSATION = "44444444-4444-4444-8444-444444444444";
 const SCOPE_A: ChatHistoryScope = { source: "https://af-a.example", principal: "issuer\u0000jane", session: "sess-a" };
 
 const authValue: AuthContextValue = {
-  provider: {
-    getToken: async () => "live-token",
-    getUser: async () => ({ name: "sre-user", email: "sre-user@kubernaut.ai", initials: "SR", principalKey: "test:sre-user" }),
-  },
-  user: { name: "sre-user", email: "sre-user@kubernaut.ai", initials: "SR", principalKey: "test:sre-user" },
-  isLoading: false,
-  error: null,
+  ...CHIP_AUTH,
+  // The abandonment cells' construction-path assertions pin a live token.
+  provider: { ...CHIP_AUTH.provider, getToken: async () => "live-token" },
 };
 
 /** An active (non-terminal) investigation stream that reports the RR. */

@@ -354,6 +354,9 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   // discipline: the tombstone sweep invalidates the lifecycle), wait for the
   // sweep to land, then resolve the stale read.
   fireEvent.click(screen.getByRole("link", { name: /sign out/i }));
+  // The D6 fence claim is exercised, not just stated: the sweep path
+  // invalidates this tab's lifecycle (CHIP_AUTH carries a real vi.fn seam).
+  expect(vi.mocked(CHIP_AUTH.lifecycle!.invalidate)).toHaveBeenCalledWith("signout-started");
   await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
   await act(async () => { resolveRead!(jsonResponse(apiPage())); });
   // The shared settle flush: a future macrotask in the fence chain must not
