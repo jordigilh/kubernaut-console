@@ -1369,7 +1369,11 @@ it("IT-CONSOLE-466-009: the capped-gap checkpoint — the finding's own shape: c
   await settleResync();
   const rawA = await readRawPersistedSnapshot();
   expect(rawA.historyIncomplete).toBeUndefined(); // cap-only: no sticky marker
-  expect(rawA.cappedGapFloor).toBe(monotonicTime(0, 10)); // the withheld boundary
+  // The walk stopped at the budget shortcut with the page STILL TRUNCATED —
+  // un-walked pages remain below — so the checkpoint is the CONSERVATIVE old
+  // floor (the un-walked region's times are unknown but >= it), never the
+  // fetched withheld boundary.
+  expect(rawA.cappedGapFloor).toBe(monotonicTime(CHAT_HISTORY_MAX_MESSAGES - 11));
   first.unmount();
   // A later live stamp at 11:00 — past the boundary — buries the gap.
   const keys9 = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
@@ -1388,15 +1392,19 @@ it("IT-CONSOLE-466-009: the capped-gap checkpoint — the finding's own shape: c
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
 }, 20000);
 
-it("IT-CONSOLE-466-009b: a stamp INSIDE the gap never converts — the boundary is the withheld content's own, not the old floor", async () => {
-  // Same capped shape, but the later stamp sits at 09:30 — BETWEEN the old
-  // floor (09:03:09) and the withheld boundary (10:00:00). The withheld
-  // events are still re-fetchable at that floor: no convert, no marker.
+it("IT-CONSOLE-466-009b: a stamp between the OLD FLOOR and the fetched boundary converts — the un-walked region's conservative bound (the named regression)", async () => {
+  // The walk stops at the budget shortcut with the page still truncated:
+  // un-walked pages remain below, their times unknown (>= the old floor).
+  // A later stamp at 09:30 — between the old floor (09:03:09) and the
+  // fetched withheld boundary (10:00:00) — may bury un-walked content
+  // below it: the conservative checkpoint (the old floor) converts and
+  // the marker is the honest standing note. A fetched-events-only
+  // boundary would silent-loss exactly this shape.
   await seedCappedTailScenario(CHAT_HISTORY_MAX_MESSAGES - 10, 30, "insd");
   const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("insd tail turn 29")).toBeInTheDocument());
   await settleResync();
-  expect((await readRawPersistedSnapshot()).cappedGapFloor).toBe(monotonicTime(0, 10));
+  expect((await readRawPersistedSnapshot()).cappedGapFloor).toBe(monotonicTime(CHAT_HISTORY_MAX_MESSAGES - 11)); // the conservative old floor
   first.unmount();
   const keys9b = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!keys9b) throw new Error("key derivation unavailable in test environment");
@@ -1409,8 +1417,44 @@ it("IT-CONSOLE-466-009b: a stamp INSIDE the gap never converts — the boundary 
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   const rawB = await readRawPersistedSnapshot();
-  expect(rawB.historyIncomplete).toBeUndefined(); // still re-fetchable: no convert
-  expect(rawB.cappedGapFloor).toBe(monotonicTime(0, 10)); // the checkpoint stands
+  expect(rawB.historyIncomplete).toBe(true); // the un-walked region may be buried: the conservative bound converts
+  expect(rawB.cappedGapFloor).toBeUndefined(); // the checkpoint retired
+}, 20000);
+
+it("IT-CONSOLE-466-009e: a COMPLETED walk's capped exit keeps the EXACT fetched boundary — a stamp inside does not convert", async () => {
+  // The discriminator for the conservative rule: a COMPLETE page whose
+  // unknown count exceeds the budget caps with NO un-walked remainder —
+  // the checkpoint is the earliest FETCHED withheld event (10:00:00
+  // exactly), so a 09:30 stamp (below every withheld event) buries
+  // nothing: no convert. Only the truncated-walk shape takes the
+  // conservative old-floor bound.
+  await seedCappedTailScenario(CHAT_HISTORY_MAX_MESSAGES - 10, 30, "exact");
+  // Serve the 30-event tail as a COMPLETE page (no walk, no un-walked
+  // remainder below it).
+  const exactTail = Array.from({ length: 30 }, (_, i) => apiEvent({
+    message_id: `mid-exact-${i}`, time: monotonicTime(i, 10), text: `exact tail turn ${i}`,
+  }));
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ completeness: "complete", events: exactTail }))));
+  const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByText("exact tail turn 29")).toBeInTheDocument());
+  await settleResync();
+  const rawA = await readRawPersistedSnapshot();
+  expect(rawA.historyIncomplete).toBeUndefined(); // cap-only: no marker
+  expect(rawA.cappedGapFloor).toBe(monotonicTime(0, 10)); // the EXACT fetched boundary
+  first.unmount();
+  const keys9e = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
+  if (!keys9e) throw new Error("key derivation unavailable in test environment");
+  const stamped = JSON.parse(String(localStorage.getItem(keys9e.snapshot))) as { messages: Array<Record<string, unknown>> };
+  stamped.messages.push({ id: "m-exact-0930", role: "agent", text: "exact inside stamp", timestamp: 998, serverMessageId: "mid-exact-0930", serverTime: "2026-12-21T09:30:00Z" });
+  localStorage.setItem(keys9e.snapshot, JSON.stringify(stamped));
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await settleResync();
+  const rawB = await readRawPersistedSnapshot();
+  expect(rawB.historyIncomplete).toBeUndefined(); // every withheld event is at 10:00 — still re-fetchable at 09:30
+  expect(rawB.cappedGapFloor).toBe(monotonicTime(0, 10)); // the exact boundary stands
 }, 20000);
 
 it("IT-CONSOLE-466-009c: a complete uncapped read at the preserved floor resolves the gap — the checkpoint retires without a marker", async () => {
@@ -1495,7 +1539,7 @@ it("IT-CONSOLE-466-012: the zero-budget mount persists the checkpoint with no me
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   const rawA = await readRawPersistedSnapshot();
-  expect(rawA.cappedGapFloor).toBe(monotonicTime(0, 10)); // persisted, no message change
+  expect(rawA.cappedGapFloor).toBe(monotonicTime(CHAT_HISTORY_MAX_MESSAGES - 1)); // the conservative old floor (the truncated page left un-walked content below)
   expect(rawA.historyIncomplete).toBeUndefined(); // cap-only: no marker
   first.unmount();
 
@@ -1582,7 +1626,7 @@ it("IT-CONSOLE-466-009d: a stamp strictly INSIDE the withheld span converts — 
   const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("inspan tail turn 29")).toBeInTheDocument());
   await settleResync();
-  expect((await readRawPersistedSnapshot()).cappedGapFloor).toBe(monotonicTime(0, 10));
+  expect((await readRawPersistedSnapshot()).cappedGapFloor).toBe(monotonicTime(CHAT_HISTORY_MAX_MESSAGES - 11)); // the conservative old floor (the walk stopped truncated)
   first.unmount();
   const keys9d = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!keys9d) throw new Error("key derivation unavailable in test environment");

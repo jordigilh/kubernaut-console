@@ -2947,23 +2947,42 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // and a later read reaches the dropped part again.
         setResyncOutcome(tailCapped ? { kind: "truncated" } : truncatedOutcome(finalResult, exact));
         // The recoverable-gap checkpoint: at the capped exit, record the
-        // WITHHELD content's own boundary — the earliest withheld event's
-        // time (ordered is time-ascending; the withheld set is the OLDEST
-        // part, so element 0 is the min). A later floor STRICTLY past this
-        // boundary buries the gap (the convert at the floor computation
-        // above); a complete uncapped walk recovers it (the clear below).
-        // The boundary is available in BOTH modes — pre-change knows the
-        // withheld times the same way.
+        // gap's known lower bound. A walk that ENDED TRUNCATED leaves
+        // un-walked pages below whose times are UNKNOWN — the after filter
+        // only guarantees they are >= the old floor — so the conservative
+        // bound is the OLD FLOOR itself: any later stamp strictly past it
+        // may bury unwalked content (a fetched-events-only boundary would
+        // silent-loss content between the two). A COMPLETED walk has no
+        // unwalked remainder: the exact boundary is the earliest FETCHED
+        // withheld event's time (ordered is time-ascending; the withheld
+        // set is the OLDEST part, so element 0 is the min). A later floor
+        // STRICTLY past the bound buries the gap (the convert at the floor
+        // computation above); a complete uncapped walk recovers it (the
+        // clear below). Pre-change + an un-walked remainder is the
+        // legacy-mode residual, noted on the review thread: no floor
+        // exists to bound the interval, so the fetched boundary
+        // understates it.
         if (tailCapped) {
-          const withheld = unknownOutside.slice(0, unknownOutside.length - appendBudget);
-          const boundary = withheld[0]?.time;
-          if (boundary !== undefined) writeCappedGapFloor(boundary);
+          if (finalResult.completeness === "truncated" && after !== undefined) {
+            writeCappedGapFloor(after); // conservative: the un-walked region is unbounded below the fetched pages
+          } else {
+            const withheld = unknownOutside.slice(0, unknownOutside.length - appendBudget);
+            const boundary = withheld[0]?.time;
+            if (boundary !== undefined) writeCappedGapFloor(boundary);
+          }
         } else if (!walkFailed && cappedGapFloorRef.current !== null) {
           // Recovery: a complete uncapped walk re-fetches the withheld
           // window at the preserved floor — the gap resolved; a stale
           // checkpoint would fire a permanent FALSE marker on the next
           // floor advance, so it retires.
           writeCappedGapFloor(null);
+        } else if (walkFailed && finalResult.completeness === "truncated" && after !== undefined && unknownOutside.length === 0) {
+          // The zero-delta sibling: a failed walk that merged NOTHING set
+          // no marker (nothing was buried in-mount), but the un-walked
+          // remainder below the truncated exit is exposed to the SAME
+          // later-stamp burial — arm the conservative checkpoint so the
+          // next mount's convert covers it.
+          writeCappedGapFloor(after);
         }
         // A failed walk's retained stamps bury the
         // un-walked remainder below the next floor; the marker is the
