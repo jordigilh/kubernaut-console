@@ -798,10 +798,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // identity UNCHANGED since the last read landing when a re-arm
       // epoch intervened (the RR rendered outside AwaitingApproval in
       // between); a same-round replay re-read keeps the current identity.
-      const preReadIdx = findApprovalMessageIndex(messagesRef.current, effectiveRrId, approvalData.name);
-      const preReadMarkerUid = preReadIdx !== -1 && messagesRef.current[preReadIdx].approvalRef?.ref === approvalData.name
-        ? messagesRef.current[preReadIdx].rarUid
-        : undefined;
+      // The NEWEST NAME-MATCHED marker is the identity owner everywhere
+      // (capture, clear, invalidation) — never the rrId-preferred index,
+      // which can carry a different RAR's marker in a same-RR multi-RAR
+      // lineage.
+      const preReadMarkerUid = messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.rarUid;
       const lastReadSnapshot = markerUidAtReadRef.current[approvalData.name];
       const clearStaleMarkerUid = preReadMarkerUid !== undefined
         && lastReadSnapshot !== undefined
@@ -1656,19 +1657,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // DISPATCHED: only that proven-stale uid is cleared — a wire re-mint
   // landing during the response/refresh flight is the current round's
   // identity and survives. Clears only the identity — the marker and any
-  // stamped resolution stay. rrId-preferred lookup with a same-RAR
-  // name-matched fallback (a same-RR multi-RAR lineage puts another RAR's
-  // marker on the newest rrId-tagged message) + exact-ref and proven-uid
-  // re-guards, like every other marker site.
-  const invalidateStaleMarkerUid = useCallback((rarName: string, rrId: string | undefined, provenStaleUid: string | undefined) => {
+  // stamped resolution stay. Targets the NEWEST NAME-MATCHED marker — the
+  // same lookup the dispatch-time capture uses; the rrId-preferred index
+  // is deliberately NOT used (a same-RR multi-RAR lineage puts another
+  // RAR's marker on the newest rrId-tagged message).
+  const invalidateStaleMarkerUid = useCallback((rarName: string, provenStaleUid: string | undefined) => {
     setMessages((prev) => {
-      let idx = findApprovalMessageIndex(prev, rrId, rarName);
-      if (idx === -1 || prev[idx].approvalRef?.ref !== rarName) {
-        // The rrId-preferred message may be a DIFFERENT RAR's marker in a
-        // same-RR multi-RAR lineage — fall back to the newest name-matched
-        // marker before giving up.
-        idx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
-      }
+      const idx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
       if (idx === -1) return prev;
       if (prev[idx].rarUid === undefined || prev[idx].rarUid !== provenStaleUid) return prev;
       const updated = [...prev];
@@ -1834,7 +1829,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // current round's and survives) regardless of the refresh
           // outcome (a failed re-read must not leave the stale uid
           // abstaining the current round's own resolution).
-          invalidateStaleMarkerUid(rarName, effectiveRrId, dispatchedMarkerUid);
+          invalidateStaleMarkerUid(rarName, dispatchedMarkerUid);
           // 4981715923: strip the CARD token before the fence — a failed
           // re-read leaves the card holding the rejected token; the strip
           // is RAR-scoped so it is safe under drift. (On a successful
