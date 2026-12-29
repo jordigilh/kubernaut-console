@@ -32,31 +32,46 @@ boundary semantics regardless of the active screen.
   `formatUserIdentity(name, email)`.
 - The issue's cited line (1390) is stale; the avatar is at 2781 on this HEAD.
 
-## 2. Design
+## 2. Design — VARIANT C1 (owner design decision, relayed from the triage
+session; pinned pre-ratification)
 
-1. **Sign-out seam (ui-core).** Expose the active owner's sign-out + identity
+1. **Chip shape (C1).** A quiet inline identity chip in the `ConsoleShell`
+   `headerActions` slot: on-screen text `sre-user · Sign out` — the visible
+   principal is the NAME only; the EMAIL IS NOT SHOWN on screen (PII
+   posture). The `Sign out` link is a single `<a href="/oauth2/sign_out">`
+   whose ACCESSIBLE NAME carries the full existing contract
+   `sign out as sre-user (sre-user@kubernaut.ai)` (via aria-label), so
+   `getByRole("link", { name: /sign out as/i })` keeps resolving. One click
+   from any route. WCAG 1.3.1/4.1.2: the identity + action are carried in
+   announced text, not color/initials-only.
+2. **NON-GOAL — VARIANT B (avatar + dropdown menu), owner-deferred to a
+   post-v1.6 promotion issue.** Migration path when it lands: C1's link
+   becomes the menu item; the accessible name moves VERBATIM; the avatar
+   TRIGGER must NOT carry the sign-out label (the trigger announces the
+   principal; the menu item announces the sign-out contract). This slice
+   builds no menu, no dropdown state, no trigger.
+3. **Sign-out seam (ui-core).** Expose the active owner's sign-out + identity
    through a context bridged to the shell level, mirroring the existing
    route-bridge pattern (`chat-surface-route-bridge.tsx`): the presenter (or
    dock host for the active pane) reports
    `{ user, userIdentity, handleSignOut }`; `ConsoleApp`'s `headerActions`
-   renders a `GlobalIdentityChip` consuming it. Absent seam (pre-verification,
-   no session) ⇒ the chip renders nothing (the session surface already owns
+   renders the C1 chip consuming it. Absent seam (pre-verification, no
+   session) ⇒ the chip renders nothing (the session surface already owns
    the sign-in path).
-2. **Chip contract (aria, verbatim reuse).** A single `<a href="/oauth2/sign_out">`
-   in the banner with `aria-label={\`${user.initials} — sign out as ${userIdentity}\`}`
-   — the EXACT existing contract, so `getByRole("link", { name: /sign out as/i })`
-   keeps resolving. Principal text visible (`sre-user (sre-user@kubernaut.ai)`);
-   WCAG 1.3.1/4.1.2 (announced text, not color/initials-only).
-3. **Chat-local control REMOVED (single global control — owner decision point A).**
-   Keeping both breaks the strict-mode e2e/RTL selectors (double match).
-   The chat header avatar (`:2781-2789`) is deleted; unit cells that query it
-   are updated in this PR to query the banner chip (same PR per the issue's
-   "prefer a single global control if the suite can be updated in the same PR").
-4. **Cleanup semantics unchanged (AC-12 core).** The chip invokes the SAME
+4. **Chat-local control REMOVED (single global control).** Keeping both
+   breaks the strict-mode e2e/RTL selectors (double match). The chat header
+   avatar (`:2781-2789`) is deleted; unit cells that query it are updated in
+   this PR to query the banner chip (same PR per the issue's "prefer a
+   single global control if the suite can be updated in the same PR").
+   Note: the retired avatar's label embedded `user.initials`; C1's chip
+   drops the initials from the visible text (name only) and the accessible
+   name is the `sign out as ${userIdentity}` contract minus the initials
+   prefix — still matched by `/sign out as/i`.
+5. **Cleanup semantics unchanged (AC-12 core).** The chip invokes the SAME
    `handleSignOut` (sweep + tombstone + `notifyAuthLifecycleChanged` +
    `lifecycle.invalidate`), so cleanup fires from any surface. No new
    sign-out path is minted — the banner is a second handle onto one seam.
-5. **Failure parity.** Storage-denied sweep in the chip: same contract —
+6. **Failure parity.** Storage-denied sweep in the chip: same contract —
    prevent navigation, surface the existing error message.
 
 ### Threat-model round (auth boundary, pre-implementation)
@@ -75,9 +90,10 @@ boundary semantics regardless of the active screen.
 ## 3. Acceptance cells (UT-CONSOLE-403-; control objectives: FedRAMP
 AC-12, SC-7; OWASP ASVS V3.3; WCAG 1.3.1/4.1.2)
 
-- `UT-CONSOLE-403-001` (RED): the banner chip renders the principal and the
-  aria-label contract on a NON-chat screen (investigations list). Defect
-  caught: sign-out unreachable outside Chat.
+- `UT-CONSOLE-403-001` (RED): the C1 chip renders on a NON-chat screen
+  (investigations list) with visible text `sre-user · Sign out` and the
+  accessible name `sign out as sre-user (sre-user@kubernaut.ai)`.
+  Defect caught: sign-out unreachable outside Chat.
 - `UT-CONSOLE-403-002` (RED): banner sign-out fires sweep + tombstone +
   `notifyAuthLifecycleChanged("signout-started")` + `lifecycle.invalidate`
   from a non-chat screen — identical sequence to the retired chat-local path.
@@ -89,6 +105,8 @@ AC-12, SC-7; OWASP ASVS V3.3; WCAG 1.3.1/4.1.2)
   session surface keeps the sign-in path.
 - `UT-CONSOLE-403-005`: storage-denied sweep from the banner prevents
   navigation and shows the existing error (failure parity).
+- `UT-CONSOLE-403-006`: the chip's on-screen text contains NO email
+  (PII posture; the email lives only in the accessible name).
 - Regression guards (must not flip): `ChatOwner.history` boundary cells
   (logout vs abort-listener reactivation), `ChatContainer.auth.test.tsx`
   fence cells, e2e 167-003/005 (sweep + second-tab tombstone) — selectors
@@ -116,6 +134,10 @@ whichever PR merges second rebases and re-runs its gates at the new HEAD.
 
 ## 7. Owner decision points (ratification request)
 
+- **Chip variant: PINNED C1** (owner design decision relayed from the triage
+  session): quiet inline chip, `sre-user · Sign out`, accessible name carries
+  the full contract, email not shown on screen. Variant B (avatar + dropdown)
+  is a NON-GOAL deferred to a post-v1.6 promotion issue (§2.2).
 - **A. Single global control (recommended):** remove the chat-local avatar;
   banner chip is the only sign-out affordance. Alternative: keep the
   chat-local control and redirect the suite (higher churn, still one visible
