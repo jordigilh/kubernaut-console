@@ -1422,7 +1422,7 @@ it("IT-CONSOLE-466-009b: a stamp between the OLD FLOOR and the fetched boundary 
   expect(rawB.cappedGapFloor).toBeUndefined(); // the checkpoint retired
 }, 20000);
 
-it("IT-CONSOLE-466-009e: a COMPLETED walk's capped exit keeps the EXACT fetched boundary — a stamp inside does not convert", async () => {
+it("IT-CONSOLE-466-009e: a COMPLETED walk's capped exit keeps the EXACT fetched boundary — a stamp inside does not convert; the empty read retires the resolved gap", async () => {
   // The discriminator for the conservative rule: a COMPLETE page whose
   // unknown count exceeds the budget caps with NO un-walked remainder —
   // the checkpoint is the earliest FETCHED withheld event (10:00:00
@@ -1450,12 +1450,27 @@ it("IT-CONSOLE-466-009e: a COMPLETED walk's capped exit keeps the EXACT fetched 
   localStorage.setItem(keys9e.snapshot, JSON.stringify(stamped));
   fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
-  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  const second = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   const rawB = await readRawPersistedSnapshot();
-  expect(rawB.historyIncomplete).toBeUndefined(); // every withheld event is at 10:00 — still re-fetchable at 09:30
-  expect(rawB.cappedGapFloor).toBe(monotonicTime(0, 10)); // the exact boundary stands
+  expect(rawB.historyIncomplete).toBeUndefined(); // no burial: the stamp sits below every withheld event
+  expect(rawB.cappedGapFloor).toBeUndefined(); // the empty COMPLETE read proves nothing exists at/after 09:30 — the gap resolved, the checkpoint retired
+  // The retirement's consequence: with the checkpoint gone, a later live
+  // stamp above the old boundary converts nothing — a sticky marker
+  // requires a real burial.
+  second.unmount();
+  const stampedLate = JSON.parse(String(localStorage.getItem(keys9e.snapshot))) as { messages: Array<Record<string, unknown>> };
+  stampedLate.messages.push({ id: "m-exact-1100", role: "agent", text: "late live stamp", timestamp: 1000, serverMessageId: "mid-exact-1100", serverTime: "2026-12-21T11:00:00Z" });
+  localStorage.setItem(keys9e.snapshot, JSON.stringify(stampedLate));
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await settleResync();
+  const rawC = await readRawPersistedSnapshot();
+  expect(rawC.historyIncomplete).toBeUndefined(); // no conversion: the retired checkpoint leaves nothing to convert
+  expect(rawC.cappedGapFloor).toBeUndefined();
 }, 20000);
 
 it("IT-CONSOLE-466-009c: a complete uncapped read at the preserved floor resolves the gap — the checkpoint retires without a marker", async () => {
@@ -1604,7 +1619,7 @@ it("IT-CONSOLE-466-013: a pre-change capped gap records the UNBOUNDED sentinel (
   expect(rawB.cappedGapFloor).toBeUndefined();
 }, 20000);
 
-it("IT-CONSOLE-466-013c: a pre-change COMPLETED walk's capped exit keeps the EXACT fetched boundary — a stamp below it does not convert", async () => {
+it("IT-CONSOLE-466-013c: a pre-change COMPLETED walk's capped exit keeps the EXACT fetched boundary — a stamp below it does not convert; the empty read retires the resolved gap", async () => {
   // The discriminator for the sentinel: a COMPLETE page whose unknown
   // count exceeds the budget caps with NO un-walked remainder — the
   // checkpoint is the earliest FETCHED withheld event (10:00:00 exactly),
@@ -1633,8 +1648,8 @@ it("IT-CONSOLE-466-013c: a pre-change COMPLETED walk's capped exit keeps the EXA
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   const rawB = await readRawPersistedSnapshot();
-  expect(rawB.historyIncomplete).toBeUndefined(); // every withheld event is at 10:00 — still re-fetchable at 09:30
-  expect(rawB.cappedGapFloor).toBe(monotonicTime(0, 10)); // the exact boundary stands
+  expect(rawB.historyIncomplete).toBeUndefined(); // no burial: the stamp sits below every withheld event
+  expect(rawB.cappedGapFloor).toBeUndefined(); // the empty COMPLETE read proves nothing exists at/after 09:30 — the gap resolved, the checkpoint retired
 }, 20000);
 
 it("IT-CONSOLE-466-013b: a pre-change failed walk with unknown content sets the marker — the no-floor arm of the burial gate", async () => {

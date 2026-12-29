@@ -4010,3 +4010,44 @@ describe("createChatHistoryStore save-input rule (the explicitly-set marker on a
     expect(store.load()!.historyIncomplete).toBe(true);
   });
 });
+
+// The rotation's predecessor read: the narrow gap-state view of the CURRENT
+// drawer, validated by the shared carry-forward reader — same-conversation
+// values carry; everything else fails closed to { false, null }. The
+// automatic rotation reads it BEFORE retargetKeys (after the retarget the
+// store's carry reads the empty successor drawer) so the successor save can
+// carry the predecessor's — possibly peer-written — protection explicitly.
+describe("createChatHistoryStore readPersistedGapState (CodeRabbit round 8)", () => {
+  it("UT-CONSOLE-466-005c: the carried gap-state read — same-conversation values return, a wrong-typed floor sanitizes to null, a foreign id and an unbound store carry nothing", () => {
+    const base = (conversationId: string, extra: Record<string, unknown> = {}) => ({
+      version: CHAT_HISTORY_VERSION,
+      conversationId,
+      savedAt: now,
+      messages: [{ id: "m-005c", role: "agent", text: "hello", timestamp: 1234 }],
+      draft: "",
+      phase: null,
+      interruptedAtSave: false,
+      ...extra,
+    });
+
+    // Bound + present: the drawer's persisted pair returns as-is.
+    const store = createChatHistoryStore({ keys, conversationId: CONVERSATION_A, storage, now: clock });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message({ id: "g-005c" })], draft: "", phase: undefined, historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })).toBe(true);
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" });
+
+    // A wrong-typed floor sanitizes to null — the same resolution the save
+    // carry applies; the read never surfaces garbage and never throws.
+    storage.setItem(keys.snapshot, JSON.stringify(base(CONVERSATION_A, { historyIncomplete: true, cappedGapFloor: "not-a-time" })));
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: true, cappedGapFloor: null });
+
+    // A foreign conversation id under the key carries nothing (the carry
+    // reader's drawer-AND-conversation match: a foreign drawer's gap state
+    // must never bleed into this conversation's rotation).
+    storage.setItem(keys.snapshot, JSON.stringify(base(CONVERSATION_B, { historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })));
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
+
+    // An absent drawer and an unbound store both fail closed.
+    const unbound = createChatHistoryStore({ keys, storage, now: clock });
+    expect(unbound.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
+  });
+});

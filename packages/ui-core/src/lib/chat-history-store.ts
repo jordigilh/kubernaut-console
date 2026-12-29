@@ -1959,6 +1959,18 @@ export interface ChatHistoryStore {
    * be dropped when the predecessor's key is removed.
    */
   readAbandonmentCancelledRrIds(): string[];
+  /**
+   * Round 8 (review 943ce0f0): the CURRENT drawer's persisted gap state
+   * (marker + checkpoint), validated by the shared carry-forward reader —
+   * same-conversation values carry; a foreign id, an absent drawer, or an
+   * unbound store fails closed to { historyIncomplete: false,
+   * cappedGapFloor: null }. The automatic rotation reads it BEFORE
+   * retargetKeys (after the retarget the store's carry reads the empty
+   * successor drawer) so the successor save can carry the predecessor's —
+   * possibly peer-written — protection explicitly. Best-effort by design:
+   * it must never throw, degrade, or fail the rekey that called it.
+   */
+  readPersistedGapState(): { historyIncomplete: boolean; cappedGapFloor: string | null };
   resumeFromRekey(epoch: number): void;
   /** Round 9: capture the current drawer's key+raw before a retarget
    * (suspension in effect — artifact-free); refuses when closed. */
@@ -2197,8 +2209,8 @@ export function createChatHistoryStore(options: {
    */
   // The shared carry-forward reader: the same-conversation, parseable,
   // in-budget stored snapshot — the M-6 rule's guards, one definition for
-  // both carried fields (a second tab's snapshot must never bleed a
-  // marker into this conversation's save).
+  // all carried fields (a second tab's snapshot must never bleed a marker
+  // or a checkpoint into this conversation's save).
   const readCarryableSnapshot = (conversationId: string): StoredSnapshot | undefined => {
     try {
       const raw = storage.getItem(keys.snapshot);
@@ -2221,6 +2233,19 @@ export function createChatHistoryStore(options: {
     const ids = wire.filter((id): id is string => typeof id === "string");
     return ids.length > 0 ? ids : undefined;
   };
+
+  // The gap-state resolution for the carried fields (marker + checkpoint),
+  // ONE definition for the save carry and the rotation's predecessor read
+  // (the read must resolve exactly what a carry would). The restore-side
+  // projection keeps its own undefined-vs-null copy in projectStoredSnapshot
+  // — a different nullability contract, deliberately not consolidated.
+  const carriedGapStateFrom = (snapshot: StoredSnapshot | undefined): { historyIncomplete: boolean; cappedGapFloor: string | null } => ({
+    historyIncomplete: snapshot?.historyIncomplete === true,
+    cappedGapFloor:
+      typeof snapshot?.cappedGapFloor === "string" && (isValidRFC3339Timestamp(snapshot.cappedGapFloor) || snapshot.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED)
+        ? snapshot.cappedGapFloor
+        : null,
+  });
 
   const load = (): RestoredChatHistory | null => {
     if (closed) return null;
@@ -2339,9 +2364,10 @@ export function createChatHistoryStore(options: {
     // id (the drawer key's lineage) — the successor id would be the exact
     // wrong-lineage artifact the suspension exists to prevent.
     const persistedConversationId = allowedPredecessorWrite ? expectedConversationId! : input.conversationId;
-    // One stored-snapshot read carries both M-6 fields when their inputs
-    // are omitted (the double parse of two independent readers was a
-    // review finding — saves fire per message-change).
+    // One stored-snapshot read carries all carried fields (the M-6 ids, the
+    // marker, the checkpoint) when their inputs are omitted (the double
+    // parse of two independent readers was a review finding — saves fire
+    // per message-change).
     let abandonmentCancelledRrIds: readonly string[] | undefined = input.abandonmentCancelledRrIds;
     let resolvedHistoryIncomplete = input.historyIncomplete;
     // The checkpoint carries like the M-6 fields: undefined carries the
@@ -2351,8 +2377,12 @@ export function createChatHistoryStore(options: {
     if (abandonmentCancelledRrIds === undefined || resolvedHistoryIncomplete === undefined || resolvedCappedGapFloor === undefined) {
       const carryable = readCarryableSnapshot(persistedConversationId);
       if (abandonmentCancelledRrIds === undefined) abandonmentCancelledRrIds = carriedIdsFrom(carryable);
-      if (resolvedHistoryIncomplete === undefined) resolvedHistoryIncomplete = (carryable?.historyIncomplete === true) ? true : false;
-      if (resolvedCappedGapFloor === undefined) resolvedCappedGapFloor = typeof carryable?.cappedGapFloor === "string" && (isValidRFC3339Timestamp(carryable.cappedGapFloor) || carryable.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED) ? carryable.cappedGapFloor : null;
+      // Round 8: the marker+checkpoint resolution is the shared
+      // carriedGapStateFrom — one definition for this carry and the
+      // rotation's predecessor read.
+      const carriedGap = carriedGapStateFrom(carryable);
+      if (resolvedHistoryIncomplete === undefined) resolvedHistoryIncomplete = carriedGap.historyIncomplete;
+      if (resolvedCappedGapFloor === undefined) resolvedCappedGapFloor = carriedGap.cappedGapFloor;
     }
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
@@ -2600,6 +2630,13 @@ export function createChatHistoryStore(options: {
       } catch {
         return [];
       }
+    },
+    readPersistedGapState(): { historyIncomplete: boolean; cappedGapFloor: string | null } {
+      // Round 8: the shared carry reader's guards (same-conversation,
+      // parseable, in-budget) with the store's own binding — an unbound
+      // store carries nothing, fail-closed.
+      const carryable = expectedConversationId === undefined ? undefined : readCarryableSnapshot(expectedConversationId);
+      return carriedGapStateFrom(carryable);
     },
     suspendForRekey(epoch: number, options?: { allowPredecessorWrites?: boolean }) {
       rekeySuspendedEpoch = epoch;

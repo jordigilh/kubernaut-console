@@ -504,6 +504,13 @@ function rekeyStoreAfterRotation(
     phaseRef: { current: ChatMessage["phase"] | undefined };
     historyIncompleteRef: { current: boolean };
     cappedGapFloorRef: { current: string | null };
+    /** Round 8 (review 943ce0f0): the MOUNT SEEDS of the gap state — the
+     * automatic rotation's dirty-tracking pair (a ref still equal to its
+     * seed carries the predecessor drawer's persisted value; a deliberate
+     * set/clear passes the ref), mirroring the same-conversation saves'
+     * rule. */
+    historyIncompleteSeedRef: { current: boolean };
+    cappedGapFloorSeedRef: { current: string | null };
     /** Syncs the marker ref AND state after the successor save's trim signal — the rotation's plain-function context has no setter access. */
     markHistoryIncomplete: () => void;
   },
@@ -544,6 +551,12 @@ function rekeyStoreAfterRotation(
           // drawer; capture them before the retarget so the successor save
           // carries them forward (predecessor removal otherwise drops them).
           const carriedMarkers = mode === "automatic" ? store.readAbandonmentCancelledRrIds() : [];
+          // Round 8 (review 943ce0f0): the PREDECESSOR drawer's gap state,
+          // read before the retarget for the same reason carriedMarkers is:
+          // after retargetKeys the store's carry reads the empty successor,
+          // and the predecessor is removed once the successor save lands —
+          // a PEER's persisted protection must survive the rotation.
+          const carriedGap = mode === "automatic" ? store.readPersistedGapState() : null;
           // Round 9/10/12 (r4949149947, r4949885668): capture the
           // predecessor's KEY — read-independent (a denied raw read must
           // not drop A from the failure bookkeeping). AUTOMATIC rotations
@@ -569,6 +582,20 @@ function rekeyStoreAfterRotation(
           const messages = persistState.messagesRef.current;
           const draft = history.getDraft();
           if (messages.length > 0 || draft !== "") {
+            // Round 8 (review 943ce0f0): the AUTOMATIC rotation's gap
+            // inputs follow the same-conversation saves' dirty-omit rule
+            // with the carried value where that rule omits — a fresh
+            // successor drawer has nothing to carry, so a ref still equal
+            // to its MOUNT SEED passes the PREDECESSOR drawer's persisted
+            // value (preserving a peer's protection) and a deliberate
+            // set/clear passes the ref. The EXPLICIT clear keeps the rule
+            // below verbatim: its refs were reset by the clear, and a
+            // skipped-peer predecessor must never bleed its gap state into
+            // the fresh successor.
+            const automaticGapInputs = mode === "automatic" ? {
+              historyIncomplete: persistState.historyIncompleteRef.current !== persistState.historyIncompleteSeedRef.current ? persistState.historyIncompleteRef.current : carriedGap!.historyIncomplete,
+              cappedGapFloor: persistState.cappedGapFloorRef.current !== persistState.cappedGapFloorSeedRef.current ? persistState.cappedGapFloorRef.current : carriedGap!.cappedGapFloor,
+            } : null;
             const saved = store.save({
               conversationId: nextConversationId,
               messages,
@@ -576,13 +603,13 @@ function rekeyStoreAfterRotation(
               phase: persistState.phaseRef.current,
               // The marker input passes the ref when TRUE regardless of
               // restore (a trim loss on a fresh owner must persist);
-              // otherwise explicit when a restore exists (the automatic
-              // rotation carries the marker with the retained transcript;
-              // the explicit clear has already reset the ref, so its
-              // successor drops it) and omits otherwise (the store
-              // carries). The checkpoint follows the same restored shape.
-              historyIncomplete: persistState.historyIncompleteRef.current === true ? true : history.restored ? persistState.historyIncompleteRef.current : undefined,
-              cappedGapFloor: history.restored ? persistState.cappedGapFloorRef.current : persistState.cappedGapFloorRef.current !== null ? persistState.cappedGapFloorRef.current : undefined,
+              // otherwise explicit when a restore exists (the explicit
+              // clear has already reset the ref, so its successor drops
+              // it) and omits otherwise (the store carries). The
+              // checkpoint follows the same restored shape. The automatic
+              // rotation overrides both through the carried inputs above.
+              historyIncomplete: automaticGapInputs !== null ? automaticGapInputs.historyIncomplete : persistState.historyIncompleteRef.current === true ? true : history.restored ? persistState.historyIncompleteRef.current : undefined,
+              cappedGapFloor: automaticGapInputs !== null ? automaticGapInputs.cappedGapFloor : history.restored ? persistState.cappedGapFloorRef.current : persistState.cappedGapFloorRef.current !== null ? persistState.cappedGapFloorRef.current : undefined,
               // Round 18: carry the M-6 markers across the rotation.
               ...(carriedMarkers.length > 0 ? { abandonmentCancelledRrIds: carriedMarkers } : {}),
             });
@@ -809,8 +836,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // honest input — an explicit false/null would clear a PEER tab's
   // persisted protection for the same drawer (saves are not excluded by
   // the drawer lease). A deliberate set or clear changes the ref from its
-  // seed and passes explicitly. The rotation's successor save is exempt:
-  // a FRESH drawer has nothing to carry, so it keeps the explicit rule.
+  // seed and passes explicitly. The AUTOMATIC rotation's successor save
+  // follows the same rule with the PREDECESSOR drawer's persisted value
+  // where a same-conversation save omits (a fresh successor drawer has
+  // nothing to carry); the EXPLICIT clear keeps the explicit rule — its
+  // refs were reset by the clear.
   const historyIncompleteSeedRef = useRef<boolean>(restored?.historyIncomplete === true);
   const cappedGapFloorSeedRef = useRef<string | null>(restored?.cappedGapFloor ?? null);
   // The recoverable-gap checkpoint: the earliest time among the tail events
@@ -1006,7 +1036,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // only stale rekey completions are rejected.
     rekeyEpochRef.current += 1;
     if (history?.scope && history.store && contextIdRef.current) {
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef, cappedGapFloorRef, markHistoryIncomplete }, "automatic");
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef, cappedGapFloorRef, historyIncompleteSeedRef, cappedGapFloorSeedRef, markHistoryIncomplete }, "automatic");
     }
   }, [session, history]);
 
@@ -2543,7 +2573,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // the predecessor drawer stays — the rekey must not evaluate its
       // lease again (no retarget removal, no failure-path clear retry).
       const predecessorKept = discard === "skipped-peer" || discard === "skipped-unreadable";
-      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef, cappedGapFloorRef, markHistoryIncomplete }, "explicit", { predecessorKept });
+      rekeyStoreAfterRotation(history, contextIdRef.current, rekeyEpochRef, { messagesRef, phaseRef, historyIncompleteRef, cappedGapFloorRef, historyIncompleteSeedRef, cappedGapFloorSeedRef, markHistoryIncomplete }, "explicit", { predecessorKept });
     }
     return true;
   }, [session, history, storage]);
@@ -2822,6 +2852,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // read covers the send's recorded content; claiming "caught up"
           // for the pre-send window is the honest zero-delta verdict for
           // the snapshot as it stood at fire time.
+          // Round 8 (review 943ce0f0): a complete EMPTY read proves nothing
+          // exists at or after the floor — the gap resolved, so a retained
+          // checkpoint (exact, conservative, or the pre-change sentinel)
+          // retires here: the sibling of the merge-exit recovery clear
+          // below, without which an empty FIRST read skipped the
+          // retirement a walk-terminated empty reaches — and a later stamp
+          // converted the stale checkpoint into a false sticky marker.
+          writeCappedGapFloor(null);
           setResyncOutcome({ kind: "applied" });
           return;
         }
@@ -2977,7 +3015,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // set is the OLDEST part, so element 0 is the min). A later floor
         // STRICTLY past the bound buries the gap (the convert at the floor
         // computation above); a complete uncapped walk recovers it (the
-        // clear below).
+        // clear below), as does a complete empty first read at the empty
+        // branch (round 8: the same resolved-gap rule).
         // A failed walk's retained stamps bury the
         // un-walked remainder below the next floor; the marker is the
         // honest standing note. Gated on the merge appending (the outside
