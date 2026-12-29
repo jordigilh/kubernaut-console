@@ -3,6 +3,7 @@ import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent, type SessionTranscriptRead } from "../console/session-transcript-read";
+import { refusalText } from "../console/followup-transcript";
 import { compareRFC3339, compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED } from "../lib/chat-history-store";
@@ -1462,12 +1463,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return true;
         }
         if (parsed.refused) {
-          // AC-6: the marker-anywhere refusal renders verbatim with its
-          // reason; the composer stays enabled for the next question.
+          // AC-6: a refusal with a reason renders it verbatim; an EMPTY
+          // reason renders by its anomaly name, an ABSENT one the
+          // out-of-context fallback — never fabricate a reason the record
+          // does not carry. The composer stays enabled for the next
+          // question.
           reportOutcome({ kind: "refused" });
           updateAgent({
             isStreaming: false,
-            text: `Refused: ${parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context."}`,
+            text: refusalText(parsed.refusalReason),
           });
           return true;
         }
