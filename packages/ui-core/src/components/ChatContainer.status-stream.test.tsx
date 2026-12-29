@@ -5609,6 +5609,33 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     expect(bar.textContent).not.toContain("Cluster");
   });
 
+  it("UT-CONSOLE-497-001b: empty-string statusMetadata fields abstain like non-strings (the #497 boundary)", async () => {
+    // A validator that only checked typeof === "string" would pass 001 and
+    // 007 while regressing the empty-string abstain half of the contract.
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitBareRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {
+        alert_name: "", signal_name: "", namespace: "",
+        target_namespace: "", target: "", resource: "", cluster_id: "",
+      });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    const bar = await screen.findByTestId("investigation-context");
+    expect(bar.textContent).not.toContain("Alert");
+    expect(bar.textContent).not.toContain("Namespace");
+    expect(bar.textContent).not.toContain("Resource");
+    expect(bar.textContent).not.toContain("Cluster");
+  });
+
   it("UT-CONSOLE-497-007: valid statusMetadata strings render the investigation-context bar fields verbatim", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
