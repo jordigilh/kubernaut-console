@@ -141,7 +141,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     () => (history?.store ? { store: history.store, restored: history.restored, getDraft, scope: history.scope, onDegraded: onRekeyDegraded, onPeerKept, onPeerKeptReset } : undefined),
     [history, getDraft, onRekeyDegraded, onPeerKept, onPeerKeptReset],
   );
-  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete, historyIncompleteRef, cappedGapFloorRef, markHistoryIncomplete } = useChatWithSession(session, integration);
+  const { messages, setMessages, isStreaming, error, setError, connectionStatus, sendMessage, cancelStream, clearHistory, investigationStartTime, currentPhase, setCurrentPhase, resetContext, addPendingContext, canSendMessage, getConversationGeneration, isConversationCurrent, getConversationId, getStreamEpoch, isLiveRrId, liveRrIdVersion, restoredRrIds, restoredInterrupted, resyncOutcome, historyIncomplete, historyIncompleteRef, cappedGapFloorRef, historyIncompleteSeedRef, cappedGapFloorSeedRef, markHistoryIncomplete } = useChatWithSession(session, integration);
   const lastRca = messages.findLast(m => m.role === "agent" && m.rca)?.rca;
   const rrId = messages.findLast(m => m.role === "agent" && m.rrId)?.rrId ?? lastRca?.rrId;
   const investigationEngaged = isInvestigationEngaged(messages);
@@ -418,17 +418,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // null (no restore, no abandonment yet) means undefined: preserve
       // whatever the same conversation stored.
       abandonmentCancelledRrIds: abandonmentCancelledRef.current ?? undefined,
-      // The gap marker rides its SYNCHRONOUS ref — an explicit
-      // pass when a restore exists, never the omit-carry (a tab closed
-      // mid-stream would persist the stale stored value while the stamped
-      // appends advance the next floor — burial without a note). With NO
-      // restored snapshot the ref is meaningless (seeds false) — omit, and
-      // the store carries the stored value instead of clearing it. A
-      // signal-set TRUE ref persists regardless of restore (a fresh
-      // owner's trim loss must survive the remount). The checkpoint
-      // follows the same restored shape as the message-change save.
-      historyIncomplete: historyIncompleteRef.current === true ? true : history?.restored ? historyIncompleteRef.current : undefined,
-      cappedGapFloor: history?.restored ? cappedGapFloorRef.current : cappedGapFloorRef.current !== null ? cappedGapFloorRef.current : undefined,
+      // The gap inputs are DIRTY-TRACKED against their mount seeds: an
+      // unchanged value is OMITTED (the store's carry preserves a PEER
+      // tab's persisted marker/checkpoint for the same drawer — a
+      // pagehide flush passing explicit false/null would clear it); a
+      // deliberate set or clear (this mount changed the ref from its
+      // seed) passes explicitly. The store-atomic trim persist is
+      // unaffected (it overrides inside save()).
+      historyIncomplete: historyIncompleteRef.current !== historyIncompleteSeedRef.current ? historyIncompleteRef.current : undefined,
+      cappedGapFloor: cappedGapFloorRef.current !== cappedGapFloorSeedRef.current ? cappedGapFloorRef.current : undefined,
     });
     // The store's trim signal: the marker already landed in that save
     // (store-atomic); sync the ref AND state so a hidden-then-revealed

@@ -803,6 +803,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // the note without a remount. Stable identity (the rotation's persistState
   // captures it).
   const markHistoryIncomplete = useCallback(() => setHistoryIncomplete(true), [setHistoryIncomplete]);
+  // The MOUNT SEEDS of the gap state — the dirty-tracking pair for the
+  // same-conversation saves: a value still equal to its seed has NOT been
+  // changed by this mount, so a save OMISSION (the store's carry) is the
+  // honest input — an explicit false/null would clear a PEER tab's
+  // persisted protection for the same drawer (saves are not excluded by
+  // the drawer lease). A deliberate set or clear changes the ref from its
+  // seed and passes explicitly. The rotation's successor save is exempt:
+  // a FRESH drawer has nothing to carry, so it keeps the explicit rule.
+  const historyIncompleteSeedRef = useRef<boolean>(restored?.historyIncomplete === true);
+  const cappedGapFloorSeedRef = useRef<string | null>(restored?.cappedGapFloor ?? null);
   // The recoverable-gap checkpoint: the earliest time among the tail events
   // the eviction guard's cap withheld. The ref is the synchronous authority
   // (the flush reads it); the tick is the persistence trigger — bumped on
@@ -924,25 +934,31 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       // historyIncomplete rides the dep array below as belt-and-braces: the
       // marker sets only on a walk failure that appended (messages change
       // too), but the dep keeps the save's marker input reliable rather
-      // than resting on that inference. The marker input passes the ref
-      // when it is TRUE regardless of restore (a trim loss on a fresh owner
-      // must persist); otherwise it passes explicitly when a restore
-      // exists and omits otherwise (the no-restore carry — an explicit
-      // false would clear a marker this mount never saw). The checkpoint
-      // input follows the same restored shape: explicit null when restored
-      // (so a clear/retire reaches the snapshot), carried otherwise; the
-      // non-null no-restore branch is defensive (the checkpoint only
-      // writes inside the resync effect, which requires a restore). The
-      // tick dep persists a checkpoint write that changed no message (the
-      // zero-budget mount's merge returned prev unchanged).
+      // than resting on that inference. The gap inputs are DIRTY-TRACKED
+      // against their mount seeds (see the seed refs' own comment): an
+      // unchanged value omits (the store's carry preserves a peer tab's
+      // persisted protection for the same drawer), a deliberate set or
+      // clear passes explicitly — including a fresh owner's newly-set
+      // marker (its seed is false, so true is dirty and persists; the
+      // store-atomic trim persist also lands it regardless of the input).
+      // The tick dep persists a checkpoint write that changed no message
+      // (the zero-budget mount's merge returned prev unchanged).
       if (history && contextIdRef.current && (messages.length > 0 || history.getDraft() !== "")) {
         const saved = history.store.save({
           conversationId: contextIdRef.current,
           messages,
           draft: history.getDraft(),
           phase: currentPhase,
-          historyIncomplete: historyIncompleteRef.current === true ? true : restored ? historyIncompleteRef.current : undefined,
-          cappedGapFloor: restored ? cappedGapFloorRef.current : cappedGapFloorRef.current !== null ? cappedGapFloorRef.current : undefined,
+          // Dirty-tracked gap inputs: a value still equal to its MOUNT SEED
+          // is OMITTED (the store's carry preserves any PEER tab's
+          // persisted protection for the same drawer — saves are not
+          // excluded by the drawer lease); a deliberate set or clear
+          // changed the ref from its seed and passes explicitly. The
+          // store-atomic trim persist is unaffected (it overrides inside
+          // save()). The tick dep persists a checkpoint write that changed
+          // no message (the zero-budget mount's merge returned prev).
+          historyIncomplete: historyIncompleteRef.current !== historyIncompleteSeedRef.current ? historyIncompleteRef.current : undefined,
+          cappedGapFloor: cappedGapFloorRef.current !== cappedGapFloorSeedRef.current ? cappedGapFloorRef.current : undefined,
         });
         // The store's trim signal: a COMPLETE-pair eviction already
         // persisted the marker into that save (store-atomic); sync the
@@ -2962,28 +2978,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // STRICTLY past the bound buries the gap (the convert at the floor
         // computation above); a complete uncapped walk recovers it (the
         // clear below).
-        if (tailCapped) {
-          if (finalResult.completeness === "truncated") {
-            writeCappedGapFloor(after !== undefined ? after : CAPPED_GAP_FLOOR_UNBOUNDED);
-          } else {
-            const withheld = unknownOutside.slice(0, unknownOutside.length - appendBudget);
-            const boundary = withheld[0]?.time;
-            if (boundary !== undefined) writeCappedGapFloor(boundary);
-          }
-        } else if (!walkFailed && cappedGapFloorRef.current !== null) {
-          // Recovery: a complete uncapped walk re-fetches the withheld
-          // window at the preserved floor — the gap resolved; a stale
-          // checkpoint would fire a permanent FALSE marker on the next
-          // floor advance, so it retires.
-          writeCappedGapFloor(null);
-        } else if (walkFailed && finalResult.completeness === "truncated" && unknownOutside.length === 0) {
-          // The zero-delta sibling: a failed walk that merged NOTHING set
-          // no marker (nothing was buried in-mount), but the un-walked
-          // remainder below the truncated exit is exposed to the SAME
-          // later-stamp burial — arm the conservative checkpoint so the
-          // next mount's convert covers it.
-          writeCappedGapFloor(after !== undefined ? after : CAPPED_GAP_FLOOR_UNBOUNDED);
-        }
         // A failed walk's retained stamps bury the
         // un-walked remainder below the next floor; the marker is the
         // honest standing note. Gated on the merge appending (the outside
@@ -2999,6 +2993,31 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // A pre-change append (no floor at all) is buried content by
         // definition. The R5 send-interleave divergence: plan D3.
         const buriesContent = unknownOutside.length > 0 && (!exact || (floor !== undefined && unknownOutside.some((ev) => compareRFC3339(ev.time, floor) > 0)));
+        if (tailCapped) {
+          if (finalResult.completeness === "truncated") {
+            writeCappedGapFloor(after !== undefined ? after : CAPPED_GAP_FLOOR_UNBOUNDED);
+          } else {
+            const withheld = unknownOutside.slice(0, unknownOutside.length - appendBudget);
+            const boundary = withheld[0]?.time;
+            if (boundary !== undefined) writeCappedGapFloor(boundary);
+          }
+        } else if (!walkFailed && cappedGapFloorRef.current !== null) {
+          // Recovery: a complete uncapped walk re-fetches the withheld
+          // window at the preserved floor — the gap resolved; a stale
+          // checkpoint would fire a permanent FALSE marker on the next
+          // floor advance, so it retires.
+          writeCappedGapFloor(null);
+        } else if (walkFailed && finalResult.completeness === "truncated" && !buriesContent) {
+          // The no-burial sibling of the marker gate: a failed truncated
+          // walk that buried NOTHING set no marker — whether it merged
+          // nothing (zero delta) or merged only AT-FLOOR unknowns (the
+          // inclusive floor re-fetches them). The un-walked remainder
+          // below the truncated exit is still exposed to a LATER stamp's
+          // burial, and the marker gate can never fire for it (burial is
+          // judged against THIS mount's floor) — arm the conservative
+          // checkpoint so the next mount's convert covers it.
+          writeCappedGapFloor(after !== undefined ? after : CAPPED_GAP_FLOOR_UNBOUNDED);
+        }
         if (walkFailed && !tailCapped && buriesContent) setHistoryIncomplete(true);
       } catch (error) {
         // The adapter never rejects by contract, but a future defect must
@@ -3071,6 +3090,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     /** The recoverable-gap checkpoint's synchronous authority — read by the
      * container's unload flush alongside the marker ref. */
     cappedGapFloorRef,
+    /** The MOUNT SEEDS of the gap state — the flush's dirty-tracking pair:
+     * an unchanged value omits (the carry preserves a peer tab's persisted
+     * protection); a deliberate set/clear passes explicitly. */
+    historyIncompleteSeedRef,
+    cappedGapFloorSeedRef,
     /** Syncs the marker ref AND state after a trim-signalled save (the
      * flush and rotation contexts have no setter access). */
     markHistoryIncomplete,
