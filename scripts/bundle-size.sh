@@ -10,7 +10,12 @@ echo ""
 # re-anchored for #397 (146.2 KB on main + the follow-up session surface),
 # then for #466: the backward-paging resync walk plus the marker/checkpoint
 # machinery its review loop demanded measured 160.2 KB gzip — legitimate
-# feature growth, re-anchored to 161 with this delta receipt.
+# feature growth, re-anchored to 161 with this delta receipt. #494: the
+# approval-round wire identity (rarUid keying, the order-scoped clear with
+# its snapshot/epoch/boundary-capture machinery, the adopt rule, the
+# denial-proven invalidation with its proven-uid guard) measured 161.2 KB
+# gzip on CI — legitimate feature growth the CodeRabbit Majors on #502
+# demanded, re-anchored to 162 with this delta receipt.
 #
 # PURPOSE: an awareness trigger, not a performance limit. Crossing this line
 # must force a CONSCIOUS decision — "is this growth a legitimate feature, or
@@ -18,7 +23,7 @@ echo ""
 # that moves the number (as #397's re-anchor does). Every bump needs its
 # measured delta and rationale in the commit message; never move the line to
 # silence a failing build without that record.
-BUDGET_KB=161
+BUDGET_KB=162
 PASS=0
 FAIL=0
 

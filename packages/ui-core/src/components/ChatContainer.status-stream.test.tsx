@@ -2849,7 +2849,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       h.phase("AwaitingApproval");
       await drainMicrotasks(2);
     });
-    // The round-2 read's landing is UI-observable (its distinct reason)
+    // The re-arm's read landing is UI-observable (its distinct reason)
     // BEFORE the identity-critical assertions run.
     await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
