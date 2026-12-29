@@ -20,6 +20,10 @@
 // cross-source joins to the transcript read to resolve adjacency.
 
 import type { ApprovalListItem } from "./approval-review";
+// The candidate-key validator delegates to the shared wire validator:
+// both contracts are the same predicate (nonempty string or null), so
+// one implementation serves both (ensemble-3 dedup finding).
+import { asNullableString } from "./wire-string";
 
 /**
  * Which read family projected the candidate — drives which authoritative
@@ -58,7 +62,7 @@ const APPROVAL_REF_SOURCES: ReadonlySet<string> = new Set(["live-rar", "session-
  * non-strings mean "no candidate" (the spec marks the field optional).
  */
 export function isApprovalRefCandidate(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
+  return asNullableString(value);
 }
 
 /**
@@ -93,6 +97,20 @@ export function verifyApprovalRefAgainstApprovalsList(
   if (candidate === null) return null;
   const match = items.find((item) => item.parentRequestId === candidate);
   return match === undefined ? null : { rarName: match.id };
+}
+
+/**
+ * The single construction site for the live-rar marker literal: the
+ * live A2A status stream's `approval_request` artifact writes its RAR
+ * name through this factory so the source-stamping has one home beside
+ * the marker model. The candidate stays UNTRUSTED input (see
+ * `ApprovalRefMarker.ref`). The sibling session-approval-ref literal is
+ * a DIFFERENT source, constructed in its own projection below —
+ * deliberately not folded (this factory's scope is the live-rar
+ * literal only).
+ */
+export function liveRarApprovalRef(ref: string): ApprovalRefMarker {
+  return { ref, source: "live-rar" };
 }
 
 /**
