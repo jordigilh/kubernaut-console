@@ -2820,8 +2820,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     renderChat();
     await sendFromComposer("investigate");
-    // The same-name status read lands; the marker keeps its ref but loses
-    // the wire-minted uid.
+    // The FIRST same-name status read keeps the uid-c identity (no prior
+    // read snapshot and no epoch bump — nothing marks it stale yet).
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-c"));
 
@@ -2845,7 +2845,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // The fresh round's SSE approval_request artifact arriving AFTER the
     // status read ADOPTS its uid onto the uid-less marker (the resolution
     // proves its own round — uid-c ≠ uid-d, so the stale pair dies with
-    // the adoption): exactly one marker, now carrying uid-2's identity.
+    // the adoption): exactly one marker, now carrying uid-d's identity.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request", { name: "rar-c", rarUid: "uid-d", confidence: 0.9, confidenceLevel: "High", reason: "Fresh round artifact after the status read", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
       await drainMicrotasks(2);
