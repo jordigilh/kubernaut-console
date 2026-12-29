@@ -499,7 +499,6 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // latch B's card. B's Execute stays available while A is pending.
   it("IT-CONSOLE-WORKFLOW-SELECTION-001: a hung selection for A does not disable B's Execute", async () => {
     let resolveSelect: ((value: Awaited<ReturnType<typeof callMcpTool>>) => void) | undefined;
-    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     const streams: Array<Parameters<typeof streamA2A>[1]> = [];
     const selectCalls: Array<unknown[]> = [];
     mockCallMcpTool.mockImplementation((toolName: string, ...rest: unknown[]) => {
@@ -566,7 +565,6 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      statusOpts = opts;
       opts.onPhaseChange("Investigating", {});
     });
 
@@ -4876,9 +4874,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       }
       opts.onComplete?.();
     });
-    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      statusOpts = opts;
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-never" });
     });
     mockCallMcpTool.mockImplementation((toolName: string) => {
