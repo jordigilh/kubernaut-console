@@ -6,7 +6,7 @@
  * literal `null`) maps to "no data", never a throw (#254).
  */
 import type { ApprovalRequest } from "../hooks/useChat";
-import { asNullableString } from "./approval-live";
+import { asNullableString } from "./wire-string";
 
 /** A parsed JSON payload is only usable as a record; any scalar maps to null. */
 function asRecordOrNull(parsed: unknown): Record<string, unknown> | null {
@@ -14,18 +14,20 @@ function asRecordOrNull(parsed: unknown): Record<string, unknown> | null {
 }
 
 /**
- * Normalizes the wire's string-list evidence field: only an array keeps
- * the field, and only string items survive — a non-string item would
- * render as a direct JSX child in ApprovalCard's evidence list (#473
- * sweep, ASVS V5.1). An EMPTY array abstains like the empty string does
- * for scalar fields (the mapper's established convention, #473 plan R2a):
- * it falls through to the alternate wire spelling, and absent-both maps
- * to undefined — an explicit "no evidence" is indistinguishable from
- * malformed at the mapping boundary, by design.
+ * Normalizes a wire list of string items (evidenceCollected and
+ * policyEvaluation.matchedRules): only an array keeps the field, and
+ * only non-empty string items survive — a non-string OR empty-string
+ * item would render as a direct JSX child in ApprovalCard's lists, and
+ * the empty string abstains per the mapper's scalar convention (#473
+ * sweep, ASVS V5.1; plan R2a). An EMPTY result list abstains like the
+ * empty string does for scalar fields: it falls through to the alternate
+ * wire spelling, and absent-both maps to undefined (or the caller's
+ * explicit-empty default) — an explicit "no items" is indistinguishable
+ * from malformed at the mapping boundary, by design.
  */
-function asEvidenceCollected(value: unknown): string[] | undefined {
+function asStringList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  const items = value.filter((item): item is string => typeof item === "string");
+  const items = value.filter((item): item is string => asNullableString(item) !== null);
   return items.length > 0 ? items : undefined;
 }
 
@@ -107,9 +109,15 @@ function asAlternativesConsidered(value: unknown): ApprovalRequest["alternatives
 /**
  * Shape-guards the wire's policy evaluation: a missing/non-string
  * policy name abstains (the whole section), matched rules keep only
- * string items (each renders as a direct JSX child), and a missing
- * decision maps to the empty-string "no decision" spelling so consumers
- * can distinguish it from a recorded decision (#473 sweep, ASVS V5.1).
+ * non-empty string items (each renders as a direct JSX child), and a
+ * missing decision maps to the empty-string "no decision" spelling so
+ * consumers can distinguish it from a recorded decision (#473 sweep,
+ * ASVS V5.1). Object-level camel/snake resolution is the caller's ??:
+ * a camel object with a VALID policy name wins even when its rules or
+ * decision are malformed — partial data preserves the section, and the
+ * object's own field-level snake fallbacks (matchedRules) still apply;
+ * the whole-object fall-through happens only when the policy NAME
+ * abstains (the section's identity). Pinned by UT-CONSOLE-473-007.
  */
 function asPolicyEvaluation(value: unknown): ApprovalRequest["policyEvaluation"] {
   const record = asRecordOrNull(value);
@@ -118,7 +126,7 @@ function asPolicyEvaluation(value: unknown): ApprovalRequest["policyEvaluation"]
   if (!policyName) return undefined;
   return {
     policyName,
-    matchedRules: asEvidenceCollected(record.matchedRules) ?? asEvidenceCollected(record.matched_rules) ?? [],
+    matchedRules: asStringList(record.matchedRules) ?? asStringList(record.matched_rules) ?? [],
     decision: asNullableString(record.decision) ?? "",
   };
 }
@@ -153,7 +161,7 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
   return {
     name: asNullableString(meta?.name) ?? asNullableString(data.name) ?? rarName,
     namespace: asNullableString(meta?.namespace) ?? asNullableString(data.namespace) ?? undefined,
-    remediationRequestName: asNullableString((data.remediationRequestRef as { name?: unknown } | undefined)?.name)
+    remediationRequestName: asNullableString(asRecordOrNull(data.remediationRequestRef)?.name)
       ?? asNullableString(data.remediation_request) ?? asNullableString(data.remediationRequest) ?? undefined,
     confidence: typeof data.confidence === "number" && Number.isFinite(data.confidence) ? data.confidence : 0,
     confidenceLevel: asNullableString(data.confidence_level) ?? asNullableString(data.confidenceLevel) ?? "Medium",
@@ -173,10 +181,15 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     // valid-wire ""-receipts live in the #473 plan R2a). The two
     // "no data" list spellings differ by design: evidenceCollected
     // abstains to undefined, policyEvaluation.matchedRules stamps []
-    // (the type requires the field; the render's length guard treats
-    // both identically).
+    // (the type requires the field; ApprovalCard.tsx's length guard
+    // treats both identically — pinned by the ApprovalCard cells).
+    // The recommended trio's asymmetry is type-driven: the workflow
+    // singleton maps missing version/rationale to the explicit-unknown
+    // "" (the wire never carries them; abstaining would drop every real
+    // payload), while list ITEMS missing a required field drop (no
+    // unknown spelling exists for item fields).
     investigationSummary: asNullableString(data.investigationSummary) ?? asNullableString(data.investigation_summary) ?? undefined,
-    evidenceCollected: asEvidenceCollected(data.evidenceCollected) ?? asEvidenceCollected(data.evidence_collected),
+    evidenceCollected: asStringList(data.evidenceCollected) ?? asStringList(data.evidence_collected),
     policyEvaluation: asPolicyEvaluation(data.policyEvaluation) ?? asPolicyEvaluation(data.policy_evaluation),
     requiredBy: asDeadline(data.requiredBy) ?? asDeadline(data.required_by)
       ?? new Date(Date.now() + 300_000).toISOString(),

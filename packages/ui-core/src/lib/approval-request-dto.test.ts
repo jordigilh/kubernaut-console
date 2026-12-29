@@ -1,6 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { toApprovalRequest } from "./approval-request-dto";
-import { asNullableString } from "./approval-live";
+import { asNullableString } from "./wire-string";
 
 // Control objectives: OWASP ASVS V5.1 — the
 // kubernaut_get_approval_request payload is UNTRUSTED input and every
@@ -76,6 +76,10 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     // Exact-boundary: [] and an all-malformed array take the SAME abstain
     // path — a wrong implementation returning [] would fail here.
     expect(toApprovalRequest({ evidenceCollected: [] }, "rar-1").evidenceCollected).toBeUndefined();
+    // Empty-string ITEMS abstain like empty scalars (the mapper's
+    // convention): they drop, and an all-empty list abstains.
+    expect(toApprovalRequest({ evidenceCollected: ["log-1", ""] }, "rar-1").evidenceCollected).toEqual(["log-1"]);
+    expect(toApprovalRequest({ evidenceCollected: [""] }, "rar-1").evidenceCollected).toBeUndefined();
     // An empty camel array falls through to a valid snake value — the
     // mapper's established empty-string convention (plan R2a): explicit
     // "no evidence" and malformed are indistinguishable at the boundary.
@@ -94,6 +98,9 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(toApprovalRequest({ policyEvaluation: { policyName: 42, matchedRules: ["r"] } }, "rar-1").policyEvaluation).toBeUndefined();
     const guarded = toApprovalRequest({ policyEvaluation: { policyName: "prod-require-approval", matchedRules: ["rule-1", 7], decision: 42 } }, "rar-1");
     expect(guarded.policyEvaluation).toEqual({ policyName: "prod-require-approval", matchedRules: ["rule-1"], decision: "" });
+    // Empty-string rule items abstain like empty scalars.
+    const emptyRule = toApprovalRequest({ policyEvaluation: { policyName: "p", matchedRules: [""] } }, "rar-1");
+    expect(emptyRule.policyEvaluation).toEqual({ policyName: "p", matchedRules: [], decision: "" });
     // Mixed spelling inside the policy guard: a malformed camel matchedRules
     // falls through to a valid snake matched_rules.
     const mixedRules = toApprovalRequest({ policyEvaluation: { policyName: "p", matchedRules: 42, matched_rules: ["r-1"] } }, "rar-1");
@@ -101,6 +108,15 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     // A malformed camel policy object falls through to a valid snake one.
     const mixedPolicy = toApprovalRequest({ policyEvaluation: 42, policy_evaluation: { policyName: "p", matchedRules: ["r-1"] } }, "rar-1");
     expect(mixedPolicy.policyEvaluation).toEqual({ policyName: "p", matchedRules: ["r-1"], decision: "" });
+    // Object-level resolution PIN (asPolicyEvaluation's contract): a camel
+    // object with a VALID policy name wins even when its rules/decision are
+    // malformed — partial data preserves the section; whole-object
+    // fall-through happens only when the policy NAME abstains.
+    const camelWins = toApprovalRequest({
+      policyEvaluation: { policyName: "p-camel", matchedRules: 42, decision: 42 },
+      policy_evaluation: { policyName: "p-snake", matchedRules: ["r-snake"], decision: "Approved" },
+    }, "rar-1");
+    expect(camelWins.policyEvaluation).toEqual({ policyName: "p-camel", matchedRules: [], decision: "" });
   });
 
   it("UT-CONSOLE-473-008 (sweep, token/binding fields): truthy non-string review_token, decision, and decided_by all abstain — the token-binding path takes the missing-binding refresh, never forwards a malformed token", () => {
@@ -124,32 +140,27 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(empty.decidedBy).toBeUndefined();
   });
 
-  it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-finite or non-number confidence takes the 0 default; a non-string or empty requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {
-    expect(toApprovalRequest({ confidence: { evil: 1 } }, "rar-1").confidence).toBe(0);
-    expect(toApprovalRequest({ confidence: "87" }, "rar-1").confidence).toBe(0);
-    expect(toApprovalRequest({ confidence: 0 }, "rar-1").confidence).toBe(0);
-    // NaN/Infinity are typeof "number" but no valid confidence.
-    expect(toApprovalRequest({ confidence: Number.NaN }, "rar-1").confidence).toBe(0);
-    expect(toApprovalRequest({ confidence: Number.POSITIVE_INFINITY }, "rar-1").confidence).toBe(0);
-    // Tolerance, not string equality: the mapper computes its own
-    // Date.now() — a tick between the two calls must not flake the cell.
-    const before = Date.now();
-    const badRequired = toApprovalRequest({ requiredBy: { evil: 1 } }, "rar-1");
-    const delta = Date.parse(badRequired.requiredBy) - (before + 300_000);
-    expect(delta).toBeGreaterThanOrEqual(0);
-    expect(delta).toBeLessThan(60_000);
-    // An UNPARSEABLE string is a NaN-parse shape: it takes the default
-    // deadline, never a NaN countdown (asDeadline's finite-parse guard).
-    const garbage = toApprovalRequest({ requiredBy: "garbage" }, "rar-1");
-    expect(garbage.requiredBy).not.toBe("garbage");
-    const garbageDelta = Date.parse(garbage.requiredBy) - (before + 300_000);
-    expect(garbageDelta).toBeGreaterThanOrEqual(0);
-    expect(garbageDelta).toBeLessThan(60_000);
-    const emptyRequired = toApprovalRequest({ required_by: "" }, "rar-1");
-    const emptyDelta = Date.parse(emptyRequired.requiredBy) - (before + 300_000);
-    expect(emptyDelta).toBeGreaterThanOrEqual(0);
-    expect(emptyDelta).toBeLessThan(60_000);
-    expect(toApprovalRequest({ requiredBy: "2027-01-01T00:00:00Z" }, "rar-1").requiredBy).toBe("2027-01-01T00:00:00Z");
+  it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-finite or non-number confidence takes the 0 default; a non-string, empty, or unparseable requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {
+    // Fake timers pin the clock: the default-deadline assertions are
+    // exact and deterministic (a slow CI runner cannot flake them).
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2027-01-01T00:00:00Z"));
+    try {
+      // Clock frozen: Date.now() is pinned, so the default is exact.
+      const expectedDefault = new Date(Date.now() + 300_000).toISOString();
+      expect(toApprovalRequest({ confidence: { evil: 1 } }, "rar-1").confidence).toBe(0);
+      expect(toApprovalRequest({ confidence: "87" }, "rar-1").confidence).toBe(0);
+      expect(toApprovalRequest({ confidence: 0 }, "rar-1").confidence).toBe(0);
+      // NaN/Infinity are typeof "number" but no valid confidence.
+      expect(toApprovalRequest({ confidence: Number.NaN }, "rar-1").confidence).toBe(0);
+      expect(toApprovalRequest({ confidence: Number.POSITIVE_INFINITY }, "rar-1").confidence).toBe(0);
+      expect(toApprovalRequest({ requiredBy: { evil: 1 } }, "rar-1").requiredBy).toBe(expectedDefault);
+      expect(toApprovalRequest({ requiredBy: "garbage" }, "rar-1").requiredBy).toBe(expectedDefault);
+      expect(toApprovalRequest({ required_by: "" }, "rar-1").requiredBy).toBe(expectedDefault);
+      expect(toApprovalRequest({ requiredBy: "2027-06-01T00:00:00Z" }, "rar-1").requiredBy).toBe("2027-06-01T00:00:00Z");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("UT-CONSOLE-473-011 (sweep, identity fields): truthy non-string name/namespace/remediationRequestName abstain to their fallbacks — name falls back to the RAR name, never an object into a typed string field", () => {

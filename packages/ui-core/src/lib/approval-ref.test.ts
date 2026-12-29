@@ -33,9 +33,9 @@ function productionSources(dir: string): Array<{ name: string; source: string }>
   for (const entry of readdirSync(dir)) {
     const full = resolve(dir, entry);
     if (statSync(full).isDirectory()) {
-      // Test-scaffolding directory spellings: a helper file placed in any
-      // of them is never production source.
-      if (["test", "tests", "__tests__", "__mocks__", "mocks", "fixtures"].includes(entry)) continue;
+      // Scaffolding directory spellings, case-insensitive: a helper file
+      // placed in any of them is never production source.
+      if (["test", "tests", "__tests__", "__mocks__", "mocks", "fixtures"].includes(entry.toLowerCase())) continue;
       out.push(...productionSources(full));
     } else if (/\.(ts|tsx)$/.test(entry) && !/\.(test|spec|stories)\./.test(entry)) {
       out.push({ name: relative(srcRoot, full), source: readFileSync(full, "utf8") });
@@ -132,7 +132,14 @@ describe("liveRarApprovalRef (single construction site, #470)", () => {
     const spaced = liveRarApprovalRef(" rar-1 ");
     expect(spaced).toEqual({ ref: " rar-1 ", source: "live-rar" });
     expect(isApprovalRefMarker(spaced)).toBe(true);
-    expect(liveRarApprovalRef("")).toEqual({ ref: "", source: "live-rar" });
+    // The empty-ref pass-through and its consequence, PINNED: the factory
+    // is mechanical (#470's behavior-identical charter — it never
+    // validates), so "" yields a marker that FAILS this module's own
+    // validator — an inert marker chat-history-store drops on restore
+    // (pre-existing, named in the #473 plan Residuals).
+    const empty = liveRarApprovalRef("");
+    expect(empty).toEqual({ ref: "", source: "live-rar" });
+    expect(isApprovalRefMarker(empty)).toBe(false);
   });
 
   it("UT-CONSOLE-470-002: the live-rar source literal has ONE production construction site — approval-ref.ts; no other production file constructs it, in any quote spelling", () => {
