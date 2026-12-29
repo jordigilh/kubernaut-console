@@ -1941,19 +1941,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // set suppresses this write — a re-armed same-name RAR on a
             // later turn gets a fresh marker. When both sides carry a
             // rarUid the match is uid-keyed — a re-armed round (new uid)
-            // takes the convergence branch below instead of being
-            // suppressed, CONVERGING ONTO the in-turn marker's own message
-            // (it may be the status path's appended message, not the turn
-            // message) so a turn never holds two markers for one RAR.
+            // takes the overwrite branch below instead of being suppressed.
             const lastUserIdx = prev.findLastIndex((m) => m.role === "user");
-            let inTurnMarkerIdx = -1;
-            for (let i = prev.length - 1; i >= lastUserIdx; i--) {
-              if (prev[i].approvalRef?.ref === parsed.name) { inTurnMarkerIdx = i; break; }
-            }
-            if (inTurnMarkerIdx !== -1 && isSameApprovalRound(prev[inTurnMarkerIdx].rarUid, rarUid)) return prev;
-            const writeIdx = inTurnMarkerIdx !== -1 ? inTurnMarkerIdx : prev.findIndex((m) => m.id === target.agentMsgId);
-            if (writeIdx === -1) return prev;
-            return prev.map((m, i) => (i === writeIdx
+            const sameRoundInTurn = prev.some((m, i) => i >= lastUserIdx
+              && m.approvalRef?.ref === parsed.name
+              && isSameApprovalRound(m.rarUid, rarUid));
+            if (sameRoundInTurn) return prev;
+            return prev.map((m) => (m.id === target.agentMsgId
               // CR #6 sibling: writing this RAR's marker drops any prior
               // RAR's resolution (the dedup above means the target's ref is
               // absent or different — never this RAR's preserved pair).
