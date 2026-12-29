@@ -3,7 +3,7 @@ import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent, type SessionTranscriptRead } from "../console/session-transcript-read";
-import { REFUSAL_REASON_EMPTY_ON_RECORD_PROSE, REFUSAL_OUTSIDE_RECORDED_CONTEXT_PROSE } from "../console/followup-transcript";
+import { REFUSAL_REASON_EMPTY_ON_RECORD_MESSAGE, REFUSAL_OUTSIDE_RECORDED_CONTEXT_MESSAGE } from "../console/followup-transcript";
 import { compareRFC3339, compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED } from "../lib/chat-history-store";
@@ -1468,12 +1468,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // fallback (#480: never fabricate a reason the record does not
           // carry). The composer stays enabled for the next question.
           reportOutcome({ kind: "refused" });
-          const refusalProse = parsed.refusalReason === ""
-            ? REFUSAL_REASON_EMPTY_ON_RECORD_PROSE
-            : (parsed.refusalReason ?? REFUSAL_OUTSIDE_RECORDED_CONTEXT_PROSE);
+          const refusalText = parsed.refusalReason === ""
+            ? REFUSAL_REASON_EMPTY_ON_RECORD_MESSAGE
+            : (parsed.refusalReason === undefined ? REFUSAL_OUTSIDE_RECORDED_CONTEXT_MESSAGE : `Refused: ${parsed.refusalReason}`);
           updateAgent({
             isStreaming: false,
-            text: `Refused: ${refusalProse}`,
+            text: refusalText,
           });
           return true;
         }
