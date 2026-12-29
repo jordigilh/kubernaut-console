@@ -1831,8 +1831,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         setInvestigationStartTime((prev) => prev ?? Date.now());
         const rrUpdate: Partial<ChatMessage> = { rrId: event.metadata.rr_id };
         // #497: event.metadata is untrusted wire payload — truthy
-        // non-strings and empty strings abstain (asNullableString), never
-        // blind-casting into typed ChatMessage fields.
+        // non-strings and empty strings abstain (asNullableString) for the
+        // STRING fields this block stamps (alert/namespace/cluster/kind/
+        // target/phase/started_at), never blind-casting into typed
+        // ChatMessage fields. stabilization_window and the out-of-block
+        // metadata casts stay with follow-up #503 (owner-ratified carve-out).
         const metaAlertName = asNullableString(event.metadata.alert_name);
         if (metaAlertName) rrUpdate.alertName = metaAlertName;
         const metaNamespace = asNullableString(event.metadata.namespace);
@@ -1866,7 +1869,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           rrUpdate.phase = (metaPhase ? phaseMap[metaPhase] : undefined) ?? "investigation";
           setCurrentPhase((prev) => maxChatPhase(prev, rrUpdate.phase) ?? rrUpdate.phase);
 
-          if (event.metadata.phase === "Verifying" || event.metadata.phase === "Executing") {
+          // #497: stabilization_window stays with follow-up #503 (the
+          // owner-ratified out-of-table sibling carve-out); every STRING
+          // field this block stamps is asNullableString-normalized above.
+          if (metaPhase === "Verifying" || metaPhase === "Executing") {
             const swRaw = event.metadata.stabilization_window;
             if (swRaw) {
               const sw = parseDuration(swRaw as string | number);

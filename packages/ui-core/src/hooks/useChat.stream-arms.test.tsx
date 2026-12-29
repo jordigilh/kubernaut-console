@@ -628,10 +628,13 @@ describe("useChat stream-event untrusted-metadata casts (#497)", () => {
     expect(agent?.phase).toBe("investigation");
   });
 
-  it("UT-CONSOLE-497-003b: a Verifying rr_update with a non-string started_at stamps no verification start", async () => {
+  it("UT-CONSOLE-497-003b: a Verifying rr_update with a truthy non-string started_at (number) stamps no verification start", async () => {
+    // Discriminating vs the pre-fix blind cast: `new Date(1750000000000)`
+    // parsed the NUMBER into a valid epoch stamp; the abstain spelling
+    // leaves verifyingStartedAt undefined for the same wire value.
     mockStream(({ onEvent, onComplete }) => {
       onEvent(statusEvent({
-        type: "rr_update", rr_id: "rr-497b", phase: "Verifying", started_at: { bad: 1 },
+        type: "rr_update", rr_id: "rr-497b", phase: "Verifying", started_at: 1750000000000,
       }));
       onComplete();
     });

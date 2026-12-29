@@ -843,4 +843,40 @@ describe("streamA2A error-detail wire string (#497)", () => {
     expect(onError).toHaveBeenCalledOnce();
     expect(onComplete).not.toHaveBeenCalled();
   });
+
+  it("UT-CONSOLE-497-005d: a truthy non-string detail whose coercion WOULD match the transient probe abstains (never retryable)", async () => {
+    // Discriminating vs the pre-fix coercing cast: an ARRAY detail
+    // template-coerces to "execution in progress", which matched the
+    // transient regex pre-fix (retryable); the abstain spelling keeps the
+    // frame fatal.
+    const onStreamInterrupted = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "task", data: { error: ["execution in progress"] } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-transient"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(),
+      onStreamInterrupted, maxRetries: 1, preRetryDelayMs: 1,
+    });
+    expect(onStreamInterrupted).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("UT-CONSOLE-497-005e: a truthy non-string error message abstains — the frame stays fatal with an empty surfaced message", async () => {
+    // Pre-fix the message object template-coerced into the probe strings;
+    // the abstain spelling surfaces an empty Error message and no fence.
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: { bad: 1 } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-msg"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toBe("");
+  });
 });

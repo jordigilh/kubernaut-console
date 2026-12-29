@@ -204,10 +204,13 @@ async function attemptStream(
       }
       const rpc = parsed;
       if (rpc.error) {
-        const msg = rpc.error.message || "";
+        // #497: the whole error frame is untrusted wire payload — the
+        // envelope validator checks presence, not types, so BOTH the
+        // message and the data.error detail abstain through
+        // asNullableString (never template-coercing into the probe
+        // strings or the surfaced Error).
+        const msg = asNullableString(rpc.error.message) ?? "";
         const data = (rpc.error as Record<string, unknown>).data as Record<string, unknown> | undefined;
-        // #497: untrusted wire payload — a truthy non-string error detail
-        // abstains to "" instead of template-coercing into the probe strings.
         const detail = asNullableString(data?.error) ?? "";
         if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
           return handleAuthenticationRejection(options, msg || detail || "Authentication required");
@@ -216,7 +219,7 @@ async function attemptStream(
         if (isTransient) {
           return "retryable";
         }
-        options.onError(new Error(rpc.error.message));
+        options.onError(new Error(msg));
         return "fatal";
       }
       if (rpc.result) {

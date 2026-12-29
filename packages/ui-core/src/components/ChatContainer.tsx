@@ -893,7 +893,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         target: metaKind && metaTarget ? `${metaKind}/${metaTarget}` : (metaTarget ?? undefined),
         resource: asNullableString(meta.resource) ?? undefined,
         alert_name: (asNullableString(meta.alert_name) ?? asNullableString(meta.signal_name)) ?? undefined,
-      }));      resetContext();
+      }));
+      resetContext();
     }
   }, [isTerminal, effectiveRrId, statusPhase, statusMetadata, addPendingContext, resetContext, neverConnectedNotFound]);
 
