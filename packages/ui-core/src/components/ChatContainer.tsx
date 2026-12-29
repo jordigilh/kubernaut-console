@@ -673,8 +673,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // A re-armed RAR: leaving AwaitingApproval ends this fetch's
       // latch ownership — a re-entered AwaitingApproval (the re-arm) must
       // re-fetch and re-bind the card to the CURRENT review_token. The
-      // renders as CURRENT round's: mark it stale so it cannot
-      // disarm the pickup watchdog until the fresh read lands.
+      // rendered card is still the PRIOR round's: mark it stale so it
+      // cannot disarm the pickup watchdog until the fresh read lands.
       if (statusPhase !== undefined) rearmEpochRef.current += 1;
       if (approvalFetchedRef.current !== null) approvalFetchedRef.current = null;
       setSideCardStale(true);
@@ -1664,9 +1664,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     setMessages((prev) => {
       let idx = findApprovalMessageIndex(prev, rrId, rarName);
       if (idx === -1 || prev[idx].approvalRef?.ref !== rarName) {
+        // The rrId-preferred message may be a DIFFERENT RAR's marker in a
+        // same-RR multi-RAR lineage — fall back to the newest name-matched
+        // marker before giving up.
         idx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
       }
-      if (idx === -1 || prev[idx].approvalRef?.ref !== rarName) return prev;
+      if (idx === -1) return prev;
       if (prev[idx].rarUid === undefined || prev[idx].rarUid !== provenStaleUid) return prev;
       const updated = [...prev];
       updated[idx] = { ...prev[idx], rarUid: undefined };

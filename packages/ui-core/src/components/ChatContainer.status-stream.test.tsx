@@ -2767,7 +2767,6 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
         statusOpts.onPhaseChange(phase, phase === "AwaitingApproval" ? { approval_request_name: `kubernaut-system/${options.rarName}` } : {});
       },
-      readCount: () => readSeq,
     };
   }
 

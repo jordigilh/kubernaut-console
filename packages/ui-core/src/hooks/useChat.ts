@@ -1957,9 +1957,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             const writeIdx = inTurnMarkerIdx !== -1 ? inTurnMarkerIdx : prev.findIndex((m) => m.id === target.agentMsgId);
             if (writeIdx === -1) return prev;
             return prev.map((m, i) => (i === writeIdx
-              // CR #6 sibling: writing this RAR's marker drops any prior
-              // RAR's resolution (the dedup above means the target's ref is
-              // absent or different — never this RAR's preserved pair).
+              // CR #6 sibling + re-arm semantics: writing this RAR's marker
+              // drops whatever resolution the message carried — including
+              // THIS RAR's own prior-round pair when the re-arm converges
+              // onto its own marker — the fresh round is PENDING.
               // rarUid is set-or-clear — the spread would keep a prior
               // round's/RAR's stale uid under the fresh marker.
               ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: undefined, rarUid }
