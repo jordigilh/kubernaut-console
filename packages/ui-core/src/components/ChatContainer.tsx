@@ -669,7 +669,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
 
     // Normalize: a truthy non-string OR empty-string approval_request_name
     // abstains, never stamping an invalid value into the marker/fetch
-    // path (#473 class; the "" boundary is pinned by UT-473-013c).
+    // path; the empty-string boundary has its own cell.
     const rarName = asNullableString(statusMetadata?.approval_request_name);
     if (rarName === null || approvalFetchedRef.current?.rarName === rarName) return;
     // R18-2: this fetch owns its latch entry until it settles.

@@ -135,11 +135,10 @@ describe("liveRarApprovalRef (single construction site, #470)", () => {
     const spaced = liveRarApprovalRef(" rar-1 ");
     expect(spaced).toEqual({ ref: " rar-1 ", source: "live-rar" });
     expect(isApprovalRefMarker(spaced)).toBe(true);
-    // The empty-ref pass-through and its consequence, PINNED: the factory
-    // is mechanical (#470's behavior-identical charter — it never
-    // validates), so "" yields a marker that FAILS this module's own
-    // validator — an inert marker chat-history-store drops on restore
-    // (pre-existing, named in the #473 plan Residuals).
+    // The factory is mechanical — it never validates its input. The
+    // empty-ref consequence, PINNED: "" yields a marker that FAILS this
+    // module's own validator — an inert marker chat-history-store drops
+    // on restore (a pre-existing, named residual of the marker model).
     const empty = liveRarApprovalRef("");
     expect(empty).toEqual({ ref: "", source: "live-rar" });
     expect(isApprovalRefMarker(empty)).toBe(false);

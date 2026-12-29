@@ -5,9 +5,9 @@ import { asNullableString } from "./wire-string";
 // Control objectives: OWASP ASVS V5.1 — the
 // kubernaut_get_approval_request payload is UNTRUSTED input and every
 // string-bearing field that feeds a direct JSX child in ApprovalCard
-// must normalize a truthy non-string to its abstain/default spelling,
+// must normalize a truthy non-string to the abstain/default spelling,
 // never pass it through to render ("Objects are not valid as a React
-// child", #473).
+// child").
 
 describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
   it("UT-CONSOLE-473-001 (RED): a truthy non-string investigationSummary maps to undefined — the guarded render abstains instead of throwing", () => {

@@ -18,8 +18,9 @@ function asRecordOrNull(parsed: unknown): Record<string, unknown> | null {
  * policyEvaluation.matchedRules): only an array keeps the field, and
  * only non-empty string items survive — a non-string OR empty-string
  * item would render as a direct JSX child in ApprovalCard's lists, and
- * the empty string abstains per the mapper's scalar convention (#473
- * sweep, ASVS V5.1; plan R2a). An EMPTY result list abstains like the
+ * the empty string abstains per the mapper's scalar convention (ASVS
+ * V5.1; the convention's valid-wire receipts live in the slice's plan
+ * doc). An EMPTY result list abstains like the empty
  * empty string does for scalar fields: it falls through to the alternate
  * wire spelling, and absent-both maps to undefined for evidenceCollected
  * (or the explicit [] default in asPolicyEvaluation's matchedRules) — an
@@ -36,7 +37,7 @@ function asStringList(value: unknown): string[] | undefined {
  * Normalizes the wire's deadline fields: only a non-empty string that
  * parses to a finite instant passes — an unparseable string would feed
  * Date.parse downstream (the countdown, ApprovalReviewPage's deadline)
- * and produce NaN (#473 sweep, ASVS V5.1).
+ * and produce NaN (ASVS V5.1).
  */
 function asDeadline(value: unknown): string | null {
   const text = asNullableString(value);
@@ -52,7 +53,7 @@ function asDeadline(value: unknown): string | null {
  * chain mirroring mapWorkflowSnapshot's ID chain; `version` and
  * `rationale` accept their plain spellings only. A missing id abstains;
  * missing version/rationale map to the explicit unknown spelling ""
- * (#473 sweep, ASVS V5.1).
+ * (ASVS V5.1).
  */
 function asRecommendedWorkflow(value: unknown): ApprovalRequest["recommendedWorkflow"] {
   const record = asRecordOrNull(value);
@@ -70,7 +71,7 @@ function asRecommendedWorkflow(value: unknown): ApprovalRequest["recommendedWork
 /**
  * Shape-guards a wire list of string-record items: only an array keeps
  * the field, and only items whose projection yields a value survive
- * (#473 sweep, ASVS V5.1). An all-malformed or empty list abstains.
+ * (ASVS V5.1). An all-malformed or empty list abstains.
  */
 function asItemList<T>(value: unknown, project: (record: Record<string, unknown>) => T | null): T[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -85,7 +86,7 @@ function asItemList<T>(value: unknown, project: (record: Record<string, unknown>
 
 /**
  * Shape-guards the wire's recommended actions: each item needs a string
- * action and rationale (#473 sweep, ASVS V5.1).
+ * action and rationale (ASVS V5.1).
  */
 function asRecommendedActions(value: unknown): ApprovalRequest["recommendedActions"] {
   return asItemList(value, (record) => {
@@ -97,7 +98,7 @@ function asRecommendedActions(value: unknown): ApprovalRequest["recommendedActio
 
 /**
  * Shape-guards the wire's alternatives-considered list: each item needs
- * a string approach and prosCons (#473 sweep, ASVS V5.1).
+ * a string approach and prosCons (ASVS V5.1).
  */
 function asAlternativesConsidered(value: unknown): ApprovalRequest["alternativesConsidered"] {
   return asItemList(value, (record) => {
@@ -112,8 +113,8 @@ function asAlternativesConsidered(value: unknown): ApprovalRequest["alternatives
  * policy name abstains (the whole section), matched rules keep only
  * non-empty string items (each renders as a direct JSX child), and a
  * missing decision maps to the empty-string "no decision" spelling so
- * consumers can distinguish it from a recorded decision (#473 sweep,
- * ASVS V5.1). Object-level camel/snake resolution is the caller's ??:
+ * consumers can distinguish it from a recorded decision (ASVS V5.1).
+ * Object-level camel/snake resolution is the caller's ??:
  * a camel object with a VALID policy name wins even when its rules or
  * decision are malformed — partial data preserves the section, and the
  * object's own field-level snake fallbacks (matchedRules) still apply;
@@ -173,13 +174,13 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     recommendedActions: asRecommendedActions(data.recommendedActions) ?? asRecommendedActions(data.recommended_actions),
     alternativesConsidered: asAlternativesConsidered(data.alternativesConsidered)
       ?? asAlternativesConsidered(data.alternatives_considered),
-    // The untrusted wire family normalizes at the mapping boundary (#473
-    // sweep, ASVS V5.1): every mapped field takes its abstain/default
+    // The untrusted wire family normalizes at the mapping boundary
+    // (ASVS V5.1): every mapped field takes its abstain/default
     // spelling on a malformed shape, and the camel/snake fallbacks
     // normalize FIRST so a malformed camel value falls through to a valid
     // snake value — a blind cast would pass objects into typed fields.
     // Empty strings and empty arrays fall through the same way (the
-    // valid-wire ""-receipts live in the #473 plan R2a). The two
+    // valid-wire ""-receipts live in the slice's plan doc). The two
     // "no data" list spellings differ by design: evidenceCollected
     // abstains to undefined, policyEvaluation.matchedRules stamps []
     // (the type requires the field; ApprovalCard.tsx's length guard

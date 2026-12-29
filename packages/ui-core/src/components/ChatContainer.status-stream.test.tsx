@@ -1313,7 +1313,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.queryByText(/don't have permission to view/i)).not.toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-473-013: a truthy non-string approval_request_name abstains — no approval read, no card (#473 class, fresh-eyes sibling)", async () => {
+  it("UT-CONSOLE-473-013: a truthy non-string approval_request_name abstains — no approval read, no card", async () => {
     // Control objectives: ASVS V5.1 — the status-stream metadata is
     // untrusted; pre-fix the blind cast passed an object into rarName,
     // stamping it into the marker/fetch path.
