@@ -6,6 +6,7 @@ import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_D
 import { refusalText } from "../console/followup-transcript";
 import { compareRFC3339, compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
+import { asNullableString } from "../lib/wire-string";
 import { CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED } from "../lib/chat-history-store";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
@@ -1829,13 +1830,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         recordLiveRrId(incomingRrId);
         setInvestigationStartTime((prev) => prev ?? Date.now());
         const rrUpdate: Partial<ChatMessage> = { rrId: event.metadata.rr_id };
-        if (event.metadata.alert_name) rrUpdate.alertName = event.metadata.alert_name as string;
-        if (event.metadata.namespace) rrUpdate.namespace = event.metadata.namespace as string;
-        if (event.metadata.cluster_id) rrUpdate.clusterId = event.metadata.cluster_id as string;
-        if (event.metadata.target) {
+        // #497: event.metadata is untrusted wire payload — truthy
+        // non-strings and empty strings abstain (asNullableString), never
+        // blind-casting into typed ChatMessage fields.
+        const metaAlertName = asNullableString(event.metadata.alert_name);
+        if (metaAlertName) rrUpdate.alertName = metaAlertName;
+        const metaNamespace = asNullableString(event.metadata.namespace);
+        if (metaNamespace) rrUpdate.namespace = metaNamespace;
+        const metaClusterId = asNullableString(event.metadata.cluster_id);
+        if (metaClusterId) rrUpdate.clusterId = metaClusterId;
+        const metaTarget = asNullableString(event.metadata.target);
+        if (metaTarget) {
           rrUpdate.resource = formatResourceDisplay(
-            event.metadata.kind as string | undefined,
-            event.metadata.target as string,
+            asNullableString(event.metadata.kind) ?? undefined,
+            metaTarget,
           );
         }
         if (event.metadata.phase) {
@@ -1854,7 +1862,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             Skipped: "complete",
             Cancelled: "complete",
           };
-          rrUpdate.phase = phaseMap[event.metadata.phase as string] ?? "investigation";
+          const metaPhase = asNullableString(event.metadata.phase);
+          rrUpdate.phase = (metaPhase ? phaseMap[metaPhase] : undefined) ?? "investigation";
           setCurrentPhase((prev) => maxChatPhase(prev, rrUpdate.phase) ?? rrUpdate.phase);
 
           if (event.metadata.phase === "Verifying" || event.metadata.phase === "Executing") {
@@ -1864,7 +1873,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               if (sw > 0) rrUpdate.stabilizationWindow = sw;
             }
             if (event.metadata.started_at) {
-              const ts = new Date(event.metadata.started_at as string).getTime();
+              const ts = new Date(asNullableString(event.metadata.started_at) ?? "").getTime();
               if (!Number.isNaN(ts)) rrUpdate.verifyingStartedAt = ts;
             }
           }
@@ -2066,8 +2075,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
           // cluster_id is only ever present on the envelope metadata for this
           // event type, never in the parsed JSON text body — see TP-CONSOLE-35.
-          if (event.metadata?.cluster_id) {
-            updates.clusterId = event.metadata.cluster_id as string;
+          const decisionClusterId = asNullableString(event.metadata?.cluster_id);
+          if (decisionClusterId) {
+            updates.clusterId = decisionClusterId;
           }
 
           if (parsed.rca) {

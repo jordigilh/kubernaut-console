@@ -264,21 +264,28 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0);
   const interactiveShapeBlocksWatchdog = currentRrDecisionHasContent
     || (hasWorkflowOptions && lastDecisionMessage !== undefined && lastDecisionMessage.rrId === undefined);
+  // #497: statusMetadata is untrusted wire payload — truthy non-strings and
+  // empty strings abstain (asNullableString) instead of blind-casting into
+  // rendered display fields.
   const alertName = messages.findLast(m => m.role === "agent" && m.alertName)?.alertName
     ?? lastRca?.signalName
-    ?? (statusMetadata?.alert_name as string | undefined)
-    ?? (statusMetadata?.signal_name as string | undefined);
+    ?? asNullableString(statusMetadata?.alert_name)
+    ?? asNullableString(statusMetadata?.signal_name)
+    ?? undefined;
   const namespace = messages.findLast(m => m.role === "agent" && m.namespace)?.namespace
     ?? lastRca?.namespace
-    ?? (statusMetadata?.namespace as string | undefined)
-    ?? (statusMetadata?.target_namespace as string | undefined);
+    ?? asNullableString(statusMetadata?.namespace)
+    ?? asNullableString(statusMetadata?.target_namespace)
+    ?? undefined;
   const resource = messages.findLast(m => m.role === "agent" && m.resource)?.resource
     ?? lastRca?.target
-    ?? (statusMetadata?.target as string | undefined)
-    ?? (statusMetadata?.resource as string | undefined);
+    ?? asNullableString(statusMetadata?.target)
+    ?? asNullableString(statusMetadata?.resource)
+    ?? undefined;
   const cluster = messages.findLast(m => m.role === "agent" && m.clusterId)?.clusterId
     ?? lastRca?.clusterId
-    ?? (statusMetadata?.cluster_id as string | undefined);
+    ?? asNullableString(statusMetadata?.cluster_id)
+    ?? undefined;
   const recoverySignal = messages.findLast(m => m.role === "agent" && m.recoverySignal)?.recoverySignal ?? null;
   const authCtx = useContext(AuthContext);
   const configCtx = useContext(ConfigContext);
@@ -878,12 +885,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (isTerminal && !neverConnectedNotFound && effectiveRrId && !sessionResetRef.current.has(effectiveRrId)) {
       sessionResetRef.current.add(effectiveRrId);
       const meta = statusMetadata ?? {};
+      // #497: same abstain convention as the display fallbacks above — the
+      // deferred context never carries a template-coerced "[object Object]".
+      const metaKind = asNullableString(meta.kind);
+      const metaTarget = asNullableString(meta.target);
       addPendingContext(buildDeferredContext(effectiveRrId, statusPhase ?? "unknown", {
-        target: (meta.kind && meta.target) ? `${meta.kind}/${meta.target}` : (meta.target as string | undefined),
-        resource: meta.resource as string | undefined,
-        alert_name: (meta.alert_name ?? meta.signal_name) as string | undefined,
-      }));
-      resetContext();
+        target: metaKind && metaTarget ? `${metaKind}/${metaTarget}` : (metaTarget ?? undefined),
+        resource: asNullableString(meta.resource) ?? undefined,
+        alert_name: (asNullableString(meta.alert_name) ?? asNullableString(meta.signal_name)) ?? undefined,
+      }));      resetContext();
     }
   }, [isTerminal, effectiveRrId, statusPhase, statusMetadata, addPendingContext, resetContext, neverConnectedNotFound]);
 

@@ -175,4 +175,25 @@ describe("PhaseIndicator", () => {
     const indicator = screen.getByTestId("phase-indicator");
     expect(indicator).toHaveAttribute("aria-live", "polite");
   });
+
+  // #497: the EA-metadata blind casts. A truthy non-string previously
+  // template-coerced into the rendered sub-status ("[object Object] · …");
+  // the abstain spelling falls back to the elapsed timer (ASVS V5.1).
+  it("UT-CONSOLE-497-006: verifying metadata with truthy non-string EA fields falls back to the elapsed timer", () => {
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: { bad: 1 },
+          stabilization_deadline: { bad: 1 },
+          started_at: { bad: 1 },
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    const sub = screen.getByTestId("phase-substatus");
+    expect(sub).toHaveTextContent("2s");
+    expect(sub.textContent).not.toContain("[object Object]");
+  });
 });

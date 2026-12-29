@@ -3,6 +3,7 @@ import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isRecord } from "./type-guards";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
+import { asNullableString } from "./wire-string";
 
 // kubernaut-console#90 (F-12): every SSE frame was treated as a valid
 // JsonRpcResponse via a bare type assertion. A frame that is valid JSON but
@@ -205,7 +206,9 @@ async function attemptStream(
       if (rpc.error) {
         const msg = rpc.error.message || "";
         const data = (rpc.error as Record<string, unknown>).data as Record<string, unknown> | undefined;
-        const detail = (data?.error as string) || "";
+        // #497: untrusted wire payload — a truthy non-string error detail
+        // abstains to "" instead of template-coercing into the probe strings.
+        const detail = asNullableString(data?.error) ?? "";
         if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
           return handleAuthenticationRejection(options, msg || detail || "Authentication required");
         }

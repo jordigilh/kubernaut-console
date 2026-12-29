@@ -790,3 +790,57 @@ describe("streamA2A", () => {
     expect(onComplete).not.toHaveBeenCalled();
   });
 });
+
+// #497: the JSON-RPC error `data.error` detail cast. The detail feeds the
+// auth-rejection and transient probe strings; a truthy non-string must
+// abstain to "" (never template-coerce "[object Object]" into the probe),
+// and a valid string passes verbatim (ASVS V5.1).
+describe("streamA2A error-detail wire string (#497)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("UT-CONSOLE-497-005a: a valid-string data.error detail drives the auth fence when the envelope message is empty", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "", data: { error: "authentication required" } },
+    })]));
+    await streamA2A(buildStreamRequest("gate"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-497-005b: a truthy non-string data.error abstains — the envelope message still drives the fence", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "unauthorized", data: { error: { bad: 1 } } },
+    })]));
+    await streamA2A(buildStreamRequest("gate"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-497-005c: a non-string detail with non-auth vocabulary stays fatal without the fence", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const onComplete = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "quota exceeded", data: { error: { bad: 1 } } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-quota"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+});

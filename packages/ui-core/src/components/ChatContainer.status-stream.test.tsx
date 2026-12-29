@@ -5543,3 +5543,103 @@ describe("parseApprovalToolResult", () => {
     expect(parseApprovalToolResult(payload)).toEqual(payload);
   });
 });
+
+// #497: the statusMetadata blind casts feeding the investigation-context
+// bar and the terminal deferred-context block. A truthy non-string
+// previously passed an `as string` cast into rendered fields (React-child
+// crash / namespace.replace TypeError) and template-coerced
+// "[object Object]" into the deferred context (ASVS V5.1).
+describe("Chat presentation — statusMetadata wire strings (#497)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    _resetSession();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockStreamA2A.mockReset();
+    mockSubscribeStatus.mockReset();
+    mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function emitBareRRFromChatStream(opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) {
+    const { onEvent, onComplete } = opts;
+    onEvent?.({
+      kind: "status-update",
+      taskId: "t1",
+      contextId: "ctx-1",
+      status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+      metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating" },
+    });
+    onComplete?.();
+  }
+
+  function sendAndSettle(input: HTMLElement) {
+    return act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+  }
+
+  it("UT-CONSOLE-497-001: truthy non-string statusMetadata fields abstain from the investigation-context bar", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitBareRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {
+        alert_name: { bad: 1 }, namespace: { bad: 1 },
+        target: { bad: 1 }, cluster_id: { bad: 1 },
+      });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    const bar = await screen.findByTestId("investigation-context");
+    expect(bar.textContent).not.toContain("[object Object]");
+    expect(bar.textContent).not.toContain("Alert");
+    expect(bar.textContent).not.toContain("Namespace");
+    expect(bar.textContent).not.toContain("Resource");
+    expect(bar.textContent).not.toContain("Cluster");
+  });
+
+  it("UT-CONSOLE-497-007: valid statusMetadata strings render the investigation-context bar fields verbatim", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitBareRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {
+        alert_name: "KubePodCrashLooping", namespace: "demo",
+        target: "Pod/my-pod", cluster_id: "cluster-1",
+      });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    const bar = await screen.findByTestId("investigation-context");
+    expect(bar).toHaveTextContent("KubePodCrashLooping");
+    expect(bar).toHaveTextContent("demo");
+    expect(bar).toHaveTextContent("Pod/my-pod");
+    expect(bar).toHaveTextContent("cluster-1");
+  });
+
+  // UT-CONSOLE-497-002 (disposition, no cell — DD R2a): the terminal
+  // deferred-context stash has NO live consumer post-#397 — the follow-up
+  // branch skips the pendingContext merge by design (useChat.ts:1327-1335),
+  // a remount mints a fresh in-memory page session (ChatContainer.tsx:2359),
+  // and clearHistory wipes the stash. The :882-884 casts are normalized for
+  // invariant uniformity per the ratified plan; no discriminating cell
+  // exists without pinning internal state. The dead stash is retained as an
+  // owner-visible finding on the PR.
+});

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { asNullableString } from "../lib/wire-string";
 
 export type Phase = "investigation" | "decision" | "remediation" | "verifying" | "failed" | "timed_out" | "complete";
 
@@ -68,10 +69,12 @@ function parseDuration(deadline: string, startedAt: string | undefined, now: num
 
 function formatSubStatus(phase: string | undefined, metadata: Record<string, unknown> | undefined, elapsedStr: string | undefined): string | undefined {
   if (metadata && phase === "verifying") {
-    const eaPhase = metadata.ea_phase as string | undefined;
+    // #497: EA metadata is untrusted wire payload — a truthy non-string
+    // abstains (never renders "[object Object]" into the sub-status).
+    const eaPhase = asNullableString(metadata.ea_phase) ?? undefined;
     if (eaPhase) {
-      const deadline = metadata.stabilization_deadline as string | undefined;
-      const startedAt = metadata.started_at as string | undefined;
+      const deadline = asNullableString(metadata.stabilization_deadline) ?? undefined;
+      const startedAt = asNullableString(metadata.started_at) ?? undefined;
       if (deadline) {
         const dur = parseDuration(deadline, startedAt, Date.now());
         if (dur) {

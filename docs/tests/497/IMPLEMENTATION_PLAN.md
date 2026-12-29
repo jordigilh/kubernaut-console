@@ -62,6 +62,22 @@ class cannot fire there. Churn-free by line-level economy.
   abstains `detail` to `""` (its standing falsy spelling); the
   auth-rejection and transient regexes then test the envelope message
   only, exactly as they do today for an absent `detail`.
+- R2a (cell dispositions, discovered during RED):
+  - UT-CONSOLE-497-002 (deferred context) — **no cell**: the terminal
+    deferred-context stash has NO live consumer post-#397 (the follow-up
+    branch skips the pendingContext merge by design,
+    `useChat.ts:1327-1335`; a remount mints a fresh in-memory page
+    session, `ChatContainer.tsx:2359`; `clearHistory` wipes the stash).
+    The `:882-884` casts are normalized for invariant uniformity per the
+    ratified plan; forcing a cell would pin internal state (synthetic —
+    forbidden). The dead stash is an owner-visible finding on the PR.
+  - UT-CONSOLE-497-005 (a2a-client) — **guard cells, not RED**: the
+    pre-fix cast has no reachable behavioral delta (the appended
+    "[object Object]" never matches the auth/transient vocabulary, and
+    the `msg || detail` fallback is unreachable with a falsy `msg`
+    because the match itself requires the keyword in `msg`). The fix is
+    invariant uniformity; the cells pin the valid-string pass-through
+    and the abstain path against regressions.
 - R3 (N/A, receipted): the matchedRules array-of-strings filter — both
   matchedRules sites are already element-validated (preflight); no
   filter is added where validation exists.
