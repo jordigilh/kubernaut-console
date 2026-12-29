@@ -173,9 +173,9 @@ export interface ApprovalResolution {
 // keeps shape validation), even though the marker write consumes only
 // the name and rarUid; optional fields are left unchecked, matching the
 // interfaces above. rarUid is normalized per handler via the wire
-// family's asNullableString (the #499 convention): a malformed value —
-// empty string or non-string — never reaches the marker, so the field's
-// declared type holds at runtime and comparisons key on real strings.
+// family's asNullableString: a malformed value — empty string or
+// non-string — never reaches the marker, so the field's declared type
+// holds at runtime and comparisons key on real strings.
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
   return (

@@ -2746,7 +2746,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     renderChat();
     await sendFromComposer("investigate");
-    // B's status-path read lands; the :771 CR#6 rewrite converges B's marker
+    // B's status-path read lands; the different-RAR CR#6 rewrite converges B's marker
     // onto the turn message that carried A's marker + uid-a.
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-b"));
