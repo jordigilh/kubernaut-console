@@ -841,8 +841,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // seed and passes explicitly. The AUTOMATIC rotation's successor save
   // follows the same rule with the PREDECESSOR drawer's persisted value
   // where a same-conversation save omits (a fresh successor drawer has
-  // nothing to carry); the EXPLICIT clear keeps the explicit rule — its
-  // refs were reset by the clear.
+  // nothing to carry); the EXPLICIT clear RE-BASES both seeds to the reset
+  // state alongside the refs, so the successor's ordinary saves and
+  // flushes carry the successor drawer's state — while the rekey's
+  // successor initialization save still passes the reset values
+  // explicitly: the successor never inherits predecessor protection.
   const historyIncompleteSeedRef = useRef<boolean>(restored?.historyIncomplete === true);
   const cappedGapFloorSeedRef = useRef<string | null>(restored?.cappedGapFloor ?? null);
   // The recoverable-gap checkpoint: the earliest time among the tail events
@@ -2506,6 +2509,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     // The checkpoint retires with the discarded transcript too — the
     // successor conversation starts fresh.
     writeCappedGapFloor(null);
+    // The seeds re-base with the refs: the successor's baseline is the
+    // reset state, so its ordinary saves and flushes OMIT (the store
+    // carries a peer's protection for the successor drawer) instead of
+    // passing explicit false/null measured against the PREDECESSOR's
+    // seeds — which would delete that protection.
+    historyIncompleteSeedRef.current = false;
+    cappedGapFloorSeedRef.current = null;
     // An EXPLICIT clear retires streams (the conversationGeneration fence
     // the terminal reset deliberately does not touch — round 5). The
     // REKEY epoch is NOT bumped here: round 10 (r4949584068) — a FAILED

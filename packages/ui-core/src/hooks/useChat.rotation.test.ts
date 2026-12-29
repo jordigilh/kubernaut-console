@@ -969,3 +969,74 @@ describe("useChat rotation gap-state carry (CodeRabbit round 8)", () => {
     expect(storage.getItem(keysA.snapshot)).toBeNull(); // the predecessor drawer was removed
   });
 });
+
+// ---------------------------------------------------------------------------
+// The explicit clear's gap-state BASELINE: clearHistory resets the refs AND
+// re-bases their seeds, so the successor's ordinary saves and flushes OMIT
+// (the store carries a peer's protection for the successor drawer) instead
+// of passing explicit false/null measured against the PREDECESSOR's seeds.
+// The rekey's successor initialization save still passes the reset values
+// explicitly — the successor never inherits predecessor protection.
+// ---------------------------------------------------------------------------
+describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () => {
+  beforeEach(() => {
+    derivationGates.length = 0;
+    derivationRequests.length = 0;
+    gating = false;
+    derivationFails = false;
+    streamGated = false;
+    streamGates.length = 0;
+  });
+  afterEach(() => {
+    gating = false;
+    derivationFails = false;
+    streamGated = false;
+    vi.restoreAllMocks();
+  });
+
+  it("UT-CONSOLE-CHAT-069: an explicit clear RE-BASES the gap seeds — the successor's ordinary saves carry a peer's protection instead of deleting it", async () => {
+    const storage = new MemoryStorage();
+    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keysA) throw new Error("key derivation unavailable in test environment");
+
+    const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+    // The tab restores a PROTECTED conversation: the marker set and a
+    // checkpoint at rest (its seeds are true/X).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [{ id: "m-069", role: "user", text: "Investigate the alert", timestamp: 1 }], draft: "", phase: undefined, historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })).toBe(true);
+    const integration: ChatHistoryIntegration = { store, restored: store.load(), getDraft: () => "retained draft", scope: SCOPE };
+    const { result } = renderHook(() => useScopedChat(integration));
+
+    // The explicit clear: the refs reset and the seeds re-base with them;
+    // the rekey's successor save creates B clean.
+    act(() => { expect(result.current.clearHistory()).toBe(true); });
+    const rotatedId = result.current.getConversationId();
+    expect(rotatedId).toBeTruthy();
+    expect(rotatedId).not.toBe(CONVERSATION_A);
+    const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const successorSeed = JSON.parse(String(storage.getItem(keysB!.snapshot) ?? "{}")) as Record<string, unknown>;
+    expect(successorSeed.draft).toBe("retained draft"); // the successor save ran — non-vacuous below
+    expect(successorSeed.historyIncomplete).toBeUndefined(); // no predecessor-protection inheritance
+    expect(successorSeed.cappedGapFloor).toBeUndefined();
+    expect(storage.getItem(keysA.snapshot)).toBeNull(); // the predecessor drawer was discarded
+
+    // A PEER saves protection for the successor drawer (the raw write — a
+    // save is not excluded by the drawer lease; the raw write keeps THIS
+    // store's claim).
+    const peer = JSON.parse(String(storage.getItem(keysB!.snapshot))) as Record<string, unknown>;
+    peer.historyIncomplete = true;
+    peer.cappedGapFloor = "2026-12-21T10:00:00Z";
+    storage.setItem(keysB!.snapshot, JSON.stringify(peer));
+
+    // This tab's next ordinary save (a completed send): its refs equal the
+    // re-based seeds, so the save OMITS and the store carries the peer's
+    // protection — pre-fix the dirty-check compared against the
+    // PREDECESSOR's seeds and passed explicit false/null, deleting them.
+    act(() => { void result.current.sendMessage("post-clear work"); });
+    await act(async () => {});
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const successorFinal = JSON.parse(String(storage.getItem(keysB!.snapshot))) as Record<string, unknown>;
+    expect(successorFinal.cappedGapFloor).toBe("2026-12-21T10:00:00Z"); // the peer's checkpoint survived this tab's save
+    expect(successorFinal.historyIncomplete).toBe(true); // the peer's marker survived
+  });
+});
