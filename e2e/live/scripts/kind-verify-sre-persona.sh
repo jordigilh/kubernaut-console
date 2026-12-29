@@ -3,6 +3,11 @@
 # fixture or journey step if the sre persona cannot use any consumed tool,
 # naming every denied tool in seconds instead of hours of suite timeouts
 # (run 52269367342: 29+29 cascade failures, 2h3m, from one silent denial).
+# Scope: the sre persona's tools only — the deny persona is gated by
+# kind-verify-deny-persona.sh; the approver persona's grants
+# (kubernaut_approve, kubernaut_list_approval_requests,
+# kubernaut_get_approval_request — approvals-review.spec.ts) are a known
+# residual, tracked on #489.
 #
 # Verifications (any tool error fails the preflight rather than passing):
 #   1. sre-user obtains a token from the realm's direct-grant client
