@@ -666,6 +666,53 @@ describe("useChat stream-event untrusted-metadata casts (#497)", () => {
     expect(agent?.phase).toBe("investigation");
   });
 
+  it("UT-CONSOLE-497-003d: a near-miss phase string resolving to an inherited property maps to the investigation default, never a non-phase", async () => {
+    // "toString" resolves to Object.prototype.toString on a plain-object
+    // phase map — the own-property guard keeps the typed field clean.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497d", phase: "toString",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(lastAgent(result)?.phase).toBe("investigation");
+  });
+
+  it("UT-CONSOLE-497-003e: empty-string rr_update fields abstain like non-strings (the boundary)", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497e", phase: "Investigating",
+        alert_name: "", namespace: "", cluster_id: "", kind: "", target: "",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.alertName).toBeUndefined();
+    expect(agent?.namespace).toBeUndefined();
+    expect(agent?.clusterId).toBeUndefined();
+    expect(agent?.resource).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-497-003f: a valid target with a truthy non-string kind renders the target unprefixed", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497f", phase: "Investigating",
+        kind: { bad: 1 }, target: "Pod/my-pod",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(lastAgent(result)?.resource).toBe("Pod/my-pod");
+  });
+
   it("UT-CONSOLE-497-004: a decision event with a non-string cluster_id abstains the typed field", async () => {
     mockStream(({ onEvent, onComplete }) => {
       onEvent(statusEvent(

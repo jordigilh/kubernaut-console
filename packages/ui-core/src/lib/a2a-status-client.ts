@@ -1,5 +1,6 @@
 import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isValidBackendIncarnation } from "./backend-contract";
+import { isRecord } from "./type-guards";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
 import { asNullableString } from "./wire-string";
 
@@ -133,11 +134,11 @@ async function attemptSubscription(
         // #497 (round-5 hazard sweep — the WHOLE envelope at this choke
         // point, not just the field a finding named): message and code are
         // untrusted wire payload; the cast types say so, the guards enforce
-        // it. A non-numeric code abstains to undefined (never misrouting
-        // not_found, never surfacing a coerced object).
+        // it. A non-finite or non-numeric code abstains to undefined (never
+        // misrouting not_found, never surfacing NaN or a coerced object).
         const err = parsed.error as { code: unknown; message: unknown };
         const msg = asNullableString(err.message) ?? "";
-        const code = typeof err.code === "number" ? err.code : undefined;
+        const code = typeof err.code === "number" && Number.isFinite(err.code) ? err.code : undefined;
         if (isAuthenticationRejectionMessage(msg)) {
           return handleAuthenticationRejection(
             options,
@@ -177,7 +178,10 @@ async function attemptSubscription(
           return "fatal";
         }
         const phase = params.phase as RRPhase;
-        options.onPhaseChange(phase, params.metadata ?? {});
+        // #497 hazard sweep completion: metadata is part of the same
+        // untrusted params envelope — a non-object abstains to the empty
+        // record (every consumer reads it with normalized optional access).
+        options.onPhaseChange(phase, isRecord(params.metadata) ? params.metadata : {});
 
         if (params.final === true || TERMINAL_PHASES.has(phase)) {
           options.onTerminal?.(phase);

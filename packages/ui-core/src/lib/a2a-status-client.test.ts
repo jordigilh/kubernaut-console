@@ -515,6 +515,7 @@ describe("subscribeRRStatus", () => {
 
   it("UT-CONSOLE-STATUS-497-004: a truthy non-boolean final flag abstains — the frame is terminal only on a real boolean or a terminal phase", async () => {
     const onTerminal = vi.fn();
+    const onPhaseChange = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", id: "1", method: "status/update",
@@ -522,9 +523,43 @@ describe("subscribeRRStatus", () => {
       })])
     );
 
-    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError: vi.fn(), onTerminal, maxRetries: 0 });
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), onTerminal, maxRetries: 0 });
 
+    // The frame is still PROCESSED (positive control) — only the forged
+    // terminal is refused.
+    expect(onPhaseChange).toHaveBeenCalledWith("Investigating", {});
     expect(onTerminal).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-STATUS-497-005: a non-object metadata payload abstains to the empty record", async () => {
+    const onPhaseChange = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1", method: "status/update",
+        params: { phase: "Investigating", metadata: "not-an-object" },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), maxRetries: 0 });
+
+    expect(onPhaseChange).toHaveBeenCalledWith("Investigating", {});
+  });
+
+  it("UT-CONSOLE-STATUS-497-006: a non-finite code (NaN) abstains to undefined — never surfaces NaN", async () => {
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        error: { code: NaN, message: "boom" },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, maxRetries: 0 });
+
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: "boom",
+      code: undefined,
+    }));
   });
 
   // kubernaut-console#90 (F-12): `params.phase` was cast straight to

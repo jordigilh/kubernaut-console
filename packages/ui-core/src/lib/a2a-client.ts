@@ -210,7 +210,8 @@ async function attemptStream(
         // asNullableString (never template-coercing into the probe
         // strings or the surfaced Error).
         const msg = asNullableString(rpc.error.message) ?? "";
-        const data = (rpc.error as Record<string, unknown>).data as Record<string, unknown> | undefined;
+        const errRecord = rpc.error as Record<string, unknown>;
+        const data = isRecord(errRecord.data) ? errRecord.data : undefined;
         const detail = asNullableString(data?.error) ?? "";
         if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
           return handleAuthenticationRejection(options, msg || detail || "Authentication required");

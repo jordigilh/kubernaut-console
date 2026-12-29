@@ -5602,6 +5602,10 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     await sendAndSettle(input);
 
     const bar = await screen.findByTestId("investigation-context");
+    // Positive control: the bar itself renders with the rrId field — the
+    // abstain assertions below prove the malformed fields dropped, not
+    // that the whole bar failed to render.
+    expect(bar).toHaveTextContent("Remediation ID");
     expect(bar.textContent).not.toContain("[object Object]");
     expect(bar.textContent).not.toContain("Alert");
     expect(bar.textContent).not.toContain("Namespace");
@@ -5659,6 +5663,32 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     expect(bar).toHaveTextContent("demo");
     expect(bar).toHaveTextContent("Pod/my-pod");
     expect(bar).toHaveTextContent("cluster-1");
+  });
+
+  it("UT-CONSOLE-497-007b: the secondary fallback branches render when only the alternate spellings are present", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitBareRRFromChatStream(opts);
+    });
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {
+        signal_name: "HighMemoryUsage", target_namespace: "staging", resource: "Deployment/api",
+      });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    const bar = await screen.findByTestId("investigation-context");
+    // signal_name / target_namespace / resource are the fallback slots of
+    // the alert/namespace/resource chains — exercised here, not just the
+    // primary spellings of 007.
+    expect(bar).toHaveTextContent("HighMemoryUsage");
+    expect(bar).toHaveTextContent("staging");
+    expect(bar).toHaveTextContent("Deployment/api");
   });
 
   // UT-CONSOLE-497-002 (disposition, no cell — DD R2a): the terminal

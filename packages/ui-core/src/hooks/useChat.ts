@@ -1834,8 +1834,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // non-strings and empty strings abstain (asNullableString) for the
         // STRING fields this block stamps (alert/namespace/cluster/kind/
         // target/phase/started_at), never blind-casting into typed
-        // ChatMessage fields. stabilization_window and the out-of-block
-        // metadata casts stay with follow-up #503 (owner-ratified carve-out).
+        // ChatMessage fields. The ONE exception in this block is
+        // stabilization_window (a duration, not a string field): its
+        // parseDuration cast stays with follow-up #503 (owner-ratified
+        // carve-out), as do the out-of-block metadata casts.
         const metaAlertName = asNullableString(event.metadata.alert_name);
         if (metaAlertName) rrUpdate.alertName = metaAlertName;
         const metaNamespace = asNullableString(event.metadata.namespace);
@@ -1866,7 +1868,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             Cancelled: "complete",
           };
           const metaPhase = asNullableString(event.metadata.phase);
-          rrUpdate.phase = (metaPhase ? phaseMap[metaPhase] : undefined) ?? "investigation";
+          // Own-property lookup: a near-miss key ("__proto__", "toString")
+          // would resolve to an inherited truthy value and stamp a
+          // non-phase into the typed field.
+          rrUpdate.phase = (metaPhase && Object.hasOwn(phaseMap, metaPhase) ? phaseMap[metaPhase] : undefined) ?? "investigation";
           setCurrentPhase((prev) => maxChatPhase(prev, rrUpdate.phase) ?? rrUpdate.phase);
 
           // #497: stabilization_window stays with follow-up #503 (the

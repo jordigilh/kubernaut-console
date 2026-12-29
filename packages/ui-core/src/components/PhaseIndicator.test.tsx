@@ -196,4 +196,20 @@ describe("PhaseIndicator", () => {
     expect(sub).toHaveTextContent("2s");
     expect(sub.textContent).not.toContain("[object Object]");
   });
+
+  it("UT-CONSOLE-497-006b: a valid ea_phase with non-string deadline and started_at renders the elapsed fallback, exercising the normalized date paths", async () => {
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: "Stabilizing",
+          stabilization_deadline: { bad: 1 },
+          started_at: { bad: 1 },
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByTestId("phase-substatus")).toHaveTextContent("Stabilizing · 2s");
+  });
 });
