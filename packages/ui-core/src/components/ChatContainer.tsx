@@ -675,6 +675,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     return result;
   }, [clearHistory, persistSnapshot]);
 
+  // The status phase this effect last saw — the boundary capture fires
+  // only on the ACTUAL AwaitingApproval→defined-phase transition, never
+  // on every outside-awaiting render (deps include statusMetadata, a
+  // fresh object per event; a mid-Executing re-mint is CURRENT-round and
+  // must not be captured as pre-boundary).
+  const prevStatusPhaseRef = useRef<string | undefined>(undefined);
+
   useEffect(() => {
     if (statusPhase !== "AwaitingApproval") {
       // A re-armed RAR: leaving AwaitingApproval ends this fetch's
@@ -682,20 +689,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // re-fetch and re-bind the card to the CURRENT review_token. The
       // rendered card is still the PRIOR round's: mark it stale so it
       // cannot disarm the pickup watchdog until the fresh read lands.
-      if (statusPhase !== undefined) rearmEpochRef.current += 1;
-      // Snapshot every marker uid at the boundary: a read after this bump
-      // clears an identity still matching this capture (it predates the
-      // round the read reports) even when the last-read snapshot never
-      // recorded it.
-      markerUidAtPhaseExitRef.current = new Map(
-        messagesRef.current
-          .map((m) => (m.approvalRef?.ref && m.rarUid !== undefined ? [m.approvalRef.ref, m.rarUid] as [string, string] : null))
-          .filter((e): e is [string, string] => e !== null),
-      );
+      // The transition fires ONCE per actual exit (the prev-phase guard);
+      // the undefined phase (rrId reset / teardown) carries no
+      // round-boundary fact and neither bumps nor captures.
+      if (statusPhase !== undefined && prevStatusPhaseRef.current === "AwaitingApproval") {
+        rearmEpochRef.current += 1;
+        // Snapshot every marker uid at the boundary: a read after this
+        // bump clears an identity still matching this capture (it predates
+        // the round the read reports) even when the last-read snapshot
+        // never recorded it.
+        markerUidAtPhaseExitRef.current = new Map(
+          messagesRef.current
+            .map((m) => (m.approvalRef?.ref && m.rarUid !== undefined ? [m.approvalRef.ref, m.rarUid] as [string, string] : null))
+            .filter((e): e is [string, string] => e !== null),
+        );
+      }
+      prevStatusPhaseRef.current = statusPhase;
       if (approvalFetchedRef.current !== null) approvalFetchedRef.current = null;
       setSideCardStale(true);
       return;
     }
+    prevStatusPhaseRef.current = statusPhase;
     // During clearHistory(), useRRStatus may still expose the previous phase
     // for one render before its rrId cleanup effect runs. Never fetch or
     // inject approval data without an RR belonging to the current transcript.

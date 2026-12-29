@@ -176,8 +176,8 @@ export interface ApprovalResolution {
 // family's asNullableString: a malformed value — empty string or
 // non-string — never reaches the MARKER, so the marker field's declared
 // type holds at runtime and comparisons key on real strings. The stored
-// approvalResolution object keeps the parsed payload verbatim by design
-// (rendered fields only; restore-rejected at the store).
+// approvalResolution object keeps the parsed payload verbatim — its
+// rarUid is read only through the same normalization (the adopt rule).
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
   return (
@@ -1959,16 +1959,21 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // parsed payload, verbatim) — a resolution matching the
               // incoming uid PROVES the same round.
               const resolutionUid = asNullableString(prev[inTurnMarkerIdx].approvalResolution?.rarUid) ?? undefined;
-              if (markerUid !== undefined
-                ? isSameApprovalRound(markerUid, rarUid)
-                : rarUid === undefined || resolutionUid === rarUid) return prev;
-              // An uid-LESS marker ADOPTS the request's uid: a stale
-              // prior-round resolution cannot survive the fresh round's
-              // arming, and later resolutions abstain against the adopted
-              // identity instead of stamping through the name-only
-              // fallback. A different-uid marker converges the same way.
+              if (markerUid !== undefined && isSameApprovalRound(markerUid, rarUid)) return prev;
+              if (markerUid === undefined && rarUid === undefined) return prev;
+              // An uid-LESS marker ADOPTS the request's uid in every
+              // uid-carrying case: a stale prior-round resolution cannot
+              // survive the fresh round's arming, and later resolutions
+              // abstain against the adopted identity instead of stamping
+              // through the name-only fallback. The adopted write keeps a
+              // SAME-round resolution (its own rarUid matching).
+              const keepResolution = markerUid === undefined && resolutionUid === rarUid;
+              const writeIdx = inTurnMarkerIdx;
+              return prev.map((m, i) => (i === writeIdx
+                ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: keepResolution ? prev[writeIdx].approvalResolution : undefined, rarUid }
+                : m));
             }
-            const writeIdx = inTurnMarkerIdx !== -1 ? inTurnMarkerIdx : prev.findIndex((m) => m.id === target.agentMsgId);
+            const writeIdx = prev.findIndex((m) => m.id === target.agentMsgId);
             if (writeIdx === -1) return prev;
             return prev.map((m, i) => (i === writeIdx
               // CR #6 sibling + re-arm semantics: writing this RAR's marker

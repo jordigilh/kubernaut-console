@@ -2871,10 +2871,16 @@ describe("useChat", () => {
       expect(marker().approvalResolution?.decision).toBe("Approved");
 
       // The keep-arm: a re-delivered same-uid request on a marker whose
-      // resolution carries the same uid is suppressed — resolution kept.
+      // resolution carries the same uid ADOPTS the uid (the marker gains
+      // the identity it lacked) while KEEPING the same-round resolution.
       await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt", "uid-2"))); });
       expect(marker().approvalResolution?.decision).toBe("Approved");
       expect(marker().rarUid).toBe("uid-2");
+
+      // The adopted identity protects later rounds: a stale resolution
+      // abstains against it.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
     });
 
     // A re-armed same-name artifact CONVERGES onto the in-turn marker's

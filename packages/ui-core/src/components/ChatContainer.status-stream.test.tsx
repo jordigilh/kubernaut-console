@@ -2825,6 +2825,15 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-c"));
 
+    // Falsification probe for the keep: a stale PRIOR-round resolution
+    // abstains against the kept uid-c — a wrong implementation that
+    // cleared at read 1 would stamp it through the name-only fallback.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-c", rarUid: "uid-0", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(2);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
     // A pre-stamped resolution SURVIVES the same-name read (the keep branch
     // clears only the uid — transcript history is not lost).
     await act(async () => {
@@ -3003,7 +3012,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(2);
     });
 
-    // The re-arm: the boundary captures uid-1; read 2 clears it.
+    // The re-arm: the boundary captures uid-1; read 2 (UI-observable via
+    // its distinct reason) clears it before the resolution is sent.
     await act(async () => {
       h.phase("Executing");
       await Promise.resolve();
@@ -3012,6 +3022,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       h.phase("AwaitingApproval");
       await drainMicrotasks(2);
     });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
 
     // The decided round's resolution stamps via the name-only fallback —
     // the card RESOLVES instead of staying actionable on a decided round.
