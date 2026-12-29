@@ -185,6 +185,9 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
   it("UT-CONSOLE-473-012 (sweep, recommended trio): malformed shapes abstain; the WIRE spelling ({ name, version }, no rationale) maps; valid shapes pass; malformed camel values fall through to valid snake values", () => {
     expect(toApprovalRequest({ recommendedWorkflow: { evil: 1 } }, "rar-1").recommendedWorkflow).toBeUndefined();
     expect(toApprovalRequest({ recommendedWorkflow: { name: 42, version: "1" } }, "rar-1").recommendedWorkflow).toBeUndefined();
+    // Empty-string id boundary: asNullableString's empty-string floor
+    // drives the abstain — a truthiness-only check would accept "" as an id.
+    expect(toApprovalRequest({ recommended_workflow: { name: "", version: "1" } }, "rar-1").recommendedWorkflow).toBeUndefined();
     // The DTO family's actual id key is `name` (rar-stage-3 matrix:
     // crd_tools.go maps WorkflowID → recommended_workflow.name); a
     // well-formed live payload must NOT abstain — version/rationale map

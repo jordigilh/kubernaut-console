@@ -20,7 +20,7 @@ function asRecordOrNull(parsed: unknown): Record<string, unknown> | null {
  * item would render as a direct JSX child in ApprovalCard's lists, and
  * the empty string abstains per the mapper's scalar convention (ASVS
  * V5.1; the convention's valid-wire receipts live in the slice's plan
- * doc). An EMPTY result list abstains like the empty
+ * doc). An EMPTY result list abstains like the
  * empty string does for scalar fields: it falls through to the alternate
  * wire spelling, and absent-both maps to undefined for evidenceCollected
  * (or the explicit [] default in asPolicyEvaluation's matchedRules) — an
