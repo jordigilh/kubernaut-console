@@ -2638,6 +2638,326 @@ describe("useChat", () => {
       // Turn 1's decision never crosses the re-arm: the fresh marker is PENDING.
       expect(lastAgent.approvalResolution).toBeUndefined();
     });
+
+    // Wire-identity approval rounds. Control objectives: AC-12
+    // (the approval journey stays completable — a stale round never
+    // resolves the fresh round's surface), SOC2 CC6.1 (decision-surface
+    // integrity — the stamped decision belongs to the armed round).
+    //
+    // Captured-emitter harness: the discriminating state sits BETWEEN SSE
+    // events (a marker must be observed unstamped before the next event
+    // lands), so the mock hands the emitter to the test body instead of
+    // delivering everything up front.
+    async function wireCapturedApprovalStream(name: string) {
+      const { streamA2A: streamFn } = await import("../lib/a2a-client");
+      let emit: ((event: unknown) => void) | undefined;
+      vi.mocked(streamFn).mockImplementation(async (_req, opts: {
+        onEvent?: (event: unknown) => void;
+        onComplete?: () => void;
+      }) => {
+        emit = opts.onEvent;
+      });
+      const { result } = renderHook(() => useTestChat());
+      await act(async () => { await result.current.sendMessage("test"); });
+      expect(emit).toBeDefined();
+      return {
+        emit: emit!,
+        marker: () => result.current.messages.find((m) => m.approvalRef?.ref === name)!,
+        markers: () => result.current.messages.filter((m) => m.approvalRef?.ref === name),
+        setMessages: result.current.setMessages,
+      };
+    }
+
+    const approvalTextEvent = (type: string, payload: Record<string, unknown>) => ({
+      kind: "status-update",
+      taskId: "t1",
+      contextId: "ctx-1",
+      status: { state: "working", message: { role: "agent" as const, parts: [{ kind: "text" as const, text: JSON.stringify(payload) }] } },
+      metadata: { type },
+    });
+
+    const requestPayload = (name: string, rarUid?: string) => ({
+      name, ...(rarUid ? { rarUid } : {}), confidence: 0.9, confidenceLevel: "High",
+      reason: "Wire-identity approval round", requiredBy: new Date(Date.now() + 300_000).toISOString(),
+    });
+
+    const resolutionPayload = (name: string, rarUid: string | undefined, decision: string) => ({
+      name, ...(rarUid ? { rarUid } : {}), decision, decidedBy: "reviewer@acme.com",
+    });
+
+    it("UT-CONSOLE-CHAT-065: a stale prior-round approval_request_resolved never stamps the fresh round's marker — rarUid keys the round", async () => {
+      vi.useRealTimers();
+      const { emit, marker } = await wireCapturedApprovalStream("rar-round");
+
+      // The first arming lands, then a same-name re-arm in the same turn
+      // (a delete/recreate: new rarUid) — the current-turn marker carries
+      // the re-armed round's identity (the uid-aware dedup overwrites it).
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-round", "uid-1"))); });
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-round", "uid-2"))); });
+      // Discriminating wait: the marker must carry the RE-ARMED round's uid —
+      // a name-only dedup never applies the overwrite and leaves uid-1.
+      await waitFor(() => {
+        expect(marker()).toBeDefined();
+        expect(marker().rarUid).toBe("uid-2");
+      });
+
+      // A late prior-arming resolution (the dispatch-latency window, now
+      // wire-discriminated) must never stamp the re-armed marker.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", resolutionPayload("rar-round", "uid-1", "Rejected"))); });
+      expect(marker().approvalResolution).toBeUndefined();
+
+      // The re-armed round's own resolution converges onto the same marker.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", resolutionPayload("rar-round", "uid-2", "Approved"))); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBe("uid-2");
+    });
+
+    // uid-match control — the abstention guard is not over-broad.
+    // Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-066: a resolution whose rarUid MATCHES the marker's stamps — the round-unchanged path", async () => {
+      vi.useRealTimers();
+      const { emit, marker } = await wireCapturedApprovalStream("rar-match");
+
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-match", "uid-1"))); });
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", resolutionPayload("rar-match", "uid-1", "Approved"))); });
+
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBe("uid-1");
+    });
+
+    // The name-only fallback — a uid-carrying resolution stamps
+    // an uid-LESS marker (status-minted/restored class). Control objectives:
+    // AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-067: a uid-carrying resolution stamps a marker minted without a rarUid (pre-identity surface)", async () => {
+      vi.useRealTimers();
+      const { emit, marker } = await wireCapturedApprovalStream("rar-legacy");
+
+      // The request artifact predates the wire identity: no rarUid fields.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-legacy"))); });
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", resolutionPayload("rar-legacy", "uid-9", "Approved"))); });
+
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      // The stamp never back-fills the marker's uid: the uid-less marker's
+      // identity stays unknown (a fabricated uid would make the NEXT
+      // round's own resolution abstain against it).
+      expect(marker().rarUid).toBeUndefined();
+    });
+
+    // uid-aware turn-scoped dedup — same name + same uid is
+    // idempotent; same name + different uid is a fresh round (overwrite,
+    // resolution cleared). Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-068: a same-uid repeated request is idempotent; a different-uid request re-stamps the marker and clears the resolution", async () => {
+      vi.useRealTimers();
+      const { emit, marker, markers } = await wireCapturedApprovalStream("rar-dedup");
+
+      // The first arming arms and resolves.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-dedup", "uid-1"))); });
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", resolutionPayload("rar-dedup", "uid-1", "Approved"))); });
+      // A same-uid re-delivery of the request is idempotent: the marker
+      // keeps its resolution (no clear, no second marker).
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-dedup", "uid-1"))); });
+      expect(markers()).toHaveLength(1);
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+
+      // A different-uid request (re-arm) re-stamps: fresh uid, PENDING.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-dedup", "uid-2"))); });
+      expect(marker().rarUid).toBe("uid-2");
+      expect(marker().approvalResolution).toBeUndefined();
+    });
+
+    // resolution-before-marker with uid — the fallback stamp
+    // carries the identity; a later same-uid request skips (idempotent), a
+    // different-uid request overwrites. Control objectives: AC-12, CC6.1.
+    it("UT-CONSOLE-CHAT-069: a uid-carrying resolution with no marker stamps marker+resolution+uid onto the turn message", async () => {
+      vi.useRealTimers();
+      const { emit, marker, markers } = await wireCapturedApprovalStream("rar-early-uid");
+
+      // The resolution arrives before any request artifact — the fallback
+      // stamp mints the marker WITH the identity.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", resolutionPayload("rar-early-uid", "uid-1", "Approved"))); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBe("uid-1");
+
+      // A later same-uid request is suppressed by the uid-aware dedup —
+      // the stamped resolution survives.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-early-uid", "uid-1"))); });
+      expect(markers()).toHaveLength(1);
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+
+      // A different-uid request is a fresh round: re-stamp, PENDING.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-early-uid", "uid-2"))); });
+      expect(marker().rarUid).toBe("uid-2");
+      expect(marker().approvalResolution).toBeUndefined();
+    });
+
+    // The fourth combination of the round-identity matrix: the marker
+    // carries a uid, the resolution does not (a pre-identity resolution
+    // shape) — the name-only path stamps byte-identically to the
+    // pre-wire-identity behavior. Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-070: a uid-less resolution stamps a uid-carrying marker — the legacy resolution shape keeps the name-only path", async () => {
+      vi.useRealTimers();
+      const { emit, marker } = await wireCapturedApprovalStream("rar-legacy-res");
+
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-legacy-res", "uid-1"))); });
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", resolutionPayload("rar-legacy-res", undefined, "Approved"))); });
+
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+
+      // Present-but-EMPTY rarUid (a malformed/partial wire event) is falsy —
+      // the name-only fallback applies, never abstention.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-legacy-res", "uid-2"))); });
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-legacy-res", rarUid: "", decision: "Rejected", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Rejected");
+
+      // The SYMMETRIC boundary on the REQUEST side: an empty-string
+      // rarUid normalizes away — the name-only dedup suppresses the
+      // re-delivery, keeping the marker's uid and stamped resolution.
+      await act(async () => { emit(approvalTextEvent("approval_request", { name: "rar-legacy-res", rarUid: "", confidence: 0.9, confidenceLevel: "High", reason: "Empty-uid re-delivery", requiredBy: new Date(Date.now() + 300_000).toISOString() })); });
+      expect(marker().rarUid).toBe("uid-2");
+      expect(marker().approvalResolution?.decision).toBe("Rejected");
+    });
+
+    // A TRUTHY NON-STRING rarUid (malformed wire shape) is normalized away
+    // at both handlers (the wire-string convention) — it never reaches the
+    // marker, so the fresh round's own uid-carrying resolution stamps via
+    // the name-only fallback instead of abstaining against a garbage uid
+    // forever. Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-071: a non-string rarUid is normalized away — the marker never carries a garbage uid", async () => {
+      vi.useRealTimers();
+      const { emit, marker } = await wireCapturedApprovalStream("rar-nonstring");
+
+      // The request event's rarUid is a number: normalized to undefined at
+      // the marker write — the declared string type holds at runtime.
+      await act(async () => { emit(approvalTextEvent("approval_request", { name: "rar-nonstring", rarUid: 123, confidence: 0.9, confidenceLevel: "High", reason: "Malformed uid", requiredBy: new Date(Date.now() + 300_000).toISOString() })); });
+      await waitFor(() => { expect(marker()).toBeDefined(); });
+      expect(marker().rarUid).toBeUndefined();
+
+      // The fresh round's own resolution then stamps via the name-only
+      // fallback — a garbage uid never wedges the marker PENDING forever.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-nonstring", rarUid: "uid-3", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBeUndefined();
+
+      // The SYMMETRIC boundary: a non-string rarUid on the RESOLUTION side
+      // normalizes away too — the name-only fallback stamps.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-nonstring", rarUid: 456, decision: "Rejected", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Rejected");
+    });
+
+    // An uid-LESS marker ADOPTS a uid-carrying request's identity: a stale
+    // prior-round resolution is cleared at the adoption, a same-round
+    // resolution (its own rarUid matching) survives, and later stale
+    // resolutions abstain against the adopted identity.
+    // Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-073: a uid-less marker adopts the request's uid — the stale resolution dies, the same-round resolution survives", async () => {
+      vi.useRealTimers();
+      const { emit, marker } = await wireCapturedApprovalStream("rar-adopt");
+
+      // A uid-less request mints the uid-less marker (the legacy shape).
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt"))); });
+      await waitFor(() => { expect(marker()).toBeDefined(); });
+      expect(marker().rarUid).toBeUndefined();
+
+      // A uid-carrying resolution stamps the uid-less marker via the
+      // name-only fallback — marker stays uid-less, the resolution
+      // records its own round (uid-c).
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt", rarUid: "uid-c", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBeUndefined();
+
+      // A uid-c request for the round the RESOLUTION already records
+      // ADOPTS the uid while KEEPING the same-round resolution (the
+      // resolution's own rarUid proves the round).
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt", "uid-c"))); });
+      expect(marker().rarUid).toBe("uid-c");
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+
+      // A DIFFERENT round's request clears the pair and adopts its uid.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt", "uid-2"))); });
+      expect(marker().rarUid).toBe("uid-2");
+      expect(marker().approvalResolution).toBeUndefined();
+
+      // A stale prior-round resolution abstains against the adopted uid.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution).toBeUndefined();
+
+      // The current round's resolution stamps.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+
+      // The dedup arm: a re-delivered same-uid request onto a marker now
+      // carrying that uid is suppressed (markerUid defined + match) — the
+      // resolution and identity are unchanged.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt", "uid-2"))); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBe("uid-2");
+
+      // The adopted identity protects later rounds: a stale resolution
+      // abstains against it.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+    });
+
+    // Adoption onto a STILL-UID-LESS marker holding a DIFFERENT round's
+    // resolution: the request's uid is adopted and the stale pair dies at
+    // the adoption — the fresh round is PENDING. Control objectives:
+    // AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-074: a uid-carrying request onto a uid-less marker with a different-uid resolution adopts and clears the stale pair", async () => {
+      vi.useRealTimers();
+      const { emit, marker } = await wireCapturedApprovalStream("rar-adopt-clear");
+
+      // A uid-less request mints the uid-less marker (the legacy shape).
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt-clear"))); });
+      await waitFor(() => { expect(marker()).toBeDefined(); });
+      expect(marker().rarUid).toBeUndefined();
+
+      // A PRIOR round's resolution stamps via the name-only fallback — the
+      // marker stays uid-less, the resolution records its own round.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt-clear", rarUid: "uid-c", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBeUndefined();
+
+      // The fresh round's request adopts its uid onto the uid-less marker
+      // and CLEARS the different-round resolution.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-adopt-clear", "uid-2"))); });
+      expect(marker().rarUid).toBe("uid-2");
+      expect(marker().approvalResolution).toBeUndefined();
+
+      // The prior round's resolution abstains against the adopted identity;
+      // the fresh round's own resolution stamps.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt-clear", rarUid: "uid-c", decision: "Rejected", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution).toBeUndefined();
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-adopt-clear", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+    });
+
+    // A re-armed same-name artifact CONVERGES onto the in-turn marker's
+    // own message — a turn never holds two markers for one RAR (the
+    // in-turn marker may be the status path's appended message, not the
+    // turn message). Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-072: a different-uid request converges onto the in-turn marker's message — never a second marker", async () => {
+      vi.useRealTimers();
+      const { emit, markers, setMessages } = await wireCapturedApprovalStream("rar-h");
+      // The status path's appended marker message lands inside the turn,
+      // carrying a PRIOR round's wire identity AND its resolution — the
+      // convergence write clears both (the fresh round is PENDING).
+      await act(async () => {
+        setMessages((prev: Awaited<ReturnType<typeof useTestChat>>["messages"]) => [...prev, {
+          id: "approval-rar-h", role: "agent" as const, text: "", timestamp: Date.now(),
+          rrId: "rr-9", approvalRef: { ref: "rar-h", source: "live-rar" }, rarUid: "uid-1",
+          approvalResolution: { name: "rar-h", decision: "Approved", decidedBy: "reviewer@acme.com" },
+        }]);
+      });
+
+      // The re-armed round's artifact carries a new uid: it converges onto
+      // the appended message — one marker, carrying the fresh identity.
+      await act(async () => { emit(approvalTextEvent("approval_request", requestPayload("rar-h", "uid-2"))); });
+      const inTurn = markers();
+      expect(inTurn).toHaveLength(1);
+      expect(inTurn[0].id).toBe("approval-rar-h");
+      expect(inTurn[0].rarUid).toBe("uid-2");
+      expect(inTurn[0].approvalResolution).toBeUndefined();
+    });
   });
 
   // kubernaut-console#90 (F-12): shape-validation guards for
