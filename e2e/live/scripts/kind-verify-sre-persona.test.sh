@@ -11,6 +11,11 @@ SCRIPT_UNDER_TEST="$(cd "$(dirname "$0")" && pwd)/kind-verify-sre-persona.sh"
 
 command -v jq >/dev/null 2>&1 || { echo "PROBE FATAL: real jq not on PATH"; exit 2; }
 
+# The consumed-tool count derives from the script itself — the count-bearing
+# fragments below template it, so the script and this probe cannot drift.
+TOOL_COUNT="$("${SCRIPT_UNDER_TEST}" --list-tools | wc -l)"
+[[ "$TOOL_COUNT" -ge 12 ]] || { echo "PROBE FATAL: --list-tools returned only ${TOOL_COUNT} tools"; exit 2; }
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/sre-persona-probe.XXXXXX")"
 if [[ "${PROBE_KEEP_WORK:-}" == "1" ]]; then
   echo "probe workdir kept at: $WORK"
@@ -510,11 +515,11 @@ run_case "whoami empty slash prefix rejected" 1 "not positively attributable to 
   KCTL_WHOAMI=override KCTL_WHOAMI_OVERRIDE="/sre-user" \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 \
   KCTL_SAR=allow KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "whoami prefixed identity accepted" 0 "holds all 13 consumed tool grants" -- \
+run_case "whoami prefixed identity accepted" 0 "holds all ${TOOL_COUNT} consumed tool grants" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_WHOAMI=prefixed KCTL_SAR=allow KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "whoami slashed identity accepted" 0 "holds all 13 consumed tool grants" -- \
+run_case "whoami slashed identity accepted" 0 "holds all ${TOOL_COUNT} consumed tool grants" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_WHOAMI=slashed KCTL_SAR=allow KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "metachar persona name accepted" 0 "holds all 13 consumed tool grants" -- \
+run_case "metachar persona name accepted" 0 "holds all ${TOOL_COUNT} consumed tool grants" -- \
   LIVE_E2E_KEYCLOAK_USERNAME="sre-*user" KCTL_WHOAMI=ok CURL_MODE=serve CURL_BODY="$(token_body "$(make_jwt '{"groups":["sre"],"preferred_username":"sre-*user","iss":"x"}')")" CURL_CODE=200 \
   KCTL_SAR=allow KCTL_EXPECT_TOKEN="$(make_jwt '{"groups":["sre"],"preferred_username":"sre-*user","iss":"x"}')" -- "${ARGS[@]}"
 run_case "metachar persona glob-near-miss rejected" 1 "not positively attributable to the sre persona" -- \
@@ -527,28 +532,28 @@ run_case "metachar prefix-arm near-miss rejected" 1 "not positively attributable
   KCTL_SAR=allow KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 
 # 10. The SAR tool-loop cells.
-run_case "all granted (happy path)" 0 "holds all 13 consumed tool grants — attributed as sre-user" \
+run_case "all granted (happy path)" 0 "holds all ${TOOL_COUNT} consumed tool grants — attributed as sre-user" \
   --stdin "$EXPECTED_STDIN_BODY" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=allow KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "one tool denied (named)" 1 "denied 1 of 13 consumed tools: kubernaut_get_approval_request" -- \
+run_case "one tool denied (named)" 1 "denied 1 of ${TOOL_COUNT} consumed tools: kubernaut_get_approval_request" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=allow \
   KCTL_SAR_ONE=deny KCTL_SAR_ONE_TOOL=kubernaut_get_approval_request KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 run_case "denial carries the upstream re-file pointer" 1 "re-filing against kubernaut#1869 / kubernaut-operator#278" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=allow \
   KCTL_SAR_ONE=deny KCTL_SAR_ONE_TOOL=kubernaut_get_approval_request KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "two tools denied (report-all)" 1 "denied 2 of 13 consumed tools: kubernaut_investigate kubernaut_get_approval_request" -- \
+run_case "two tools denied (report-all)" 1 "denied 2 of ${TOOL_COUNT} consumed tools: kubernaut_investigate kubernaut_get_approval_request" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=allow \
   KCTL_SAR_ONE=deny KCTL_SAR_ONE_TOOL="kubernaut_investigate kubernaut_get_approval_request" KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
-run_case "loop continues past a denial" 1 "denied 1 of 13 consumed tools" -- \
+run_case "loop continues past a denial" 1 "denied 1 of ${TOOL_COUNT} consumed tools" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=allow \
   KCTL_SAR_ONE=deny KCTL_SAR_ONE_TOOL=kubernaut_investigate KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
 SAR_INVOCATIONS="$(grep -c '"kind":"SubjectAccessReview"' "$KCTL_SAR_LOG" 2>/dev/null)" || true
 SAR_INVOCATIONS="${SAR_INVOCATIONS:-0}"
-if [[ $RUN_CASE_OK -eq 1 && "$SAR_INVOCATIONS" -eq 13 ]]; then
-  PASS=$((PASS+1)); echo "PASS: all 13 tools probed despite the early denial"
+if [[ $RUN_CASE_OK -eq 1 && "$SAR_INVOCATIONS" -eq "$TOOL_COUNT" ]]; then
+  PASS=$((PASS+1)); echo "PASS: all ${TOOL_COUNT} tools probed despite the early denial"
 else
-  FAIL=$((FAIL+1)); FAILED_NAMES+=("all 13 tools probed despite the early denial")
-  echo "FAIL: all 13 tools probed despite the early denial — case ok=${RUN_CASE_OK}, SAR invocations: ${SAR_INVOCATIONS}"
+  FAIL=$((FAIL+1)); FAILED_NAMES+=("all ${TOOL_COUNT} tools probed despite the early denial")
+  echo "FAIL: all ${TOOL_COUNT} tools probed despite the early denial — case ok=${RUN_CASE_OK}, SAR invocations: ${SAR_INVOCATIONS}"
 fi
 run_case "SAR tool error" 1 "SubjectAccessReview create for kubernaut_investigate errored" -- \
   CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=err KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
@@ -563,12 +568,12 @@ run_case "SAR non-JSON response" 1 "carries no boolean status.allowed" -- \
 {
   SRE_ENV=(LIVE_E2E_KEYCLOAK_USERNAME="sre-user" LIVE_E2E_KEYCLOAK_PASSWORD=$'sre-pass\nsecond-line\n' LIVE_E2E_SRE_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture
   EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e-apifrontend-secret&username=sre-user&password=sre-pass%0Asecond-line%0A'
-  run_case "newline-bearing password (embedded + trailing)" 0 "holds all 13 consumed tool grants" \
+  run_case "newline-bearing password (embedded + trailing)" 0 "holds all ${TOOL_COUNT} consumed tool grants" \
     --stdin "$EXPECTED_STDIN_BODY" -- \
     CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=allow KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
   SRE_ENV=(LIVE_E2E_KEYCLOAK_USERNAME="sre-user" LIVE_E2E_KEYCLOAK_PASSWORD='sre-pass-123!' LIVE_E2E_SRE_CLIENT_SECRET='e2e+secret&')  # pre-commit:allow-sensitive — encode probe, not a real secret
   EXPECTED_STDIN_BODY='grant_type=password&client_id=kubernaut-apifrontend&client_secret=e2e%2Bsecret%26&username=sre-user&password=sre-pass-123%21'
-  run_case "special-char client secret (stdin encode)" 0 "holds all 13 consumed tool grants" \
+  run_case "special-char client secret (stdin encode)" 0 "holds all ${TOOL_COUNT} consumed tool grants" \
     --stdin "$EXPECTED_STDIN_BODY" -- \
     CURL_MODE=serve CURL_BODY="$(token_body "$JWT_OK")" CURL_CODE=200 KCTL_SAR=allow KCTL_EXPECT_TOKEN="$JWT_OK" -- "${ARGS[@]}"
   SRE_ENV=(LIVE_E2E_KEYCLOAK_USERNAME="sre-user" LIVE_E2E_KEYCLOAK_PASSWORD='sre-pass-123!' LIVE_E2E_SRE_CLIENT_SECRET='e2e-apifrontend-secret')  # pre-commit:allow-sensitive — e2e dummy pinned in the upstream realm fixture

@@ -29,21 +29,6 @@ usage() { awk 'NR>1 { if ($0 ~ /^set -/) exit; sub(/^# ?/, ""); print }' "$0"; e
 
 need_value() { [[ $# -ge 2 ]] || { echo "$1 needs a value" >&2; usage; }; }
 
-HUB_KUBECONFIG="" KEYCLOAK_URL=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --hub-kubeconfig) need_value "$@"; HUB_KUBECONFIG="$2"; shift 2 ;;
-    --keycloak-url) need_value "$@"; KEYCLOAK_URL="$2"; shift 2 ;;
-    *) echo "unknown arg: $1" >&2; usage ;;
-  esac
-done
-[[ -n "${HUB_KUBECONFIG}" && -n "${KEYCLOAK_URL}" ]] || usage
-# Credentials are env-borne; missing or empty is a usage failure.
-SRE_USERNAME="${LIVE_E2E_KEYCLOAK_USERNAME:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
-SRE_PASSWORD="${LIVE_E2E_KEYCLOAK_PASSWORD:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
-SRE_CLIENT_SECRET="${LIVE_E2E_SRE_CLIENT_SECRET:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
-[[ -n "${SRE_USERNAME}" && -n "${SRE_PASSWORD}" && -n "${SRE_CLIENT_SECRET}" ]] || usage
-
 # Every tool the live suite consumes as the sre persona; a spec consuming a
 # NEW sre-session tool must add it here. Harness-setup SAR-verifies the
 # cluster-reader / remediation-case-reader / execution-reader tools, so they
@@ -63,6 +48,30 @@ REQUIRED_TOOLS=(
   kubernaut_watch
   kubernaut_get_audit_trail
 )
+
+# --list-tools prints the consumed-tool list one per line (the harnesses
+# derive their seeding and counts from this — no duplicated list to drift).
+if [[ "${1:-}" == "--list-tools" ]]; then
+  printf '%s\n' "${REQUIRED_TOOLS[@]}"
+  exit 0
+fi
+
+
+HUB_KUBECONFIG="" KEYCLOAK_URL=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --hub-kubeconfig) need_value "$@"; HUB_KUBECONFIG="$2"; shift 2 ;;
+    --keycloak-url) need_value "$@"; KEYCLOAK_URL="$2"; shift 2 ;;
+    *) echo "unknown arg: $1" >&2; usage ;;
+  esac
+done
+[[ -n "${HUB_KUBECONFIG}" && -n "${KEYCLOAK_URL}" ]] || usage
+
+# Credentials are env-borne; missing or empty is a usage failure.
+SRE_USERNAME="${LIVE_E2E_KEYCLOAK_USERNAME:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
+SRE_PASSWORD="${LIVE_E2E_KEYCLOAK_PASSWORD:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
+SRE_CLIENT_SECRET="${LIVE_E2E_SRE_CLIENT_SECRET:-}"  # pre-commit:allow-sensitive — env var name only, no secret value
+[[ -n "${SRE_USERNAME}" && -n "${SRE_PASSWORD}" && -n "${SRE_CLIENT_SECRET}" ]] || usage
 
 # 1. Token from the realm's token endpoint, pinned to the loopback mapping.
 REALM_URL="${KEYCLOAK_URL%/}"
