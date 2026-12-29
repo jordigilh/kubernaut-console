@@ -3155,6 +3155,53 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
   });
 
+  // The FALLBACK horn of the token-uid conflation, pinned as a conscious
+  // residual (DD R5): when the token's read observed NO uid (a uid-less or
+  // absent marker) and a fresh uid mints before dispatch, the fallback
+  // targets the minted uid — the denial cannot distinguish it from a stale
+  // one. The late prior-round resolution then stamps via the name-only
+  // fallback and the card resolves. The OPPOSITE horn (a genuinely stale
+  // mint MUST clear — UT-CONSOLE-494-004) is client-indistinguishable;
+  // causal separation closes with the #495 DTO identity.
+  // Control objectives: AC-12, SOC2 CC6.1.
+  it("UT-CONSOLE-494-009: a uid-less token read falls back to the minted uid at the denial — the two-horn residual, pinned", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-l",
+      artifactsByTurn: { 1: [{ name: "rar-l", confidence: 0.9, confidenceLevel: "High", reason: "Legacy uid-less arming", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+      approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1 serves the token against a UID-LESS marker.
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // A fresh uid-2 mints BEFORE the operator clicks.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-l", rarUid: "uid-2", confidence: 0.9, confidenceLevel: "High", reason: "Pre-dispatch mint", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+
+    // The dispatch (uid-less token) gets a binding denial — the fallback
+    // targets the minted uid-2 (the residual: it cannot prove freshness).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+
+    // The late prior-round resolution stamps via the name-only fallback —
+    // the pinned residual outcome (a future flip of the horn must change
+    // this cell CONSCIOUSLY).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-l", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
   // A SAME-TOKEN re-arm — the card's
   // name:reviewToken key is unchanged, so the prior-round card INSTANCE
   // survives into the re-arm. The stale round's success must RELEASE the
