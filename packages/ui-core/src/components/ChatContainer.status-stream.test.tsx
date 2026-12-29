@@ -2849,7 +2849,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       statusOpts!.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-c" });
       await drainMicrotasks(2);
     });
-    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
 
     // The fresh round's SSE approval_request artifact arriving AFTER the
     // status read is the redundant channel: the marker is uid-less (the

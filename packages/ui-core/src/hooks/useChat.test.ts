@@ -2807,6 +2807,28 @@ describe("useChat", () => {
       await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-legacy-res", rarUid: "", decision: "Rejected", decidedBy: "reviewer@acme.com" })); });
       expect(marker().approvalResolution?.decision).toBe("Rejected");
     });
+
+    // A TRUTHY NON-STRING rarUid (malformed wire shape) is normalized away
+    // at both handlers (the wire-string convention) — it never reaches the
+    // marker, so the fresh round's own uid-carrying resolution stamps via
+    // the name-only fallback instead of abstaining against a garbage uid
+    // forever. Control objectives: AC-12, SOC2 CC6.1.
+    it("UT-CONSOLE-CHAT-071: a non-string rarUid is normalized away — the marker never carries a garbage uid", async () => {
+      vi.useRealTimers();
+      const { emit, marker } = await wireCapturedApprovalStream("rar-nonstring");
+
+      // The request event's rarUid is a number: normalized to undefined at
+      // the marker write — the declared string type holds at runtime.
+      await act(async () => { emit(approvalTextEvent("approval_request", { name: "rar-nonstring", rarUid: 123, confidence: 0.9, confidenceLevel: "High", reason: "Malformed uid", requiredBy: new Date(Date.now() + 300_000).toISOString() })); });
+      await waitFor(() => { expect(marker()).toBeDefined(); });
+      expect(marker().rarUid).toBeUndefined();
+
+      // The fresh round's own resolution then stamps via the name-only
+      // fallback — a garbage uid never wedges the marker PENDING forever.
+      await act(async () => { emit(approvalTextEvent("approval_request_resolved", { name: "rar-nonstring", rarUid: "uid-3", decision: "Approved", decidedBy: "reviewer@acme.com" })); });
+      expect(marker().approvalResolution?.decision).toBe("Approved");
+      expect(marker().rarUid).toBeUndefined();
+    });
   });
 
   // kubernaut-console#90 (F-12): shape-validation guards for

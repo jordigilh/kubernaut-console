@@ -19,6 +19,7 @@ import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, ty
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
 import { liveRarApprovalRef, type ApprovalRefMarker } from "../lib/approval-ref";
+import { asNullableString } from "../lib/wire-string";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
 import {
   FOLLOWUP_MAX_QUESTION_BYTES,
@@ -171,9 +172,10 @@ export interface ApprovalResolution {
 // The full card shape is validated deliberately (the plan of record
 // keeps shape validation), even though the marker write consumes only
 // the name and rarUid; optional fields are left unchecked, matching the
-// interfaces above. A malformed rarUid degrades safely and never keys a
-// wrong stamp: falsy (empty string) falls to the name-only fallback;
-// a truthy non-string never string-equals a marker uid, so it abstains.
+// interfaces above. rarUid is normalized per handler via the wire
+// family's asNullableString (the #499 convention): a malformed value —
+// empty string or non-string — never reaches the marker, so the field's
+// declared type holds at runtime and comparisons key on real strings.
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
   return (
@@ -1932,6 +1934,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // already converged a marker for this RAR (it can append its own
           // `approval-<rar>` message before this SSE artifact lands), the
           // artifact must not stamp a SECOND one.
+          const rarUid = asNullableString(parsed.rarUid) ?? undefined;
           setMessages((prev) => {
             // The dedup is TURN-SCOPED (the current turn is at/after the
             // last user message): only a marker the CURRENT turn already
@@ -1942,7 +1945,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             const lastUserIdx = prev.findLastIndex((m) => m.role === "user");
             const sameRoundInTurn = prev.some((m, i) => i >= lastUserIdx
               && m.approvalRef?.ref === parsed.name
-              && isSameApprovalRound(m.rarUid, parsed.rarUid));
+              && isSameApprovalRound(m.rarUid, rarUid));
             if (sameRoundInTurn) return prev;
             return prev.map((m) => (m.id === target.agentMsgId
               // CR #6 sibling: writing this RAR's marker drops any prior
@@ -1950,7 +1953,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               // absent or different — never this RAR's preserved pair).
               // rarUid is set-or-clear — the spread would keep a prior
               // round's/RAR's stale uid under the fresh marker.
-              ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: undefined, rarUid: parsed.rarUid }
+              ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: undefined, rarUid }
               : m));
           });
         } catch {
@@ -1981,6 +1984,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // both show it and the card stops offering decisions on a decided
           // request. Falls back to the active agent message when no marker
           // exists yet (the pre-split behavior).
+          const rarUid = asNullableString(parsed.rarUid) ?? undefined;
           setMessages((prev) => {
             // findLastIndex (newest) matches sideCardResolution's findLast:
             // a re-armed RAR converges onto the current turn's marker.
@@ -1992,7 +1996,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // name-only fallback.
             const idx = prev.findLastIndex((m) => m.approvalRef?.ref === parsed.name);
             if (idx !== -1) {
-              if (!isSameApprovalRound(prev[idx].rarUid, parsed.rarUid)) return prev;
+              if (!isSameApprovalRound(prev[idx].rarUid, rarUid)) return prev;
               // The stamp never BACK-FILLS the marker's uid: an uid-less
               // marker's identity is unknown, and fabricating one would make
               // the NEXT round's own resolution abstain against it —
@@ -2006,7 +2010,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // on the turn message while the marker later lands elsewhere —
             // the ref+resolution same-message match (sideCardResolution,
             // AgentBubble) never converges. rarUid is set-or-clear.
-            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: parsed, rarUid: parsed.rarUid } : m));
+            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: parsed, rarUid } : m));
           });
         } catch {
           // Non-JSON approval_request_resolved payload
