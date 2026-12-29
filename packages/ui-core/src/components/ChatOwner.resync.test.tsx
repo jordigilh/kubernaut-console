@@ -6,6 +6,7 @@ import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
 import { deriveChatHistoryKeys, CHAT_HISTORY_MAX_BYTES, CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED, type ChatHistoryScope } from "../lib/chat-history-store";
 import { jsonResponse, settleResync, expectedReadUrl, seedRawSnapshot, installScrollStubs, restoreScrollStubs, transcriptRouteStub } from "../lib/resync-test-utils";
+import { CONVERSATION_ID_SLOT } from "../lib/page-chat-session";
 import { TRANSCRIPT_API_VERSION, TRANSCRIPT_KIND, TAIL_DEFAULT, SESSION_EVENTS_PATH } from "../console/session-transcript-read";
 import { RESYNC_TAIL_RETRY, RESYNC_WALK_MAX_PAGES } from "../hooks/useChat";
 
@@ -1719,4 +1720,55 @@ it("IT-CONSOLE-466-008d: a refused flush (the snapshot write throws mid-save) se
   setItemSpy.mockRestore();
   expect(screen.queryByText("Recorded progress incomplete")).not.toBeInTheDocument(); // the gate suppressed the sync
   expect((await readRawPersistedSnapshot()).historyIncomplete).toBeUndefined(); // nothing at rest
+}, 20000);
+
+it("IT-CONSOLE-466-008c: a fresh owner's bridge-stamped stream trim persists the marker with NO restore — the N2 input rule end-to-end", async () => {
+  // No seeded snapshot: this owner restores NOTHING (the conversation slot
+  // alone is seeded — the pane mounts a live conversation with NO persisted
+  // history), so the no-restore branch of the marker input rule is live.
+  // The live stream STAMPS bridge pairs (metadata.message_id +
+  // status.timestamp — the EventBridge contract), and three oversized
+  // stamped agent turns push the transcript past the byte cap: the
+  // post-stream message-change save trims a COMPLETE pair, and the
+  // explicitly-set marker must persist through the no-restore branch
+  // (the omit-carry would drop it — the N2 defect).
+  //
+  // The harness's owner provider binds its store to a GENERATED
+  // conversation id while the hook's context id comes from the session
+  // slot, and the written drawer is transient at test end — so the
+  // discriminator captures the SAVE'S OWN OUTPUT through a setItem spy:
+  // the persisted value itself must carry the marker (the store-atomic
+  // persist through the no-restore branch), alongside the live note.
+  sessionStorage.setItem(CONVERSATION_ID_SLOT, CONVERSATION);
+  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: /type your message/i })).toBeInTheDocument());
+  const written: Array<{ key: string; value: string }> = [];
+  const origSet = localStorage.setItem.bind(localStorage);
+  const spy = vi.spyOn(localStorage, "setItem").mockImplementation((k, v) => { written.push({ key: String(k), value: String(v) }); origSet(k, v); });
+  for (let i = 0; i < 3; i++) {
+    vi.mocked(streamA2A).mockImplementationOnce(async (_request, options) => {
+      options.onEvent({ kind: "status-update", taskId: `t-n2-${i}`, contextId: CONVERSATION, status: { state: "working", timestamp: `2026-12-21T09:3${i}:00Z`, message: { role: "agent", parts: [{ kind: "text", text: "stamped turn" }] } }, metadata: { type: "reasoning", message_id: `mid-n2-${i}` } });
+      options.onEvent({ kind: "artifact-update", taskId: `t-n2-${i}`, contextId: CONVERSATION, artifact: { artifactId: `a-n2-${i}`, parts: [{ kind: "text", text: "N".repeat(100_000) }] }, lastChunk: true, append: false });
+      options.onComplete();
+    });
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    fireEvent.change(input, { target: { value: `turn ${i}` } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect((screen.getByRole("textbox", { name: /type your message/i }) as HTMLTextAreaElement).value).toBe(""));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 650)); }); // the send throttle
+  }
+  spy.mockRestore();
+  // The trimming save's OWN output carries the marker: the no-restore
+  // branch persisted the explicitly-set true (an omit-carry input would
+  // have written no marker — the N2 defect's observable).
+  const snapshots = written.filter((w) => w.key.includes("history-v2:") && w.value.includes("messages"));
+  expect(snapshots.length).toBeGreaterThan(0);
+  const marked = snapshots.filter((w) => w.value.includes(String.raw`"historyIncomplete":true`));
+  expect(marked.length).toBeGreaterThan(0);
+  // The snapshot's persisted content proves the stamped pairs drove the
+  // trim (the evicted-pair loss), not a vacuous marker.
+  const parsed = JSON.parse(marked[marked.length - 1]!.value) as { messages: Array<{ serverMessageId?: string; text?: string }> };
+  expect(parsed.messages.some((m) => m.serverMessageId !== undefined)).toBe(true); // bridge-stamped pairs
+  // The note renders in the LIVE mount (the consumer synced ref AND state).
+  expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
 }, 20000);
