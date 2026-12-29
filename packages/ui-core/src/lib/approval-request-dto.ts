@@ -13,6 +13,36 @@ function asRecordOrNull(parsed: unknown): Record<string, unknown> | null {
   return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
 }
 
+/**
+ * Normalizes the wire's string-list evidence field: only an array keeps
+ * the field, and only string items survive — a non-string item would
+ * render as a direct JSX child in ApprovalCard's evidence list (#473
+ * sweep, ASVS V5.1).
+ */
+function asEvidenceCollected(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.filter((item): item is string => typeof item === "string");
+  return items.length > 0 ? items : undefined;
+}
+
+/**
+ * Shape-guards the wire's policy evaluation: a missing/non-string
+ * policy name abstains (the whole section), matched rules keep only
+ * string items (each renders as a direct JSX child), and the decision
+ * string normalizes like its siblings (#473 sweep, ASVS V5.1).
+ */
+function asPolicyEvaluation(value: unknown): ApprovalRequest["policyEvaluation"] {
+  const record = asRecordOrNull(value);
+  if (!record) return undefined;
+  const policyName = asNullableString(record.policyName) ?? asNullableString(record.policy_name);
+  if (!policyName) return undefined;
+  return {
+    policyName,
+    matchedRules: asEvidenceCollected(record.matchedRules ?? record.matched_rules) ?? [],
+    decision: asNullableString(record.decision) ?? "",
+  };
+}
+
 /** Extracts the JSON payload of a kubernaut_get_approval_request tool result. */
 export function parseApprovalToolResult(result: unknown): Record<string, unknown> {
   // A success-shaped response may still carry no payload — or a payload that
@@ -45,7 +75,7 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     namespace: (meta?.namespace as string) ?? (data.namespace as string) ?? undefined,
     remediationRequestName: (data.remediationRequestRef as { name?: string })?.name
       ?? (data.remediation_request as string) ?? (data.remediationRequest as string) ?? undefined,
-    confidence: (data.confidence as number) ?? 0,
+    confidence: typeof data.confidence === "number" ? data.confidence : 0,
     confidenceLevel: asNullableString(data.confidence_level) ?? asNullableString(data.confidenceLevel) ?? "Medium",
     reason: asNullableString(data.reason) ?? asNullableString(data.whyApprovalRequired)
       ?? asNullableString(data.why_approval_required) ?? "Workflow execution requires human approval.",
@@ -53,20 +83,21 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     recommendedWorkflow: (data.recommendedWorkflow ?? data.recommended_workflow) as ApprovalRequest["recommendedWorkflow"],
     recommendedActions: (data.recommendedActions ?? data.recommended_actions) as ApprovalRequest["recommendedActions"],
     alternativesConsidered: (data.alternativesConsidered ?? data.alternatives_considered) as ApprovalRequest["alternativesConsidered"],
-    // The string-bearing fields feeding direct JSX children in
-    // ApprovalCard normalize a truthy non-string to the abstain/default
-    // spelling (asNullableString, the wire family's standing convention)
-    // — a blind cast would render the object and throw (#473, ASVS V5.1).
+    // The wire family normalizes untrusted values at the mapping boundary
+    // (#473 sweep, ASVS V5.1): every field a consumer renders, coerces, or
+    // forwards takes its abstain/default spelling on a non-string shape —
+    // a blind cast would pass objects through into typed fields.
     investigationSummary: asNullableString(data.investigationSummary) ?? asNullableString(data.investigation_summary) ?? undefined,
-    evidenceCollected: (data.evidenceCollected ?? data.evidence_collected) as string[] | undefined,
-    policyEvaluation: (data.policyEvaluation ?? data.policy_evaluation) as ApprovalRequest["policyEvaluation"],
-    requiredBy: (data.requiredBy as string) ?? (data.required_by as string) ?? new Date(Date.now() + 300_000).toISOString(),
-    reviewToken: (data.review_token as string) ?? (data.reviewToken as string) ?? undefined,
+    evidenceCollected: asEvidenceCollected(data.evidenceCollected ?? data.evidence_collected),
+    policyEvaluation: asPolicyEvaluation(data.policyEvaluation ?? data.policy_evaluation),
+    requiredBy: asNullableString(data.requiredBy) ?? asNullableString(data.required_by)
+      ?? new Date(Date.now() + 300_000).toISOString(),
+    reviewToken: asNullableString(data.review_token) ?? asNullableString(data.reviewToken) ?? undefined,
     // Empty string is the CRD's stored "no decision" value; normalize THAT
     // spelling to undefined (reports nothing decided — the consumer's
     // abstain path). The tool DTO's "Pending" spelling passes through
     // VERBATIM: the consumer's pending branch keys on it (F1/F2 re-open).
-    decision: ((data.decision as string) || undefined),
-    decidedBy: ((data.decided_by as string) || (data.decidedBy as string) || undefined),
+    decision: asNullableString(data.decision) ?? undefined,
+    decidedBy: asNullableString(data.decided_by) ?? asNullableString(data.decidedBy) ?? undefined,
   };
 }

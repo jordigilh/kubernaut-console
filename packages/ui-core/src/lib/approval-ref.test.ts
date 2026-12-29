@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   approvalRefMarkerFromSessionEventPayload,
@@ -18,12 +18,26 @@ import type { ApprovalListItem } from "./approval-review";
 // EXISTENCE only, never decision attribution (owner-accepted adjacency
 // residual).
 
-// The single-construction-site assertion's source reader (#470).
-function readProductionSource(relative: string): string {
-  return readFileSync(resolve(process.cwd(), relative), "utf8");
+// The single-construction-site assertion's source reader (#470): walks
+// ALL production source (every .ts/.tsx outside tests/stories), so a new
+// stray literal in any file fails the census — not only files remembered
+// when the cell was written.
+function productionSources(dir: string): Array<{ name: string; source: string }> {
+  const out: Array<{ name: string; source: string }> = [];
+  for (const entry of readdirSync(dir)) {
+    const full = resolve(dir, entry);
+    if (statSync(full).isDirectory()) {
+      if (entry === "test") continue;
+      out.push(...productionSources(full));
+    } else if (/\.(ts|tsx)$/.test(entry) && !/\.(test|spec|stories)\./.test(entry)) {
+      out.push({ name: entry, source: readFileSync(full, "utf8") });
+    }
+  }
+  return out;
 }
 
-function listItem(parentRequestId: string | null, id: string): ApprovalListItem {  return {
+function listItem(parentRequestId: string | null, id: string): ApprovalListItem {
+  return {
     id,
     namespace: null,
     parentRequestId,
@@ -105,22 +119,27 @@ describe("liveRarApprovalRef (single construction site, #470)", () => {
     const marker = liveRarApprovalRef("rar-1");
     expect(marker).toEqual({ ref: "rar-1", source: "live-rar" });
     expect(isApprovalRefMarker(marker)).toBe(true);
+    // AS-RECEIVED: whitespace and unusual spellings are PART of the
+    // opaque id, never trimmed or rejected by the factory.
+    const spaced = liveRarApprovalRef(" rar-1 ");
+    expect(spaced).toEqual({ ref: " rar-1 ", source: "live-rar" });
+    expect(isApprovalRefMarker(spaced)).toBe(true);
+    expect(liveRarApprovalRef("")).toEqual({ ref: "", source: "live-rar" });
   });
 
-  it("UT-CONSOLE-470-002: the `source: \"live-rar\"` literal has ONE production construction site — approval-ref.ts; the marker-write consumers carry no inline literal", () => {
+  it("UT-CONSOLE-470-002: the live-rar source literal has ONE production construction site — approval-ref.ts; no other production file constructs it, in any quote spelling", () => {
     // Control objectives: SOC2 CC6.1 — the marker's source-stamping is
     // the trust surface that drives which authoritative read verifies a
     // candidate; a stray inline literal could stamp an unverified source.
     // Pre-refactor receipt: useChat.ts:1918/:1963 and
-    // ChatContainer.tsx:785/:802 constructed the literal inline.
-    const sources: Record<string, string> = {
-      "approval-ref": readProductionSource("src/lib/approval-ref.ts"),
-      "useChat": readProductionSource("src/hooks/useChat.ts"),
-      "ChatContainer": readProductionSource("src/components/ChatContainer.tsx"),
-    };
-    const literal = /source:\s*"live-rar"/;
-    const hits = Object.entries(sources).filter(([, src]) => literal.test(src));
-    expect(hits.map(([name]) => name)).toEqual(["approval-ref"]);
+    // ChatContainer.tsx:785/:802 constructed the literal inline. The
+    // census walks ALL production source (not a remembered file list)
+    // and matches single- and double-quoted spellings.
+    const literal = /source:\s*["'`]\s*live-rar\s*["'`]/;
+    const hits = productionSources(resolve(process.cwd(), "src"))
+      .filter(({ source }) => literal.test(source))
+      .map(({ name }) => name);
+    expect(hits).toEqual(["approval-ref.ts"]);
   });
 });
 

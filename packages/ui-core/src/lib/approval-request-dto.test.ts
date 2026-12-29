@@ -49,6 +49,9 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
       confidence: 87,
       confidenceLevel: "High",
       investigation_summary: "Checked the cluster.",
+      evidenceCollected: ["log-1", "log-2"],
+      policyEvaluation: { policyName: "prod-require-approval", matchedRules: ["rule-1"], decision: "deny" },
+      requiredBy: "2027-01-01T00:00:00Z",
       review_token: "tok-1",
     }, "rar-fallback");
     expect(mapped.name).toBe("rar-meta");
@@ -58,6 +61,62 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(mapped.confidence).toBe(87);
     expect(mapped.confidenceLevel).toBe("High");
     expect(mapped.investigationSummary).toBe("Checked the cluster.");
+    expect(mapped.evidenceCollected).toEqual(["log-1", "log-2"]);
+    expect(mapped.policyEvaluation).toEqual({ policyName: "prod-require-approval", matchedRules: ["rule-1"], decision: "deny" });
+    expect(mapped.requiredBy).toBe("2027-01-01T00:00:00Z");
     expect(mapped.reviewToken).toBe("tok-1");
   });
+
+  it("UT-CONSOLE-473-006 (sweep, evidenceCollected): a non-array abstains; non-string items drop; an all-malformed array abstains — every surviving item renders as a direct JSX child", () => {
+    expect(toApprovalRequest({ evidenceCollected: { evil: 1 } }, "rar-1").evidenceCollected).toBeUndefined();
+    expect(toApprovalRequest({ evidence_collected: "not-an-array" }, "rar-1").evidenceCollected).toBeUndefined();
+    expect(toApprovalRequest({ evidenceCollected: ["log-1", { evil: 1 }, 42] }, "rar-1").evidenceCollected).toEqual(["log-1"]);
+    expect(toApprovalRequest({ evidenceCollected: [{ evil: 1 }] }, "rar-1").evidenceCollected).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-473-007 (sweep, policyEvaluation): a shape that fails the policy-name guard abstains; matched rules keep only string items; the valid shape passes verbatim", () => {
+    expect(toApprovalRequest({ policyEvaluation: { evil: 1 } }, "rar-1").policyEvaluation).toBeUndefined();
+    expect(toApprovalRequest({ policy_evaluation: "not-an-object" }, "rar-1").policyEvaluation).toBeUndefined();
+    expect(toApprovalRequest({ policyEvaluation: { policyName: "" } }, "rar-1").policyEvaluation).toBeUndefined();
+    expect(toApprovalRequest({ policyEvaluation: { policyName: 42, matchedRules: ["r"] } }, "rar-1").policyEvaluation).toBeUndefined();
+    const guarded = toApprovalRequest({ policyEvaluation: { policyName: "prod-require-approval", matchedRules: ["rule-1", 7], decision: 42 } }, "rar-1");
+    expect(guarded.policyEvaluation).toEqual({ policyName: "prod-require-approval", matchedRules: ["rule-1"], decision: "" });
+  });
+
+  it("UT-CONSOLE-473-008 (sweep, token/binding fields): truthy non-string review_token, decision, and decided_by all abstain — the token-binding path takes the missing-binding refresh, never forwards a malformed token", () => {
+    // Control objectives: ASVS V5.1 — reviewToken is forwarded to
+    // kubernaut_approve; a malformed shape must degrade to the abstain
+    // path, never pass through.
+    const mapped = toApprovalRequest({ review_token: { evil: 1 }, decision: ["Approved"], decided_by: 42 }, "rar-1");
+    expect(mapped.reviewToken).toBeUndefined();
+    expect(mapped.decision).toBeUndefined();
+    expect(mapped.decidedBy).toBeUndefined();
+    // Valid strings pass verbatim; the "Pending" spelling survives (the
+    // consumer's pending branch keys on it).
+    const valid = toApprovalRequest({ reviewToken: "tok-1", decision: "Pending", decidedBy: "alice" }, "rar-1");
+    expect(valid.reviewToken).toBe("tok-1");
+    expect(valid.decision).toBe("Pending");
+    expect(valid.decidedBy).toBe("alice");
+    // "" is the CRD's stored "no decision" — abstains for all three.
+    const empty = toApprovalRequest({ review_token: "", decision: "", decided_by: "" }, "rar-1");
+    expect(empty.reviewToken).toBeUndefined();
+    expect(empty.decision).toBeUndefined();
+    expect(empty.decidedBy).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-number confidence takes the 0 default; a non-string or empty requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {
+    expect(toApprovalRequest({ confidence: { evil: 1 } }, "rar-1").confidence).toBe(0);
+    expect(toApprovalRequest({ confidence: "87" }, "rar-1").confidence).toBe(0);
+    expect(toApprovalRequest({ confidence: 0 }, "rar-1").confidence).toBe(0);
+    const badRequired = toApprovalRequest({ requiredBy: { evil: 1 } }, "rar-1");
+    expect(badRequired.requiredBy).toBe(new Date(Date.now() + 300_000).toISOString());
+    expect(toApprovalRequest({ required_by: "" }, "rar-1").requiredBy).toBe(new Date(Date.now() + 300_000).toISOString());
+    expect(toApprovalRequest({ requiredBy: "2027-01-01T00:00:00Z" }, "rar-1").requiredBy).toBe("2027-01-01T00:00:00Z");
+  });
+
+  it("UT-CONSOLE-473-010 (boundary, asNullableString's empty-string spelling): an empty-string investigationSummary abstains like a non-string — the validator's null floor, not just its type check", () => {
+    expect(toApprovalRequest({ investigationSummary: "" }, "rar-1").investigationSummary).toBeUndefined();
+    expect(toApprovalRequest({ investigation_summary: "" }, "rar-1").investigationSummary).toBeUndefined();
+  });
 });
+
