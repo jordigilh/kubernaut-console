@@ -2707,11 +2707,13 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     artifactsByTurn?: Record<number, Array<Record<string, unknown>>>;
     approveError?: { code: number; message: string };
     onApproveError?: () => void;
+    holdRefreshRead?: boolean;
   }) {
     let emit: ((event: unknown) => void) | undefined;
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let sendCount = 0;
     let readSeq = 0;
+    let releaseHeldRead: (() => void) | undefined;
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
@@ -2743,7 +2745,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
-        return Promise.resolve({
+        const read = () => Promise.resolve({
           result: { content: [{ type: "text", text: JSON.stringify({
             name: options.rarName, namespace: "kubernaut-system", review_token: `v${readSeq}:${"aa".repeat(32)}`,
             reason: readSeq === 1 ? "Production approval required" : "Recreated round content",
@@ -2751,6 +2753,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
             required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
           }) }] },
         });
+        // The refresh's re-read is HELD until released — the mid-await
+        // window the pre-await invalidation probe drives.
+        if (options.holdRefreshRead && readSeq > 1) {
+          return new Promise((resolve) => { releaseHeldRead = () => resolve(undefined); }).then(read);
+        }
+        return read();
       }
       if (toolName === "kubernaut_approve" && options.approveError) {
         options.onApproveError?.();
@@ -2766,6 +2774,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       phase: (phase: string) => {
         if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
         statusOpts.onPhaseChange(phase, phase === "AwaitingApproval" ? { approval_request_name: `kubernaut-system/${options.rarName}` } : {});
+      },
+      releaseHeldRead: () => {
+        if (!releaseHeldRead) throw new Error("no held read — holdRefreshRead was never armed or the refresh never started");
+        releaseHeldRead();
       },
     };
   }
@@ -3035,6 +3047,99 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // The denial-proven-stale uid is the one the TOKEN'S READ served, not
+  // the marker's current uid at dispatch: a re-mint landing between the
+  // read and the click is a FRESH identity the invalidation must survive.
+  // Control objectives: AC-12, SOC2 CC6.1.
+  it("UT-CONSOLE-494-007: the invalidation keys on the token's uid — a pre-dispatch re-mint survives, a late prior-round resolution abstains", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-j",
+      artifactsByTurn: { 1: [{ name: "rar-j", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Token round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+      approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1 serves the token under the uid-1 marker.
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // A re-mint lands BEFORE the operator clicks: the marker carries the
+    // fresh round's uid-2 while the card still holds the uid-1 token.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-j", rarUid: "uid-2", confidence: 0.9, confidenceLevel: "High", reason: "Pre-dispatch re-mint", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+
+    // The dispatch (with the uid-1 token) gets a binding denial — the
+    // invalidation keys the TOKEN's uid-1 (a no-op against uid-2).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+
+    // A late PRIOR-round resolution abstains against the surviving uid-2 —
+    // the card stays pending.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-j", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+
+    // The current round's resolution stamps and resolves the card.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-j", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+  });
+
+  // The proven-stale uid is retired BEFORE the refresh wait: a current-
+  // round resolution arriving DURING the await stamps (the marker abstains
+  // nothing), instead of being silently dropped.
+  // Control objectives: AC-12, SOC2 CC6.1.
+  it("UT-CONSOLE-494-008: the invalidation precedes the refresh wait — a mid-await current-round resolution stamps", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-k",
+      artifactsByTurn: { 1: [{ name: "rar-k", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Token round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+      approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
+      holdRefreshRead: true,
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The dispatch gets a binding denial; the refresh's re-read is HELD —
+    // the marker's stale uid-1 is already retired when the wait starts.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // The current round's resolution arrives MID-AWAIT: the marker is
+    // uid-less (the pre-await invalidation cleared uid-1) — it stamps via
+    // the name-only fallback instead of abstaining.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-k", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+
+    // Release the held re-read — the refresh completes without disturbing
+    // the stamped resolution.
+    await act(async () => {
+      h.releaseHeldRead();
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
   });
 
   // A SAME-TOKEN re-arm — the card's

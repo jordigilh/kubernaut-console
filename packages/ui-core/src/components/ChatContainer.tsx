@@ -618,6 +618,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // the last read — the read-time clear keys on either the last-read
   // snapshot OR this boundary capture.
   const markerUidAtPhaseExitRef = useRef<Map<string, string>>(new Map());
+  // The marker uid the read OBSERVED when it cached the review token — the
+  // identity the TOKEN's binding represents. A binding denial proves THAT
+  // uid stale, which can differ from the marker's CURRENT uid when a
+  // re-mint landed between the read and the dispatch: the invalidation
+  // keys on this, never on the newest marker uid at dispatch.
+  const approvalTokenRoundUidRef = useRef<Record<string, string | undefined>>({});
   // Bumped whenever the RR renders outside AwaitingApproval with a DEFINED
   // phase — a monotonic boundary signal, not a one-per-transition counter.
   // The undefined phase (rrId reset / stream teardown) is EXCLUDED: it
@@ -653,6 +659,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalRoundByRarRef.current = {};
       markerUidAtReadRef.current = {};
       markerUidAtPhaseExitRef.current = new Map();
+      approvalTokenRoundUidRef.current = {};
       // The new conversation owes no side card.
       setSideCardApproval(null);
       setSideCardApprovalRound(null);
@@ -906,12 +913,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // binding the reviewer saw.
       if (approvalData.reviewToken) {
         approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+        // The token binds the content the reviewer saw at THIS read —
+        // record the marker uid it was served under (the denial-branch
+        // invalidation keys on it, not on the marker's later uid).
+        approvalTokenRoundUidRef.current[approvalData.name] = preReadMarkerUid;
       } else {
         // A token-less replacement read invalidates the cached binding — a
         // later decision must take the missing-binding refresh path, never
         // send a stale token bound to different card content (every
         // decision uses the server-issued token for the displayed content).
         delete approvalReviewTokensRef.current[approvalData.name];
+        delete approvalTokenRoundUidRef.current[approvalData.name];
       }
       setSideCardApproval(approvalData);
       setSideCardApprovalRound({ name: approvalData.name, round: approvalRoundByRarRef.current[approvalData.name] ?? 0 });
@@ -1638,6 +1650,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // Key the cache on the read's canonical name: the decision handler
       // receives the card's name, which is the name this read returned.
       approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+      // The token binds the content THIS refresh read — record the marker
+      // uid it was served under (same contract as the status-path cache).
+      approvalTokenRoundUidRef.current[approvalData.name] = messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.rarUid;
       // Fresh-read precedence: the refresh is a read landing too —
       // freeze the marker resolution it supersedes.
       freezeReadObservedResolution(approvalData.name);
@@ -1818,7 +1833,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // round's identity and survives the denial invalidation.
       const dispatchedMarker = messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName);
       const dispatchedMarkerId = dispatchedMarker?.id;
-      const dispatchedMarkerUid = dispatchedMarker?.rarUid;
+      // The denial-proven-stale uid is the one the TOKEN's read served
+      // (a re-mint between the read and this dispatch makes the marker's
+      // CURRENT uid a DIFFERENT, fresh identity that must survive the
+      // invalidation). Falls back to the marker's current uid when the
+      // token's read never observed one (the marker postdates the read).
+      const provenStaleUid = approvalTokenRoundUidRef.current[rarName] ?? dispatchedMarker?.rarUid;
       const res = await callMcpTool("kubernaut_approve", {
         rar_name: rarName,
         decision,
@@ -1863,7 +1883,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
             // so the drifted transcript's fresh round does not abstain
             // against it (the same-investigation branch's reasoning).
             delete approvalReviewTokensRef.current[rarName];
-            invalidateStaleMarkerUid(rarName, dispatchedMarkerUid);
+            invalidateStaleMarkerUid(rarName, provenStaleUid);
             stripCardBindingToken(rarName);
           }
           return (provablyPreExecution || bindingDenial) ? false : undefined;
@@ -1873,6 +1893,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // stale binding and re-read so the next decision binds to the
           // current reviewed content, instead of dead-ending on the raw error.
           delete approvalReviewTokensRef.current[rarName];
+          // Retire the proven-stale uid BEFORE the refresh wait: during the
+          // await the marker would otherwise abstain the current round's
+          // own resolution arriving in that window. The proven-uid re-guard
+          // keeps a re-mint landing in between alive; RAR-scoped like the
+          // drift branch (a foreign transcript no-ops the guard).
+          invalidateStaleMarkerUid(rarName, provenStaleUid);
           const refreshed = await refreshApprovalBinding(rarName, conversationGeneration, stillSameInvestigation);
           // 4981715923: strip the CARD token before the fence — a failed
           // re-read leaves the card holding the rejected token; the strip
@@ -1887,14 +1913,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // suppressed; the re-read either replaced the card or stripped
           // its stale token).
           if (!stillSameInvestigation()) return false;
-          // The denial ALREADY proved the server round moved — retire the
-          // marker's DISPATCHED uid (a re-mint during the flight is the
-          // current round's and survives) regardless of the refresh
-          // outcome (a failed re-read must not leave the stale uid
-          // abstaining the current round's own resolution). FENCED: a
-          // newer investigation's transcript never receives this
-          // invalidation.
-          invalidateStaleMarkerUid(rarName, dispatchedMarkerUid);
           // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
           // R2): the not-landed baseline is the DISPATCH-TIME round (a
           // branch-entry capture would absorb a bump landing during the
