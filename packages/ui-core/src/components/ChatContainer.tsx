@@ -830,16 +830,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // current round's identity and stays.
           if (prev[idx].approvalRef?.ref === approvalData.name) {
             // The identity owner is the NEWEST name-matched marker — the
-            // same lookup the snapshot, the capture, and the invalidation
-            // use; the rrId-preferred idx only gates the suppress/converge
-            // decision above and can point at an older same-name marker
-            // (multi-turn re-arm lineage).
+            // same predicate the snapshot, the capture, and the
+            // invalidation use; the rrId-preferred idx only gates the
+            // suppress/converge decision above. A name-matched marker
+            // exists (idx is one), so the owner lookup always hits.
             const ownerIdx = prev.findLastIndex((m) => m.approvalRef?.ref === approvalData.name);
-            const owner = ownerIdx !== -1 ? prev[ownerIdx] : prev[idx];
-            const markerUid = owner.rarUid;
-            if (markerUid === undefined || markerUid !== preReadMarkerUid || !clearStaleMarkerUid) return prev;
+            const owner = prev[ownerIdx];
+            if (owner.rarUid !== preReadMarkerUid || !clearStaleMarkerUid) return prev;
             const keep = [...prev];
-            keep[ownerIdx !== -1 ? ownerIdx : idx] = { ...owner, rarUid: undefined };
+            keep[ownerIdx] = { ...owner, rarUid: undefined };
             return keep;
           }
           const updated = [...prev];
