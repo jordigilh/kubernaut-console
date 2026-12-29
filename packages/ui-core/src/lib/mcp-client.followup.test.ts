@@ -705,6 +705,14 @@ describe("Grounded round-9: parseFollowupQueryResult — boundary and near-miss 
     expect(parseFollowupQueryResult(textResult({ refused: true, refusal_reason: "" }))).toMatchObject({ refused: true, refusalReason: "" });
   });
 
+  // UT-CONSOLE-480-004 (preemption charter): whitespace-only reasons are
+  // server-owned TEXT, not the "" anomaly class (#415 §1 'Deliberately out
+  // of scope': compared as received, never trimmed) — preserved verbatim,
+  // never trimmed into the empty-anomaly arm.
+  it("UT-CONSOLE-480-004: preserves a whitespace-only refusal_reason as text (never trimmed, never the \"\" anomaly)", () => {
+    expect(parseFollowupQueryResult(textResult({ refused: true, refusal_reason: " " }))).toMatchObject({ refused: true, refusalReason: " " });
+  });
+
   it("rejects the near-misses as malformed (undefined), pinning each boundary", () => {
     // refused as a non-boolean ("yes") — silently loses the refusal; the
     // parser must fail closed to malformed, never half-accept.
