@@ -131,10 +131,10 @@ async function attemptSubscription(
     (parsed) => {
       if (!(options.isCurrent?.() ?? true)) return "stale";
       if (parsed.error) {
-        // #497 (round-5 hazard sweep — the WHOLE envelope at this choke
-        // point, not just the field a finding named): message and code are
-        // untrusted wire payload; the cast types say so, the guards enforce
-        // it. A non-finite or non-numeric code abstains to undefined (never
+        // #497: the WHOLE error envelope at this choke point, not just the
+        // field a finding named: message and code are untrusted wire
+        // payload; the cast types say so, the guards enforce it. A
+        // non-finite or non-numeric code abstains to undefined (never
         // misrouting not_found, never surfacing NaN or a coerced object).
         const err = parsed.error as { code: unknown; message: unknown };
         const msg = asNullableString(err.message) ?? "";

@@ -197,7 +197,9 @@ describe("PhaseIndicator", () => {
     expect(sub.textContent).not.toContain("[object Object]");
   });
 
-  it("UT-CONSOLE-497-006b: a valid ea_phase with non-string deadline and started_at renders the elapsed fallback, exercising the normalized date paths", async () => {
+  it("UT-CONSOLE-497-006b: a valid ea_phase with non-string deadline and started_at renders the elapsed fallback", () => {
+    // The abstained deadline skips the parse path entirely — the fallback
+    // is the elapsed string, never a coerced "[object Object]".
     render(
       <PhaseIndicator
         phase="verifying"
@@ -211,5 +213,25 @@ describe("PhaseIndicator", () => {
     );
     act(() => { vi.advanceTimersByTime(2000); });
     expect(screen.getByTestId("phase-substatus")).toHaveTextContent("Stabilizing · 2s");
+  });
+
+  it("UT-CONSOLE-497-006c: a valid deadline with a non-string started_at keeps the elapsed fallback (the normalized parse path)", () => {
+    // With a valid deadline the parse path RUNS: the abstained started_at
+    // cannot produce a start instant, so the window total stays undefined
+    // and the fallback renders — never NaN.
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: "Stabilizing",
+          stabilization_deadline: new Date(Date.now() + 90000).toISOString(),
+          started_at: { bad: 1 },
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByTestId("phase-substatus")).toHaveTextContent("Stabilizing · 2s");
+    expect(screen.getByTestId("phase-substatus").textContent).not.toContain("NaN");
   });
 });

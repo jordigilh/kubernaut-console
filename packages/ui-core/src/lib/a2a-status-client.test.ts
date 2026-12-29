@@ -476,7 +476,7 @@ describe("subscribeRRStatus", () => {
   });
 
   it("UT-CONSOLE-STATUS-497-002: a non-numeric error code abstains to undefined — not_found never misroutes, no coerced code surfaces", async () => {
-    // #497 round-5 hazard sweep: the whole envelope, not just the field a
+    // #497: the whole envelope, not just the field a
     // finding named. code: {bad:1} previously flowed into StatusStreamError
     // unchecked; now it abstains.
     const onError = vi.fn();
