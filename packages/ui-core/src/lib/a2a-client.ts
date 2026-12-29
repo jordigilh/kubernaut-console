@@ -216,7 +216,7 @@ async function attemptStream(
         if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
           return handleAuthenticationRejection(options, msg || detail || "Authentication required");
         }
-        const isTransient = /execution.*in progress|task.*in progress/i.test(msg + detail);
+        const isTransient = /execution.*in progress|task.*in progress/i.test(`${msg} ${detail}`);
         if (isTransient) {
           return "retryable";
         }

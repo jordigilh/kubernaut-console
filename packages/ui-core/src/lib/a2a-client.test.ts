@@ -908,6 +908,21 @@ describe("streamA2A error-detail wire string (#497)", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it("UT-CONSOLE-497-005j: a valid non-empty envelope message passes through to the surfaced Error verbatim", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "the workflow failed mid-flight" },
+    })]));
+    await streamA2A(buildStreamRequest("gate-msg-passthrough"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toBe("the workflow failed mid-flight");
+  });
+
   it("UT-CONSOLE-497-005e: a truthy non-string error message abstains — the fatal Error carries the standing fallback, no fence", async () => {
     // Pre-fix the message object template-coerced into the probe strings;
     // the abstain spelling surfaces the same fallback the malformed-

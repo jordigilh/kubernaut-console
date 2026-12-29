@@ -610,6 +610,24 @@ describe("subscribeRRStatus", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it("UT-CONSOLE-STATUS-497-009: the nested data.error detail feeds the auth probe with a separator, mirroring the streamA2A twin", async () => {
+    // Empty envelope message + the keyword ONLY in the detail: the fence
+    // fires and the surfaced error carries the detail (never empty).
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        error: { code: -32002, message: "", data: { error: "authentication required" } },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, onAuthenticationRequired, maxRetries: 0 });
+
+    expect(onAuthenticationRequired).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("UT-CONSOLE-STATUS-497-006: malformed code shapes reachable on the JSON wire abstain to undefined", async () => {
     // JSON cannot carry NaN/Infinity (they serialize to null) — the
     // reachable malformed shapes are null and the string spellings; the

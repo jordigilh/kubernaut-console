@@ -251,4 +251,25 @@ describe("PhaseIndicator", () => {
     expect(sub).toHaveTextContent("2s");
     expect(sub.textContent).not.toContain("Stabilizing");
   });
+
+  it("UT-CONSOLE-497-006e: numeric deadline/started_at abstain — the elapsed-only form, never the windowed form", () => {
+    // Discriminating vs the old blind cast: `new Date(1750000000000)` was
+    // a VALID parse, so the old code computed a windowed total and
+    // rendered 'ea · elapsed / total'; the abstain renders elapsed-only.
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: "Stabilizing",
+          stabilization_deadline: 1750000000000,
+          started_at: 1750000000000,
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    const sub = screen.getByTestId("phase-substatus");
+    expect(sub).toHaveTextContent("Stabilizing · 2s");
+    expect(sub.textContent).not.toMatch(/\/\s*\d/);
+  });
 });

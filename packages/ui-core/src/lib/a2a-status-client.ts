@@ -130,25 +130,32 @@ async function attemptSubscription(
     response.body!,
     (parsed) => {
       if (!(options.isCurrent?.() ?? true)) return "stale";
-      // A scalar/null JSON frame is not this contract — skip it, never
-      // throw on property access (the streamA2A sibling validates its
-      // envelope; this choke point now does too).
+      // A scalar/null JSON frame is not this contract — SKIP it silently,
+      // matching the unknown-frame default below (the status stream is a
+      // long-lived subscription; one bad frame never kills the
+      // connection). The streamA2A sibling FATALS on malformed envelopes
+      // — its single-response contract; this one deliberately differs.
       if (!isRecord(parsed)) return "continue";
       if (parsed.error) {
         // #497: the WHOLE error envelope at this choke point, not just the
-        // field a finding named: message and code are untrusted wire
-        // payload; the cast types say so, the guards enforce it. A
-        // non-finite or non-numeric code abstains to undefined (never
-        // misrouting not_found, never surfacing NaN or a coerced object).
-        const err = parsed.error as { code: unknown; message: unknown };
+        // field a finding named: message, code, and the nested data.error
+        // detail are untrusted wire payload; the cast types say so, the
+        // guards enforce it. A non-finite or non-numeric code abstains to
+        // undefined (never misrouting not_found, never surfacing NaN or a
+        // coerced object). The detail feeds the auth probe with a
+        // separator, exactly as the streamA2A sibling spells it.
+        const err = parsed.error as { code: unknown; message: unknown; data?: unknown };
         const msg = asNullableString(err.message) ?? "";
         const code = typeof err.code === "number" && Number.isFinite(err.code) ? err.code : undefined;
-        if (isAuthenticationRejectionMessage(msg)) {
-          // The match itself requires a keyword in msg, so msg is
-          // non-empty here — no fallback arm needed.
+        const data = isRecord(err.data) ? err.data : undefined;
+        const detail = asNullableString(data?.error) ?? "";
+        if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
+          // The match can come from EITHER msg or the detail — mirror the
+          // streamA2A twin's fallback chain so the surfaced error is never
+          // empty.
           return handleAuthenticationRejection(
             options,
-            new StatusStreamError(msg, code),
+            new StatusStreamError(msg || detail || "Authentication required", code),
           );
         }
         if (code === RR_NOT_FOUND_CODE) {
