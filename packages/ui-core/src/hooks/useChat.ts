@@ -636,7 +636,9 @@ function rekeyStoreAfterRotation(
           // (Empty-conversation case: no successor save — per the
           // directive, A is NOT removed; the TTL sweep covers the stale
           // key, and reload recovering the pre-terminal transcript is the
-          // honest recoverability.)
+          // honest recoverability. The predecessor's gap state is not
+          // carried either — there is no successor save to carry it into;
+          // a peer's protection stays at rest in A.)
         } else {
           store.resumeFromRekey(rotationEpoch);
         }
@@ -2851,7 +2853,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // nothing merges (no duplicate hazard), and the next mount's
           // read covers the send's recorded content; claiming "caught up"
           // for the pre-send window is the honest zero-delta verdict for
-          // the snapshot as it stood at fire time.
+          // the snapshot as it stood at fire time. The round-8 retire
+          // shares this grounding: a completed send adds content but
+          // never resurrects the gap the empty read proved absent.
           // Round 8 (review 943ce0f0): a complete EMPTY read proves nothing
           // exists at or after the floor — the gap resolved, so a retained
           // checkpoint (exact, conservative, or the pre-change sentinel)

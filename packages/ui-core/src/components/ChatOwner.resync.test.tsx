@@ -1362,8 +1362,11 @@ it("IT-CONSOLE-466-008b: the pagehide flush's trim persists the marker in its FI
 
 it("IT-CONSOLE-466-009: the capped-gap checkpoint — the finding's own shape: capped exit records the withheld boundary; a floor past it converts; the checkpoint retires", async () => {
   // 190 restored (floor 09:03:09), 30 unknown at 10:00 on a truncated page:
-  // budget 9 withholds 21; the checkpoint is the EARLIEST withheld time
-  // (10:00:00), and NO marker is set (the gap stays re-fetchable).
+  // budget 9 withholds 21; the walk stopped TRUNCATED with un-walked pages
+  // below, so the checkpoint is the CONSERVATIVE old floor (see the
+  // assertion below — never the fetched withheld boundary), and NO marker
+  // is set (the withheld gap stays re-fetchable at the preserved floor
+  // until a stamp passes it).
   await seedCappedTailScenario(CHAT_HISTORY_MAX_MESSAGES - 10, 30, "cgap");
   const first = render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
   await waitFor(() => expect(screen.getByText("cgap tail turn 29")).toBeInTheDocument());
@@ -1455,7 +1458,7 @@ it("IT-CONSOLE-466-009e: a COMPLETED walk's capped exit keeps the EXACT fetched 
   await settleResync();
   const rawB = await readRawPersistedSnapshot();
   expect(rawB.historyIncomplete).toBeUndefined(); // no burial: the stamp sits below every withheld event
-  expect(rawB.cappedGapFloor).toBeUndefined(); // the empty COMPLETE read proves nothing exists at/after 09:30 — the gap resolved, the checkpoint retired
+  expect(rawB.cappedGapFloor).toBeUndefined(); // the empty COMPLETE read proves nothing exists at or after its floor — the gap resolved, the checkpoint retired
   // The retirement's consequence: with the checkpoint gone, a later live
   // stamp above the old boundary converts nothing — a sticky marker
   // requires a real burial.
@@ -1649,7 +1652,7 @@ it("IT-CONSOLE-466-013c: a pre-change COMPLETED walk's capped exit keeps the EXA
   await settleResync();
   const rawB = await readRawPersistedSnapshot();
   expect(rawB.historyIncomplete).toBeUndefined(); // no burial: the stamp sits below every withheld event
-  expect(rawB.cappedGapFloor).toBeUndefined(); // the empty COMPLETE read proves nothing exists at/after 09:30 — the gap resolved, the checkpoint retired
+  expect(rawB.cappedGapFloor).toBeUndefined(); // the empty COMPLETE read proves nothing exists at or after its floor — the gap resolved, the checkpoint retired
 }, 20000);
 
 it("IT-CONSOLE-466-013b: a pre-change failed walk with unknown content sets the marker — the no-floor arm of the burial gate", async () => {

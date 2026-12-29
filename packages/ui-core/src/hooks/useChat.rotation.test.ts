@@ -841,12 +841,18 @@ describe("useChat rotation gap-state carry (CodeRabbit round 8)", () => {
     const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
 
-    // A send whose stream stays open: the message-change persist effect is
-    // streaming-gated for the whole window, so a deliberate marker set
-    // below cannot land in the drawer before the rotation — the pre-flush
-    // window. (The trim-signal path cannot model this state: its save is
-    // success-gated and store-atomic — refusal sets neither the ref nor
-    // the drawer, success sets both.)
+    // A send whose stream stays open: the cell pins the dirty-wins
+    // EXPRESSION (ref !== seed ? ref : carried) — a deliberate marker set
+    // whose same-conversation persist has not landed when the rotation's
+    // successor save runs. The production-reachable interleave is
+    // narrower (a marker set outside a stream, then a stream opening
+    // before the persist effect flushes, then the terminal rotation); the
+    // direct markHistoryIncomplete call — the trim-signal consumer's own
+    // API, the same ref mutation the resync-burial setter performs —
+    // compresses that window onto the expression. The trim-signal path
+    // itself cannot model the state: its save is success-gated and
+    // store-atomic — refusal sets neither the ref nor the drawer, success
+    // sets both.
     streamGated = true;
     act(() => { void result.current.sendMessage("investigate"); });
     await act(async () => {});
@@ -871,7 +877,6 @@ describe("useChat rotation gap-state carry (CodeRabbit round 8)", () => {
 
     const successorRaw = JSON.parse(String(storage.getItem(keysB!.snapshot))) as Record<string, unknown>;
     expect(successorRaw.historyIncomplete).toBe(true); // the deliberate value won over the carried (absent) one
-    expect(storage.getItem(keysA.snapshot)).toBeNull(); // the predecessor drawer was removed
     // End the stream: the retiring stream's completion settles state — the
     // cell must not leak an open gate.
     const gate = streamGates[streamGates.length - 1];
@@ -880,5 +885,87 @@ describe("useChat rotation gap-state carry (CodeRabbit round 8)", () => {
       gate.resolve();
     });
     expect(result.current.isStreaming).toBe(false);
+  });
+
+  it("UT-CONSOLE-CHAT-067: an EXPLICIT clear never carries a peer-kept predecessor's gap state — the fresh successor drawer holds no protection (the no-bleed guard)", async () => {
+    const storage = new MemoryStorage();
+    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keysA) throw new Error("key derivation unavailable in test environment");
+
+    // The PEER's protection is at rest in the shared drawer, held by the
+    // peer's fresh claim (a second store over the same keys, its own
+    // tabId, saving with explicit gap inputs).
+    const peer = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage, tabId: "tab-peer" });
+    expect(peer.save({ conversationId: CONVERSATION_A, messages: [{ id: "m-peer-067", role: "user", text: "peer work", timestamp: 1 }], draft: "", phase: undefined, historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })).toBe(true);
+
+    // This tab (a fresh owner, clean refs) clears: the synchronous discard
+    // is LEASE-SKIPPED (the peer's claim is fresh) so the predecessor
+    // drawer SURVIVES — and the rekey must still never bleed its gap
+    // state into the successor.
+    const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+    const onPeerKept = vi.fn();
+    const integration: ChatHistoryIntegration = { store, restored: null, getDraft: () => "retained draft", scope: SCOPE, onPeerKept };
+    const { result } = renderHook(() => useScopedChat(integration));
+
+    gating = true;
+    act(() => { expect(result.current.clearHistory()).toBe(true); });
+    expect(onPeerKept).toHaveBeenCalledTimes(1);
+    const rotatedId = result.current.getConversationId();
+    expect(rotatedId).toBeTruthy();
+    expect(rotatedId).not.toBe(CONVERSATION_A);
+    gating = false;
+    const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+    gating = true;
+    await act(async () => { derivationGates[0](keysB!); });
+
+    // The successor drawer exists (the retained-draft save) and carries NO
+    // gap state; the peer-kept predecessor keeps the peer's protection at
+    // rest (the deferred removal is simply not completed).
+    const successorRaw = JSON.parse(String(storage.getItem(keysB!.snapshot))) as Record<string, unknown>;
+    expect(successorRaw.draft).toBe("retained draft");
+    expect(successorRaw.cappedGapFloor).toBeUndefined(); // no bleed: the explicit discard carries nothing
+    expect(successorRaw.historyIncomplete).toBeUndefined();
+    const predecessorRaw = JSON.parse(String(storage.getItem(keysA.snapshot))) as Record<string, unknown>;
+    expect(predecessorRaw.cappedGapFloor).toBe("2026-12-21T10:00:00Z"); // the peer's protection stays at rest
+    expect(predecessorRaw.historyIncomplete).toBe(true);
+  });
+
+  it("UT-CONSOLE-CHAT-068: a PEER's deliberate clear wins over this tab's restored-but-unchanged gap state at an automatic rotation — the drawer's current value carries", async () => {
+    const storage = new MemoryStorage();
+    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keysA) throw new Error("key derivation unavailable in test environment");
+
+    const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+    // This tab's own pre-mount save carried the protection — it restores
+    // WITH it (refs equal their mount seeds).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [{ id: "m-068", role: "user", text: "Investigate the alert", timestamp: 1 }], draft: "", phase: undefined, historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })).toBe(true);
+    const integration: ChatHistoryIntegration = { store, restored: store.load(), getDraft: () => "", scope: SCOPE };
+    const { result } = renderHook(() => useScopedChat(integration));
+
+    // The PEER's deliberate clear lands after this tab's restore — the
+    // raw write removes the gap fields from the shared drawer (the same
+    // explicit-clear shape this tab's own clearHistory persists).
+    const cleared = JSON.parse(String(storage.getItem(keysA.snapshot))) as Record<string, unknown>;
+    delete cleared.historyIncomplete;
+    delete cleared.cappedGapFloor;
+    storage.setItem(keysA.snapshot, JSON.stringify(cleared));
+
+    // The automatic rotation: this tab's refs are UNCHANGED from their
+    // seeds, so the drawer's current (peer-cleared) state carries — the
+    // successor never resurrects a protection the peer deliberately
+    // cleared.
+    gating = true;
+    act(() => { result.current.resetContext(); });
+    const rotatedId = result.current.getConversationId();
+    expect(rotatedId).toBeTruthy();
+    gating = false;
+    const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+    gating = true;
+    await act(async () => { derivationGates[0](keysB!); });
+
+    const successorRaw = JSON.parse(String(storage.getItem(keysB!.snapshot))) as Record<string, unknown>;
+    expect(successorRaw.cappedGapFloor).toBeUndefined(); // the peer's clear carried, not the stale restored ref
+    expect(successorRaw.historyIncomplete).toBeUndefined();
+    expect(storage.getItem(keysA.snapshot)).toBeNull(); // the predecessor drawer was removed
   });
 });
