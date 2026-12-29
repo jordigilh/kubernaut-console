@@ -124,7 +124,9 @@ is_unauthorized_shaped() { grep -q '(Unauthorized)' <<<"$1"; }
 
 build_bearer_kubeconfig() {
   set +e
-  KUBECONFIG="${HUB_KUBECONFIG}" kubectl config view --minify --flatten -o json 2>"${BUILD_STDERR_FILE}" \
+  # 30s request timeout (the lane's KIND_KUBECTL_REQUEST_TIMEOUT): a wedged
+  # apiserver fails the preflight fast instead of hanging it.
+  KUBECONFIG="${HUB_KUBECONFIG}" kubectl --request-timeout=30s config view --minify --flatten -o json 2>"${BUILD_STDERR_FILE}" \
     | jq '.contexts[0].context.user = "sre-persona" | .users = [{"name": "sre-persona", "user": {}}] | ."current-context" = .contexts[0].name' \
       2>>"${BUILD_STDERR_FILE}" >"${BEARER_KUBECONFIG}"
   local view_status="${PIPESTATUS[0]}" jq_status="${PIPESTATUS[1]}"
@@ -149,7 +151,7 @@ build_bearer_kubeconfig
 DENIED_TOOLS=()
 for tool in "${REQUIRED_TOOLS[@]}"; do
   set +e
-  ANSWER="$(KUBECONFIG="${BEARER_KUBECONFIG}" kubectl auth can-i "use" "tools.kubernaut.ai/${tool}" \
+  ANSWER="$(KUBECONFIG="${BEARER_KUBECONFIG}" kubectl --request-timeout=30s auth can-i "use" "tools.kubernaut.ai/${tool}" \
     --token="${ACCESS_TOKEN}" 2>"${CAN_I_STDERR_FILE}")"
   set -e
   case "${ANSWER}" in
@@ -174,7 +176,7 @@ fi
 # 4. Positive attribution: bare username, or one prefix segment with no
 #    further ':' or '/' (the family's OIDC wiring emits keycloak:<user>).
 set +e
-WHOAMI_OUT="$(KUBECONFIG="${BEARER_KUBECONFIG}" kubectl auth whoami --token="${ACCESS_TOKEN}" -o json 2>"${WHOAMI_STDERR_FILE}")"
+WHOAMI_OUT="$(KUBECONFIG="${BEARER_KUBECONFIG}" kubectl --request-timeout=30s auth whoami --token="${ACCESS_TOKEN}" -o json 2>"${WHOAMI_STDERR_FILE}")"
 WHOAMI_CODE=$?
 set -e
 WHOAMI_STDERR="$(cat "${WHOAMI_STDERR_FILE}")"
