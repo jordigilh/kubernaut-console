@@ -697,6 +697,14 @@ describe("Grounded round-9: parseFollowupQueryResult — boundary and near-miss 
     expect(parseFollowupQueryResult(textResult({ refused: true, refusal_reason: "outside context" }))).toMatchObject({ refused: true, refusalReason: "outside context" });
   });
 
+  // UT-CONSOLE-480-001: refusal_reason "" is a preserved record anomaly
+  // (#415 §1 ruling: presence and emptiness are separate; the live wire
+  // masqueraded it as absent, so the chat render fell to the out-of-context
+  // prose — a fabricated reason). FedRAMP SI-10 / SOC2 CC7.2.
+  it("UT-CONSOLE-480-001: preserves refusal_reason \"\" on a refused result (never coerced to undefined)", () => {
+    expect(parseFollowupQueryResult(textResult({ refused: true, refusal_reason: "" }))).toMatchObject({ refused: true, refusalReason: "" });
+  });
+
   it("rejects the near-misses as malformed (undefined), pinning each boundary", () => {
     // refused as a non-boolean ("yes") — silently loses the refusal; the
     // parser must fail closed to malformed, never half-accept.

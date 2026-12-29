@@ -770,6 +770,39 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
   });
 
+  // UT-CONSOLE-480-002: a live refusal with an EMPTY refusal_reason renders
+  // the #415-ruled anomaly prose ("empty on the record"), never the
+  // out-of-context fallback — the parser preserves "" and the render names
+  // it. Live-path parity with the audit transcript's
+  // refusalReasonEmptyOnRecord arm. FedRAMP AU-2/AU-3, SI-10; ASVS V5.1.
+  it("UT-CONSOLE-480-002: refused:true + refusal_reason \"\" renders the empty-on-the-record prose, not the out-of-context name", async () => {
+    const transport = followupTransport();
+    transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "" });
+    vi.stubGlobal("fetch", transport.fetchMock);
+    mockStreamA2A.mockImplementation(async (_request, opts) => {
+      emitTerminalInvestigation(opts);
+    });
+
+    renderChat();
+    await driveToTerminal();
+    await act(async () => { statusOpts?.onTerminal?.("Completed"); });
+
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "can you restart prod?" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    await waitFor(() => expect(screen.getByText(/Refused: the refusal reason is empty on the record\./)).toBeVisible());
+    // The out-of-context fallback prose must NOT render for the empty reason.
+    expect(screen.queryByText(/Refused: the question is outside the recorded as-of-terminal context/)).toBeNull();
+    // The composer stays enabled for the next question (AC-6 parity).
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "what did you check?" } });
+    });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  });
+
   it("the typed lifetime_cap_expired reaper refusal renders verbatim and the composer stays enabled (both reaper arms pinned)", async () => {
     // Plan §4b: the AF reaper's 4h lifetime cap refuses lazily at tool-call
     // time with the typed lifetime_cap_expired refusal while the session

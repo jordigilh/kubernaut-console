@@ -1464,10 +1464,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         if (parsed.refused) {
           // AC-6: the marker-anywhere refusal renders verbatim with its
           // reason; the composer stays enabled for the next question.
+          // #480: an EMPTY reason is a preserved anomaly and gets its
+          // #415-ruled name — never the out-of-context fallback (which
+          // would fabricate a reason the record does not carry).
           reportOutcome({ kind: "refused" });
           updateAgent({
             isStreaming: false,
-            text: `Refused: ${parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context."}`,
+            text: `Refused: ${parsed.refusalReason === ""
+              ? "the refusal reason is empty on the record."
+              : (parsed.refusalReason ?? "the question is outside the recorded as-of-terminal context.")}`,
           });
           return true;
         }
