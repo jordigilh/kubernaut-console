@@ -1874,12 +1874,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // current reviewed content, instead of dead-ending on the raw error.
           delete approvalReviewTokensRef.current[rarName];
           const refreshed = await refreshApprovalBinding(rarName, conversationGeneration, stillSameInvestigation);
-          // The denial ALREADY proved the server round moved — retire the
-          // marker's DISPATCHED uid (a re-mint during the flight is the
-          // current round's and survives) regardless of the refresh
-          // outcome (a failed re-read must not leave the stale uid
-          // abstaining the current round's own resolution).
-          invalidateStaleMarkerUid(rarName, dispatchedMarkerUid);
           // 4981715923: strip the CARD token before the fence — a failed
           // re-read leaves the card holding the rejected token; the strip
           // is RAR-scoped so it is safe under drift. (On a successful
@@ -1893,6 +1887,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // suppressed; the re-read either replaced the card or stripped
           // its stale token).
           if (!stillSameInvestigation()) return false;
+          // The denial ALREADY proved the server round moved — retire the
+          // marker's DISPATCHED uid (a re-mint during the flight is the
+          // current round's and survives) regardless of the refresh
+          // outcome (a failed re-read must not leave the stale uid
+          // abstaining the current round's own resolution). FENCED: a
+          // newer investigation's transcript never receives this
+          // invalidation.
+          invalidateStaleMarkerUid(rarName, dispatchedMarkerUid);
           // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
           // R2): the not-landed baseline is the DISPATCH-TIME round (a
           // branch-entry capture would absorb a bump landing during the
