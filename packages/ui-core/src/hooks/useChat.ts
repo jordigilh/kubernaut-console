@@ -166,15 +166,10 @@ export interface ApprovalResolution {
 // payload must surface visibly, never silently vanish (these events
 // render ONLY the reference marker; the side card is fed solely by the
 // verified kubernaut_get_approval_request read, never by this payload).
-// The full card shape is validated deliberately (the plan of record
-// keeps shape validation), even though the marker write consumes only
-// the name and rarUid; optional fields are left unchecked, matching the
-// interfaces above. rarUid is normalized per handler via the wire
-// family's asNullableString: a malformed value — empty string or
-// non-string — never reaches the MARKER, so the marker field's declared
-// type holds at runtime and comparisons key on real strings. The stored
-// approvalResolution object keeps the parsed payload verbatim — its
-// rarUid is read only through the same normalization (the adopt rule).
+// Shape validation stays; optional fields unchecked. rarUid is normalized
+// per handler via the wire family's asNullableString — a malformed value
+// never reaches the MARKER; the stored resolution object keeps the parsed
+// payload verbatim (its rarUid read through the same normalization).
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
   return (
@@ -1935,15 +1930,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // artifact must not stamp a SECOND one.
           const rarUid = asNullableString(parsed.rarUid) ?? undefined;
           setMessages((prev) => {
-            // The dedup is TURN-SCOPED (the current turn is at/after the
-            // last user message): only a marker the CURRENT turn already
-            // set suppresses this write — a re-armed same-name RAR on a
-            // later turn gets a fresh marker. When both sides carry a
-            // rarUid the match is uid-keyed — a re-armed round (new uid)
-            // takes the convergence branch below instead of being
-            // suppressed, CONVERGING ONTO the in-turn marker's own message
-            // (it may be the status path's appended message, not the turn
-            // message) so a turn never holds two markers for one RAR.
+            // Turn-scoped, uid-keyed dedup: a re-armed round converges onto
+            // the in-turn marker's own message (never a second marker).
+            // Ordering contract: DD R3/R4.
             const lastUserIdx = prev.findLastIndex((m) => m.role === "user");
             const scanFloor = Math.max(lastUserIdx, 0);
             let inTurnMarkerIdx = -1;
@@ -1952,18 +1941,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             }
             if (inTurnMarkerIdx !== -1) {
               const markerUid = prev[inTurnMarkerIdx].rarUid;
-              // The stored resolution carries its own round identity (the
-              // parsed payload, verbatim) — a resolution matching the
-              // incoming uid PROVES the same round.
               const resolutionUid = asNullableString(prev[inTurnMarkerIdx].approvalResolution?.rarUid) ?? undefined;
               if (markerUid !== undefined && isSameApprovalRound(markerUid, rarUid)) return prev;
               if (markerUid === undefined && rarUid === undefined) return prev;
-              // An uid-LESS marker ADOPTS the request's uid in every
-              // uid-carrying case: a stale prior-round resolution cannot
-              // survive the fresh round's arming, and later resolutions
-              // abstain against the adopted identity instead of stamping
-              // through the name-only fallback. The adopted write keeps a
-              // SAME-round resolution (its own rarUid matching).
+              // An uid-LESS marker ADOPTS the request's uid; a same-round
+              // resolution (its own rarUid matching) survives the adoption.
               const keepResolution = markerUid === undefined && resolutionUid === rarUid;
               const writeIdx = inTurnMarkerIdx;
               return prev.map((m, i) => (i === writeIdx
@@ -1973,12 +1955,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             const writeIdx = prev.findIndex((m) => m.id === target.agentMsgId);
             if (writeIdx === -1) return prev;
             return prev.map((m, i) => (i === writeIdx
-              // CR #6 sibling + re-arm semantics: writing this RAR's marker
-              // drops whatever resolution the message carried — including
-              // THIS RAR's own prior-round pair when the re-arm converges
-              // onto its own marker — the fresh round is PENDING.
-              // rarUid is set-or-clear — the spread would keep a prior
-              // round's/RAR's stale uid under the fresh marker.
+              // The re-arm write drops whatever pair the message carried
+              // (the fresh round is PENDING); rarUid is set-or-clear.
               ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: undefined, rarUid }
               : m));
           });
@@ -2012,21 +1990,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // exists yet (the pre-split behavior).
           const rarUid = asNullableString(parsed.rarUid) ?? undefined;
           setMessages((prev) => {
-            // findLastIndex (newest) matches sideCardResolution's findLast:
-            // a re-armed RAR converges onto the current turn's marker.
-            // The CANDIDATE is this single newest name-matching marker;
-            // its rarUid selects the branch. A resolution carrying a
-            // DIFFERENT uid is a stale prior round (the dispatch-latency
-            // window) and ABSTAINS — it never stamps the fresh round. An
-            // uid-less candidate (status-minted/restored) keeps the
-            // name-only fallback.
+            // The CANDIDATE is the single newest name-matching marker; its
+            // uid selects the branch — a mismatch ABSTAINS (DD R4).
             const idx = prev.findLastIndex((m) => m.approvalRef?.ref === parsed.name);
             if (idx !== -1) {
               if (!isSameApprovalRound(prev[idx].rarUid, rarUid)) return prev;
-              // The stamp never BACK-FILLS the marker's uid: an uid-less
-              // marker's identity is unknown, and fabricating one would make
-              // the NEXT round's own resolution abstain against it —
-              // identity comes from the mint, never the stamp.
+              // The stamp never BACK-FILLS the marker's uid — identity
+              // comes from the mint, never the stamp.
               const updated = [...prev];
               updated[idx] = { ...updated[idx], approvalResolution: parsed };
               return updated;
