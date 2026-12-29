@@ -653,7 +653,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       approvalRoundByRarRef.current = {};
       markerUidAtReadRef.current = {};
       markerUidAtPhaseExitRef.current = new Map();
-      prevStatusPhaseRef.current = undefined;
+      awaitingPhaseMemoryRef.current = false;
       // The new conversation owes no side card.
       setSideCardApproval(null);
       setSideCardApprovalRound(null);
@@ -676,24 +676,28 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     return result;
   }, [clearHistory, persistSnapshot]);
 
-  // The status phase this effect last saw — the boundary capture fires
-  // only on the ACTUAL AwaitingApproval→defined-phase transition, never
-  // on every outside-awaiting render (deps include statusMetadata, a
-  // fresh object per event; a mid-Executing re-mint is CURRENT-round and
-  // must not be captured as pre-boundary).
-  const prevStatusPhaseRef = useRef<string | undefined>(undefined);
+  // Whether the status-phase effect's LAST run saw AwaitingApproval — the
+  // transition memory for the boundary capture: it fires only on the
+  // ACTUAL AwaitingApproval→defined-phase transition, never on every
+  // outside-awaiting render (deps include statusMetadata, a fresh object
+  // per event; a mid-Executing re-mint is CURRENT-round and must not be
+  // captured as pre-boundary). A boolean (not the phase itself) — the
+  // compiler forbids storing reactive values into refs from effects.
+  const awaitingPhaseMemoryRef = useRef(false);
 
   useEffect(() => {
+    const wasAwaiting = awaitingPhaseMemoryRef.current;
+    awaitingPhaseMemoryRef.current = statusPhase === "AwaitingApproval";
     if (statusPhase !== "AwaitingApproval") {
       // A re-armed RAR: leaving AwaitingApproval ends this fetch's
       // latch ownership — a re-entered AwaitingApproval (the re-arm) must
       // re-fetch and re-bind the card to the CURRENT review_token. The
       // rendered card is still the PRIOR round's: mark it stale so it
       // cannot disarm the pickup watchdog until the fresh read lands.
-      // The transition fires ONCE per actual exit (the prev-phase guard);
+      // The transition fires ONCE per actual exit (the memory above);
       // the undefined phase (rrId reset / teardown) carries no
       // round-boundary fact and neither bumps nor captures.
-      if (statusPhase !== undefined && prevStatusPhaseRef.current === "AwaitingApproval") {
+      if (statusPhase !== undefined && wasAwaiting) {
         rearmEpochRef.current += 1;
         // Snapshot every marker uid at the boundary: a read after this
         // bump clears an identity still matching this capture (it predates
@@ -705,12 +709,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
             .filter((e): e is [string, string] => e !== null),
         );
       }
-      prevStatusPhaseRef.current = statusPhase;
       if (approvalFetchedRef.current !== null) approvalFetchedRef.current = null;
       setSideCardStale(true);
       return;
     }
-    prevStatusPhaseRef.current = statusPhase;
     // During clearHistory(), useRRStatus may still expose the previous phase
     // for one render before its rrId cleanup effect runs. Never fetch or
     // inject approval data without an RR belonging to the current transcript.
@@ -1020,7 +1022,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // round boundary for this RR's first read.
       markerUidAtReadRef.current = {};
       markerUidAtPhaseExitRef.current = new Map();
-      prevStatusPhaseRef.current = undefined;
+      awaitingPhaseMemoryRef.current = false;
       // CR #9: the per-RR reset clears a stale access-changed notice with
       // the rest of the approval owner state.
       setApprovalAccessRevoked(null);
