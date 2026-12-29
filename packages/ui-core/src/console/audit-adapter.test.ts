@@ -783,3 +783,58 @@ describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser 
     expect(read.message).toBe("The audit lifecycle read returned an unknown state.");
   });
 });
+
+// The empty-string boundary arms (ruling: docs/tests/415/IMPLEMENTATION_
+// PLAN.md §1), pinned together — "" is a preserved record anomaly;
+// null/undefined stay honestly absent.
+// Control objectives: FedRAMP AU-2/AU-3, SI-10; OWASP ASVS V5.1.
+describe("UT-CONSOLE-415-001: followupString's empty-string boundary — \"\" preserved, null/undefined absent (the shared mapping arm; per-column arms ride one call site)", () => {
+  it("maps a followup row with question \"\", answer null, context_as_of \"\" onto preserved-\"\"/absent-null fields", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [
+        {
+          ...apiEvent,
+          id: "evt-fu-blank",
+          type: "apifrontend.followup.answer_delivered",
+          question: "",
+          answer: null,
+          context_as_of: "",
+          mcp_session_id: "sess-fu-1",
+        },
+        // The undefined arm (gate round: the comment claimed null/undefined
+        // and only null was probed): a row that omits seven of the eight
+        // content columns maps them to undefined — an honestly unset
+        // column, the same absent shape as null.
+        {
+          ...apiEvent,
+          id: "evt-fu-omitted",
+          type: "apifrontend.followup.answer_delivered",
+          question: "",
+        },
+      ],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0]).toMatchObject({
+      question: "",
+      contextAsOf: "",
+      mcpSessionId: "sess-fu-1",
+    });
+    // The absent arms: null AND key-omitted are honestly unset columns,
+    // never "" — on the content columns only the exact empty string is
+    // the preserved anomaly (the exchange-id "" no-link encoding is a
+    // DIFFERENT, already-ruled convention, pinned by its own cells in
+    // this suite — not by this describe).
+    expect(read.lifecycle?.events[0].answer).toBeUndefined();
+    expect(read.lifecycle?.events[1]).toMatchObject({ id: "evt-fu-omitted", question: "" });
+    // Every column the omitted row drops is asserted absent — the row
+    // cannot pass on a partial mapping defect.
+    expect(read.lifecycle?.events[1].answer).toBeUndefined();
+    expect(read.lifecycle?.events[1].contextAsOf).toBeUndefined();
+    expect(read.lifecycle?.events[1].mcpSessionId).toBeUndefined();
+    expect(read.lifecycle?.events[1].refusalReason).toBeUndefined();
+    expect(read.lifecycle?.events[1].boundPrincipal).toBeUndefined();
+    expect(read.lifecycle?.events[1].requestedRrId).toBeUndefined();
+    expect(read.lifecycle?.events[1].followupExchangeId).toBeUndefined();
+  });
+});

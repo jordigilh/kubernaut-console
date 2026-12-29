@@ -46,12 +46,25 @@ export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
 /** One Q&A exchange, reconstructed from typed follow-up events. */
 export interface FollowupExchange {
   /** The recorded question (query_received; answer_delivered may re-carry it). */
+  // A paired ""-question outcome renders the paired query's text (the
+  // anomaly is named on the event-detail screen); an UNPAIRED one keeps
+  // its "" and the exchange itself names it (docs/tests/415/
+  // IMPLEMENTATION_PLAN.md §1, the question arm).
   question?: string;
   /** The recorded answer; absent on refusals and unanswered questions. */
   answer?: string;
   /** True when the question was refused (out_of_scope_refused). */
   refused?: boolean;
   refusalReason?: string;
+  /**
+   * True when the RESOLVED refusal reason (refusal_reason, falling
+   * back to the generic reason column) is "" — the preserved record
+   * anomaly, flagged, never silently degraded to the generic
+   * outside-context prose. The answer arm's empty-flagging discipline
+   * scoped to the resolved value; the answer arm's own flag keeps its
+   * pre-existing undefined-or-"" semantics (plan residual 5.3).
+   */
+  refusalReasonEmptyOnRecord?: true;
   /** The as-of-terminal context label recorded with the answer/refusal. */
   contextAsOf?: string;
   /** The AF follow-up MCP session the exchange ran in (AC-4 binding). */
@@ -89,6 +102,17 @@ export interface FollowupExchange {
    * its pairing is the guess the flag discloses; (c) with zero consumers
    * the group never flags (outside the finding's one-session scope;
    * residual §5 names it).
+    *
+    * The unmatched-outcome extension: an outcome carrying nonempty
+    * question text that paired no query (its attempts were consumed by
+    * blank-question outcomes) still counts as its text group's demand,
+    * and its OWN exchange flags under the same per-exchange rule when
+    * more than one group attempt could have preceded it — the text
+    * evidence never drops from the ambiguity decision. The demand is
+    * gated: session eligibility (the outcome's pairing scope) and the
+    * determinate-claim capacity rule (an outcome that can only claim
+    * determinately-matched attempts adds no pressure) hold it to real
+    * attribution pressure.
    */
   attributionAmbiguous?: true;
 }
@@ -133,6 +157,38 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
   // a whitespace-only id is a link, odd but server-owned.
   const id = event.followupExchangeId;
   return typeof id === "string" && id.length > 0 ? id : undefined;
+};
+
+/**
+ * True for carried question TEXT: nonempty — "" is the preserved record
+ * anomaly, never text (whitespace-only stays server-owned text, the
+ * exchange-id precedent). THE single emptiness rule for the outcome
+ * question: resolveOutcomeQuery's text-match arm and the
+ * unmatched-text-outcome collection both key on it, so they cannot
+ * drift apart.
+ */
+const isQuestionText = (question: string | undefined): question is string =>
+  question !== undefined && question !== "";
+
+/**
+ * True for an outcome row the group-ambiguity post-pass collects as
+ * UNMATCHED TEXT EVIDENCE: it paired no query, carries no exchange-id
+ * link (determinate or fail-closed rows are never collected), and its
+ * question is nonempty text. Both outcome arms key on it — the
+ * collection sites cannot drift apart.
+ */
+const isUnmatchedTextOutcome = (event: AuditEventRecord): boolean =>
+  exchangeIdOf(event) === undefined && isQuestionText(event.question);
+
+/**
+ * The exchange's rendered question. An outcome's "" question is the
+ * preserved anomaly, not the text that was asked — the paired query's text
+ * wins; an unpaired outcome keeps its own "" so the anomaly renders named
+ * (audit-screen.tsx), never masked as absent.
+ */
+const exchangeQuestionOf = (outcomeQuestion: string | undefined, queryQuestion: string | undefined): string | undefined => {
+  if (outcomeQuestion === "") return queryQuestion ?? outcomeQuestion;
+  return outcomeQuestion ?? queryQuestion;
 };
 
 /**
@@ -339,6 +395,13 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // single distinct session, so the same-session-or-sessionless scope is
   // literally orderedQueries — the arms below return it verbatim (review
   // round 2 finding (a)); no merged list ever exists.
+  // LOCKSTEP: this bucket build is the FIRST of three encodings of the
+  // pairing session-scope rule — sessionEligible (the per-attempt
+  // predicate feeding the group eligible-count and the per-exchange
+  // flag) and claimableByScope (the demand gate's scope-keyed lists,
+  // including the omitted-session dual membership) are the other two;
+  // a change to any arm must update all three (cells 017/020 pin the
+  // rule end-to-end).
   const queriesById = new Map<string, AuditEventRecord>();
   const queriesByExchangeId = new Map<string, AuditEventRecord[]>();
   const queriesBySession = new Map<string, AuditEventRecord[]>();
@@ -371,6 +434,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
 
   const exchanges: FollowupExchange[] = [];
   const consumedQueries = new Set<string>();
+  // Unmatched text-bearing outcome exchanges (answer/refusal rows that
+  // paired no query while carrying nonempty question text): the
+  // group-ambiguity post-pass counts them as demand and can flag their
+  // exchanges — their text evidence must not drop from the ambiguity
+  // decision just because a chronological pass found them no match.
+  const unmatchedTextOutcomes: { event: AuditEventRecord; exchangeIndex: number }[] = [];
   // Round-12: the pass-1 query each outcome CONSUMED (query id → the
   // outcome event and its exchange index), for the group-ambiguity
   // post-pass. An outcome that found no candidate (self-contained,
@@ -529,10 +598,16 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (query !== undefined) consumedQueries.add(query.id);
       return { query, pairedById: query !== undefined };
     }
+    // An outcome's "" question is the PRESERVED record anomaly, never
+    // carried text — the exact-match arm gated on "" refused the query's
+    // real text and fabricated a phantom answerNotRecorded while the
+    // answer sat orphaned. "" pairs by the chronological rule, exactly
+    // like an absent question; only a NONEMPTY question keeps the
+    // text-match arm (whitespace-only stays server-owned text, the
+    // r6490775600 exchange-id precedent).
+    const carriedQuestionText = isQuestionText(event.question) ? event.question : undefined;
     return {
-      query: event.question === undefined
-        ? takeQuery(event)
-        : takeQuery(event, event.question),
+      query: carriedQuestionText !== undefined ? takeQuery(event, carriedQuestionText) : takeQuery(event),
       pairedById: false,
     };
   };
@@ -543,15 +618,17 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // question text is self-contained — it must not consume an unrelated
       // query row (a pending earlier question would otherwise be silently
       // answered by it and render as unanswered). Only an outcome WITHOUT
-      // its question text pairs with a recorded query. Round-12: whatever it
-      // consumes feeds the group-ambiguity accounting below.
+      // question TEXT — absent, or the "" anomaly (see
+      // resolveOutcomeQuery) — pairs with a recorded query. Round-12:
+      // whatever it consumes feeds the group-ambiguity accounting below.
       const { query, pairedById } = resolveOutcomeQuery(event);
-      const question = event.question ?? query?.question;
+      const question = exchangeQuestionOf(event.question, query?.question);
       // Grounded round-10: the resolved session id hoisted ONCE — the
       // branch and its disposed-flag derivation share it, no re-evaluation
       // drift.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
+      else if (isUnmatchedTextOutcome(event)) unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
       exchanges.push({
         question,
         answer: event.answer,
@@ -574,11 +651,26 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // Grounded round-11 (O1): the same one-home hoist as the answer
       // branch — no triple re-evaluation, no non-null assertions.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
+      // Hoisted ONCE — the field and the flag below read the same resolved
+      // expression, so the flag ⟺ refusalReason === "" invariant cannot
+      // drift apart by a future single-operand edit (the one-home hoist
+      // discipline the answer branch already follows).
+      const resolvedReason = event.refusalReason ?? event.reason;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
+      else if (isUnmatchedTextOutcome(event)) unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
       exchanges.push({
-        question: event.question ?? query?.question,
+        question: exchangeQuestionOf(event.question, query?.question),
         refused: true,
-        refusalReason: event.refusalReason ?? event.reason,
+        refusalReason: resolvedReason,
+        // The answer arm's empty-flagging discipline on the refusal arm,
+        // scoped to the RESOLVED value: a resolved-empty refusal reason
+        // is a named record anomaly, never silently degraded to the
+        // outside-context prose. (The answer arm's own flag covers
+        // undefined-or-"" — each arm keeps its pre-existing pinned
+        // semantics; plan residual 5.3.) The flag keys on the RESOLVED
+        // value so the reason-"" fallback shape cannot split flag from
+        // prose.
+        ...(resolvedReason === "" ? { refusalReasonEmptyOnRecord: true as const } : {}),
         contextAsOf: event.contextAsOf,
         mcpSessionId: session,
         anchorEventId: event.id,
@@ -631,7 +723,9 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // counting it would bake the guess in and suppress the flag. Round-13:
   // its exchange flags only when more than one group attempt precedes it
   // (per-exchange rule; P15's single-attempt textless consumer is
-  // temporally forced and stays unflagged).
+  // temporally forced and stays unflagged). The non-demand class also
+  // covers ""-question consumers of different-text groups — the full rule
+  // lives at the demand condition below.
   // When eligible attempts ≤ consumers, some perfect matching consumes every
   // attempt and the rendered multiset is identical under every consistent
   // matching (identical text) — no flag, no noise. A query with
@@ -660,6 +754,18 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // attributable outcome is determinate). The rendered multiset of an
   // unflagged exchange is identical under every consistent matching.
   const ambiguousGroups = new Map<string, Set<string>>();
+  // Pairing's session eligibility as a predicate — mirrors
+  // candidateScopeOf's arms (the sessionless arm's dual membership): an
+  // outcome can only claim attempts its own pairing scope reaches. A
+  // no-op under crossBucketSafe and for same-bucket consumers; in the
+  // merged ""-bucket multi-session corner it CORRECTLY excludes attempts
+  // the consumer's scope cannot reach (the dual-membership corner the
+  // bucket build documents).
+  const sessionEligible = (outcome: AuditEventRecord, attempt: AuditEventRecord): boolean => {
+    if (crossBucketSafe) return true;
+    if (outcome.mcpSessionId === undefined) return (attempt.mcpSessionId ?? "") === "";
+    return attempt.mcpSessionId === outcome.mcpSessionId;
+  };
   {
     const attemptsByKey = new Map<string, AuditEventRecord[]>();
     const consumersByKey = new Map<string, AuditEventRecord[]>();
@@ -678,21 +784,111 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (exchangeIdOf(event) !== undefined) continue;
       push(attemptsByKey, groupKey(event), event);
     }
+    const determinateClaims = new Set<string>();
     for (const [queryId, { outcome, pairedById }] of consumedBy) {
       // consumedBy keys are query ids; #442: the query row comes from the
       // per-call queriesById index (formerly orderedQueries.find per entry).
       const query = queriesById.get(queryId);
-      // A consumed query always exists in orderedQueries (takeQuery drew
-      // from it); undefined only if ids collided, which the dedup prevents.
+      // Defensive: the dedup prevents id collisions, so a consumed query
+      // always resolves here — but a corrupt trail must not crash the
+      // pass; the unresolvable entry simply contributes no accounting.
+      if (query === undefined) continue;
       // #438: an EXCHANGE-ID pairing is determinate — the server supplied
       // the exact link, so it is never ambiguity and never counts as text
       // group demand (counting it would suppress the flag for the remaining
-      // genuinely ambiguous attempts).
-      // Defect 2: only outcomes CARRYING their own question text are
-      // demand — a textless consumer's exchange still flags below.
-      if (query !== undefined && !pairedById && query.question !== undefined && outcome.question !== undefined) {
+      // genuinely ambiguous attempts). A FIFO pairing is determinate only
+      // under text equality (a blank's or textless guess is the
+      // disclosure's subject, never determinate). The "" === "" corner is
+      // confined to the "" group (P13's pinned class): an unmatched
+      // text-bearing outcome never reaches it — its group's attempts
+      // carry its own nonempty text.
+      const determinate = pairedById || (query.question !== undefined && outcome.question === query.question);
+      if (determinate) determinateClaims.add(queryId);
+      // Defect 2 composed with the empty-string rule: demand requires
+      // the consumer's question text to EQUAL the consumed attempt's — a
+      // textless (undefined) consumer and a ""-question consumer of a
+      // different-text group are both the never-demand P18
+      // textless-residual class (presence-based counting let the latter
+      // suppress another consumer's ambiguity disclosure); a non-demand
+      // consumer's exchange still flags below when the group is ambiguous.
+      if (!pairedById && determinate) {
         push(consumersByKey, groupKey(query), outcome);
       }
+    }
+    // Unmatched text-bearing outcomes are still DEMAND for their own text
+    // group: when blank-question outcomes consumed every attempt, the
+    // surviving text evidence must not silently drop from the ambiguity
+    // decision — the disclosure keys on it. Exclusions mirror the consumed
+    // loop above and the pairing contract: exchange-id-linked rows are
+    // determinate or fail-closed (never collected), the blank/textless
+    // arms are the never-demand residual classes, and a notAfter-INELIGIBLE
+    // outcome — one no attempt of its group could precede — is
+    // determinately orphaned, never demand (counting it would only
+    // inflate the consumer side and suppress another exchange's honest
+    // warning). Against parseable attempts every unparseable-time outcome
+    // is ineligible by construction; the both-unparseable corner keeps
+    // the comparator contract's one-way string order. Two further gates
+    // hold the demand to real attribution pressure: pairing's SESSION
+    // eligibility (the group key merges omitted and empty session ids,
+    // the pairing scope does not — a ""-session outcome cannot claim
+    // omitted-session attempts on a multi-session trail) and the
+    // DETERMINATE-CLAIM capacity rule (an outcome that can only claim
+    // attempts already determinately matched adds no pressure;
+    // independent eligibility is not additional matching capacity).
+    // The scope keeps CONSUMED attempts available — blank-consumed
+    // attempts stay valid evidence. The SESSION-SCOPED claimable lists
+    // (built before the scan: an omitted-session outcome reaches
+    // omitted- and ""-session attempts — the dual membership — while a
+    // defined session reaches only its own) reject session-ineligible
+    // demand at O(1) instead of a full-list scan; the determinate-claim
+    // filter rides the same lists.
+    const claimableByScope = new Map<string, Map<string, AuditEventRecord[]>>();
+    for (const [key, attempts] of attemptsByKey) {
+      const scopes = new Map<string, AuditEventRecord[]>();
+      for (const attempt of attempts) {
+        if (determinateClaims.has(attempt.id)) continue;
+        const session = attempt.mcpSessionId;
+        if (crossBucketSafe) {
+          push(scopes, "*", attempt);
+        } else if (session === undefined) {
+          push(scopes, "-", attempt);
+        } else {
+          push(scopes, session, attempt);
+          if (session === "") push(scopes, "-", attempt);
+        }
+      }
+      claimableByScope.set(key, scopes);
+    }
+    // Distinct-claim reservation: each claimable attempt absorbs ONE
+    // unmatched claim. Two outcomes that can only claim the same attempt
+    // do not double the matching capacity — counting both would inflate
+    // the consumer side and suppress another exchange's honest warning
+    // (the aggregate eligible-vs-consumer count presumes a perfect
+    // matching exists; reserved-out capacity breaks that presumption).
+    // The greedy first-unreserved choice mirrors takeQuery's own FIFO
+    // discipline; the time-sorted list's ineligible head proves every
+    // later attempt ineligible (the pairing loop's receipt).
+    const reservedClaims = new Set<string>();
+    for (const { event } of unmatchedTextOutcomes) {
+      const scopes = claimableByScope.get(groupKey(event));
+      if (scopes === undefined) continue;
+      let scopeKey: string;
+      if (crossBucketSafe) scopeKey = "*";
+      else if (event.mcpSessionId === undefined) scopeKey = "-";
+      else scopeKey = event.mcpSessionId;
+      const claimable = scopes.get(scopeKey);
+      if (claimable === undefined) continue;
+      let reserved: AuditEventRecord | undefined;
+      for (const attempt of claimable) {
+        if (!notAfter(attempt, event)) break;
+        if (!reservedClaims.has(attempt.id)) {
+          reserved = attempt;
+          break;
+        }
+      }
+      if (reserved === undefined) continue;
+      reservedClaims.add(reserved.id);
+      push(consumersByKey, groupKey(event), event);
     }
     for (const [key, attempts] of attemptsByKey) {
       const consumers = consumersByKey.get(key) ?? [];
@@ -701,9 +897,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // count — a temporally unreachable attempt is determinately
       // unanswered, never ambiguity. Their ids are RETAINED (round-13) so
       // the unanswered flag application can apply the same per-exchange
-      // rule instead of blanket group membership.
+      // rule instead of blanket group membership. The consumer-side
+      // sessionEligible mirrors the per-exchange rule: in the merged
+      // ""-bucket corner a consumer's pairing scope may not reach every
+      // same-bucket attempt.
       const eligible = attempts.filter((attempt) =>
-        consumers.some((consumer) => notAfter(attempt, consumer)));
+        consumers.some((consumer) => sessionEligible(consumer, attempt) && notAfter(attempt, consumer)));
       if (eligible.length > consumers.length) {
         ambiguousGroups.set(key, new Set(eligible.map((attempt) => attempt.id)));
       }
@@ -715,15 +914,25 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
   // too: their FIFO pairing is disclosed as a guess exactly when more than
   // one attempt could have been theirs (P15's single-attempt textless
   // consumer is temporally forced and stays unflagged).
-  const outcomeAmbiguous = (outcome: AuditEventRecord, query: AuditEventRecord): boolean => {
-    const eligibleAttemptIds = ambiguousGroups.get(groupKey(query));
+  const outcomeAmbiguous = (outcome: AuditEventRecord, groupSource: AuditEventRecord): boolean => {
+    const eligibleAttemptIds = ambiguousGroups.get(groupKey(groupSource));
     if (eligibleAttemptIds === undefined) return false;
-    return Array.from(eligibleAttemptIds)
-      .filter((attemptId) => {
-        // #442: queriesById lookup (formerly orderedQueries.find per attempt).
-        const attempt = queriesById.get(attemptId);
-        return attempt !== undefined && notAfter(attempt, outcome);
-      }).length > 1;
+    // Short-circuit after the second eligible attempt: the check needs
+    // only "more than one", never the full count — allocating a filtered
+    // list per consumed outcome made previously-linear trails quadratic
+    // at the scan bound. sessionEligible bounds the count to attempts
+    // the outcome's own pairing scope could reach (a no-op under
+    // crossBucketSafe and for same-bucket consumers; the merged
+    // ""-bucket corner is the intended correction).
+    let eligible = 0;
+    for (const attemptId of eligibleAttemptIds) {
+      const attempt = queriesById.get(attemptId);
+      if (attempt !== undefined && sessionEligible(outcome, attempt) && notAfter(attempt, outcome)) {
+        eligible += 1;
+        if (eligible > 1) return true;
+      }
+    }
+    return false;
   };
   for (const [queryId, { outcome, exchangeIndex, pairedById }] of consumedBy) {
     const query = queriesById.get(queryId);
@@ -743,6 +952,15 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       if (eligibleAttemptIds !== undefined && eligibleAttemptIds.has(query.id)) {
         exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
       }
+    }
+  }
+  // The unmatched text-bearing outcomes flag under the same per-exchange
+  // rule, keyed by their OWN group (they consumed no query to key by):
+  // which attempt such an outcome answers is underdetermined exactly when
+  // more than one of its group's attempts could have preceded it.
+  for (const { event, exchangeIndex } of unmatchedTextOutcomes) {
+    if (outcomeAmbiguous(event, event)) {
+      exchanges[exchangeIndex] = { ...exchanges[exchangeIndex], attributionAmbiguous: true };
     }
   }
 
