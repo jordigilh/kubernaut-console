@@ -769,6 +769,9 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     });
     await waitFor(() => expect(screen.getByText(expectVisible)).toBeVisible());
     if (expectAbsent) expect(screen.queryByText(expectAbsent)).toBeNull();
+    // The dangling-prefix invariant of the whole ladder: no render may
+    // emit a bare "Refused:" (normalization makes "Refused: " match).
+    expect(screen.queryByText("Refused:")).toBeNull();
     // The composer stays enabled for the next question (AC-6 parity).
     await act(async () => {
       fireEvent.change(input, { target: { value: "what did you check?" } });
@@ -805,6 +808,20 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
       {},
       /Refused: the question is outside the recorded as-of-terminal context/,
       /Refused: the refusal reason is empty on the record\./,
+    );
+  });
+
+  // CONTRACT: a whitespace-only live refusal reason renders the anomaly
+  // by name — never the dangling "Refused: " prefix (guarded at the
+  // driver level) and never the absent-arm fallback (pinned by
+  // expectAbsent) — the parser preserves " " as text
+  // (UT-CONSOLE-480-004); only the render keys on trim-emptiness.
+  // FedRAMP SI-10 / AU-2.
+  it("UT-CONSOLE-496-002: refused:true + whitespace-only refusal_reason renders the empty-on-the-record prose, never the dangling prefix", async () => {
+    await driveRefusedFollowup(
+      { refusal_reason: " " },
+      /Refused: the refusal reason is empty on the record\./,
+      /Refused: the question is outside the recorded as-of-terminal context/,
     );
   });
 

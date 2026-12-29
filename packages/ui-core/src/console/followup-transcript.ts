@@ -49,9 +49,12 @@ export const FOLLOWUP_CONTENT_UNAVAILABLE_NOTE =
  * (useChat.ts): the ruled empty-anomaly message, the absent-reason
  * fallback, and the verbatim reason each resolve here, so neither the
  * prose nor the "Refused: " prefix can drift between the surfaces.
+ * The empty-anomaly arm is TRIM-AWARE: a whitespace-only reason renders
+ * the anomaly by name (never the dangling "Refused: " prefix), while a
+ * reason with real content stays verbatim, untrimmed.
  */
 export function refusalText(refusalReason: string | undefined): string {
-  if (refusalReason === "") return "Refused: the refusal reason is empty on the record.";
+  if (isTrimEmptyReason(refusalReason)) return "Refused: the refusal reason is empty on the record.";
   if (refusalReason === undefined) return "Refused: the question is outside the recorded as-of-terminal context.";
   return `Refused: ${refusalReason}`;
 }
@@ -71,11 +74,13 @@ export interface FollowupExchange {
   refusalReason?: string;
   /**
    * True when the RESOLVED refusal reason (refusal_reason, falling
-   * back to the generic reason column) is "" — the preserved record
-   * anomaly, flagged, never silently degraded to the generic
-   * outside-context prose. The answer arm's empty-flagging discipline
-   * scoped to the resolved value; the answer arm's own flag keeps its
-   * pre-existing undefined-or-"" semantics (plan residual 5.3).
+   * back to the generic reason column) is trim-empty — the preserved
+   * record anomaly, flagged, never silently degraded to the generic
+   * outside-context prose. LOCKSTEP with refusalText's render arm: one
+   * emptiness rule (trim-aware) for the whole refusal family, so the
+   * flag never contradicts the rendered prose. The answer arm's own
+   * flag keeps its pre-existing undefined-or-"" semantics (plan
+   * residual 5.3).
    */
   refusalReasonEmptyOnRecord?: true;
   /** The as-of-terminal context label recorded with the answer/refusal. */
@@ -182,6 +187,17 @@ const exchangeIdOf = (event: AuditEventRecord): string | undefined => {
  */
 const isQuestionText = (question: string | undefined): question is string =>
   question !== undefined && question !== "";
+
+/**
+ * True for a TRIM-EMPTY refusal reason: present but whitespace-only.
+ * THE single emptiness rule for the refusal reason — refusalText's
+ * alert ladder, the projection's refusalReasonEmptyOnRecord flag, and
+ * the event-detail "Refusal reason" row all key on it, so no refusal
+ * prose can contradict another about the same record value. Other
+ * payload fields keep their own ""-only record-anomaly rule.
+ */
+export const isTrimEmptyReason = (reason: string | undefined): boolean =>
+  reason !== undefined && reason.trim() === "";
 
 /**
  * True for an outcome row the group-ambiguity post-pass collects as
@@ -665,9 +681,9 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
       // branch — no triple re-evaluation, no non-null assertions.
       const session = event.mcpSessionId ?? query?.mcpSessionId;
       // Hoisted ONCE — the field and the flag below read the same resolved
-      // expression, so the flag ⟺ refusalReason === "" invariant cannot
-      // drift apart by a future single-operand edit (the one-home hoist
-      // discipline the answer branch already follows).
+      // expression, so the flag ⟺ trim-empty invariant cannot drift apart
+      // by a future single-operand edit (the one-home hoist discipline the
+      // answer branch already follows).
       const resolvedReason = event.refusalReason ?? event.reason;
       if (query !== undefined) consumedBy.set(query.id, { outcome: event, exchangeIndex: exchanges.length, pairedById });
       else if (isUnmatchedTextOutcome(event)) unmatchedTextOutcomes.push({ event, exchangeIndex: exchanges.length });
@@ -678,12 +694,12 @@ export function projectFollowupTranscript(events: readonly AuditEventRecord[]): 
         // The answer arm's empty-flagging discipline on the refusal arm,
         // scoped to the RESOLVED value: a resolved-empty refusal reason
         // is a named record anomaly, never silently degraded to the
-        // outside-context prose. (The answer arm's own flag covers
-        // undefined-or-"" — each arm keeps its pre-existing pinned
-        // semantics; plan residual 5.3.) The flag keys on the RESOLVED
-        // value so the reason-"" fallback shape cannot split flag from
-        // prose.
-        ...(resolvedReason === "" ? { refusalReasonEmptyOnRecord: true as const } : {}),
+        // outside-context prose. LOCKSTEP with refusalText via
+        // isTrimEmptyReason: the flag and the render arm share ONE
+        // emptiness rule — the reason-"" fallback shape cannot split
+        // flag from prose, and a whitespace-only reason flags exactly
+        // as its rendered name claims.
+        ...(isTrimEmptyReason(resolvedReason) ? { refusalReasonEmptyOnRecord: true as const } : {}),
         contextAsOf: event.contextAsOf,
         mcpSessionId: session,
         anchorEventId: event.id,

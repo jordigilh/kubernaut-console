@@ -6,7 +6,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { AuditTrailScreen } from "./audit-screen";
 import type { AuditEventRecord } from "./audit-screen";
-import { FOLLOWUP_EVENT_TYPES, projectFollowupTranscript } from "./followup-transcript";
+import { FOLLOWUP_EVENT_TYPES, projectFollowupTranscript, refusalText } from "./followup-transcript";
 import { parseConsoleRoute } from "./routes";
 
 const followupEvent = (id: string, type: string, overrides: Partial<AuditEventRecord> = {}): AuditEventRecord => ({
@@ -1324,6 +1324,53 @@ describe("UT-CONSOLE-415-005: the refusal-empty prose survives the flag-driven r
     expect(screen.getByText("Question: empty on the record")).toBeVisible();
     expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
     expect(screen.queryByText(/No answer is recorded/)).not.toBeInTheDocument();
+  });
+});
+
+describe("UT-CONSOLE-496-001: the empty-anomaly arm is trim-aware — a whitespace-only refusal reason never renders the dangling prefix (SI-10)", () => {
+  // CONTRACT: a whitespace-only reason renders the anomaly by name, never
+  // the dangling "Refused: " prefix; the parser's preservation pin
+  // (UT-CONSOLE-480-004) is untouched by the render-side trim arm.
+  it("the refusalText ladder: \" \" / \"\\t\\n\" name the empty anomaly; \" x \" stays verbatim; undefined keeps the fallback", () => {
+    expect(refusalText(" ")).toBe("Refused: the refusal reason is empty on the record.");
+    expect(refusalText("\t\n")).toBe("Refused: the refusal reason is empty on the record.");
+    // The rule is String.prototype.trim's whitespace semantics, never
+    // ASCII-only: the Unicode space separators (NBSP, ideographic space)
+    // are trim-empty here too (fixture-pass boundary probe). Escaped, not
+    // literal — invisible literals are indistinguishable from plain
+    // spaces in review and editors may normalize them.
+    expect(refusalText("\u00a0\u3000")).toBe("Refused: the refusal reason is empty on the record.");
+    expect(refusalText(" outside context ")).toBe("Refused:  outside context ");
+    expect(refusalText(undefined)).toBe("Refused: the question is outside the recorded as-of-terminal context.");
+  });
+
+  it("a whitespace-only refusal reason renders the anomaly prose on the audit surface; the projection keeps the raw value and flags trim-empty in lockstep", () => {
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: " " }),
+    ];
+    const read = projectFollowupTranscript(events);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges[0].refusalReason).toBe(" ");
+    expect(read.exchanges[0].refusalReasonEmptyOnRecord).toBe(true);
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
+  });
+
+  it("the reason-\" \" fallback shape (refusal_reason absent, generic reason whitespace-only) flags and renders identically to the refusal_reason column", () => {
+    // CONTRACT: the flag keys on the RESOLVED value (refusal_reason,
+    // falling back to the generic reason column) — both columns feed
+    // the same single emptiness rule.
+    const events = [
+      followupEvent("evt-r", FOLLOWUP_EVENT_TYPES.outOfScopeRefused, { question: "can you restart prod?", refusalReason: undefined, reason: " " }),
+    ];
+    const read = projectFollowupTranscript(events);
+    expect(read.status).toBe("ready");
+    if (read.status !== "ready") return;
+    expect(read.exchanges[0].refusalReason).toBe(" ");
+    expect(read.exchanges[0].refusalReasonEmptyOnRecord).toBe(true);
+    render(<AuditTrailScreen route={parseConsoleRoute("/audit", "?correlation=corr-1")!} auditAccess read={{ status: "ready", lifecycle: { correlationId: "corr-1", caseId: "case-1", events } }} />);
+    expect(screen.getByText("Refused: the refusal reason is empty on the record.")).toBeVisible();
   });
 });
 
