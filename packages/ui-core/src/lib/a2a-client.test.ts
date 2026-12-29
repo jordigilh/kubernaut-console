@@ -800,6 +800,12 @@ describe("streamA2A error-detail wire string (#497)", () => {
     vi.restoreAllMocks();
   });
 
+  afterEach(() => {
+    // Restore AFTER the test too: a failed assertion mid-test must not
+    // leak spies into later suites in this file.
+    vi.restoreAllMocks();
+  });
+
   it("UT-CONSOLE-497-005a: a valid-string data.error detail drives the auth fence when the envelope message is empty", async () => {
     const onAuthenticationRequired = vi.fn();
     const onError = vi.fn();
@@ -861,6 +867,23 @@ describe("streamA2A error-detail wire string (#497)", () => {
     });
     expect(onStreamInterrupted).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("UT-CONSOLE-497-005f: a VALID string detail matching the transient probe still classifies transient (pass-through control)", async () => {
+    // The abstain must not over-reach: a genuine string detail keeps
+    // feeding the probe verbatim — onStreamInterrupted fires (maxRetries
+    // is hard-locked to 0, so a transient verdict interrupts, never loops).
+    const onStreamInterrupted = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "task", data: { error: "execution in progress" } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-transient-valid"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onStreamInterrupted,
+    });
+    expect(onStreamInterrupted).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it("UT-CONSOLE-497-005e: a truthy non-string error message abstains — the fatal Error carries the standing fallback, no fence", async () => {

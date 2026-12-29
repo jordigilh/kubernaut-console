@@ -59,6 +59,9 @@ describe("subscribeRRStatus", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    // Restore AFTER the test too: a failed assertion mid-test must not
+    // leak fetch spies into later suites in this file.
+    vi.restoreAllMocks();
   });
 
   it("UT-CONSOLE-STATUS-003: sends POST to /a2a/status with correct headers", async () => {
@@ -549,6 +552,23 @@ describe("subscribeRRStatus", () => {
     // record (the shared isRecord accepts arrays).
     expect(onPhaseChange).toHaveBeenNthCalledWith(1, "Investigating", {});
     expect(onPhaseChange).toHaveBeenNthCalledWith(2, "Investigating", {});
+  });
+
+  it("UT-CONSOLE-STATUS-497-007: an empty-string message abstains to the standing fallback", async () => {
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        error: { code: -32002, message: "" },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, maxRetries: 0 });
+
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: "Received an error response from the server.",
+      code: -32002,
+    }));
   });
 
   it("UT-CONSOLE-STATUS-497-006: malformed code shapes reachable on the JSON wire abstain to undefined", async () => {

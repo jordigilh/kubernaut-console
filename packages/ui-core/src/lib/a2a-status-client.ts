@@ -164,7 +164,7 @@ async function attemptSubscription(
       }
 
       if (parsed.method === "status/update" && parsed.params) {
-        const params = parsed.params as { phase: unknown; final?: unknown; metadata: Record<string, unknown> };
+        const params = parsed.params as { phase: unknown; final?: unknown; metadata: unknown };
         // kubernaut-console#90 (F-12): `phase` was cast straight to RRPhase
         // with no runtime check -- a missing/non-string phase (e.g. server
         // sends `phase: null`) would propagate to onPhaseChange unchecked.

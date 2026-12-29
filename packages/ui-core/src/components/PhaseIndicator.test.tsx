@@ -234,4 +234,21 @@ describe("PhaseIndicator", () => {
     expect(screen.getByTestId("phase-substatus")).toHaveTextContent("Stabilizing · 2s");
     expect(screen.getByTestId("phase-substatus").textContent).not.toContain("NaN");
   });
+
+  it("UT-CONSOLE-497-006d: empty-string EA fields abstain — the elapsed fallback renders (the boundary)", () => {
+    // asNullableString abstains "" exactly like a truthy non-string; the
+    // old cast treated a truthy non-empty string as present, so the empty
+    // string is the near-miss shape this pins.
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{ ea_phase: "", stabilization_deadline: "", started_at: "" }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    const sub = screen.getByTestId("phase-substatus");
+    expect(sub).toHaveTextContent("2s");
+    expect(sub.textContent).not.toContain("Stabilizing");
+  });
 });

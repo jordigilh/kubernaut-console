@@ -1884,8 +1884,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               if (sw > 0) rrUpdate.stabilizationWindow = sw;
             }
             if (event.metadata.started_at) {
-              const ts = new Date(asNullableString(event.metadata.started_at) ?? "").getTime();
-              if (!Number.isNaN(ts)) rrUpdate.verifyingStartedAt = ts;
+              // The normalized value gates the parse — an abstained
+              // non-string never reaches Date at all.
+              const startedAt = asNullableString(event.metadata.started_at);
+              if (startedAt) {
+                const ts = new Date(startedAt).getTime();
+                if (!Number.isNaN(ts)) rrUpdate.verifyingStartedAt = ts;
+              }
             }
           }
         }
