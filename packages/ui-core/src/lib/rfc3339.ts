@@ -72,6 +72,53 @@ export function normalizeRFC3339(value: string): string {
 }
 
 /**
+ * The sub-millisecond fraction of an RFC3339 time, compared DIGIT-WISE
+ * (moved from useChat's private copy — ONE definition for the
+ * chat-bridge family; RFC3339 permits arbitrary fraction digits, so a
+ * fixed-width numeric conversion mis-compares beyond 9 digits
+ * (.0000000001 would equal .000000001). Padding both digit strings to
+ * the LONGER length and comparing lexically is exact for digit-only
+ * strings of equal length. Only called for times equal at whole
+ * milliseconds; callers feed values isValidRFC3339Timestamp admitted.
+ */
+export function compareTimeFractions(a: string, b: string): number {
+  const fractionDigits = (time: string): string => {
+    const match = /\.(\d+)/.exec(time);
+    return match ? match[1]! : "0";
+  };
+  const fa = fractionDigits(a);
+  const fb = fractionDigits(b);
+  const width = Math.max(fa.length, fb.length);
+  const pa = fa.padEnd(width, "0");
+  const pb = fb.padEnd(width, "0");
+  if (pa < pb) return -1;
+  if (pa > pb) return 1;
+  return 0;
+}
+
+/**
+ * Chronological comparison for values isValidRFC3339Timestamp admitted:
+ * normalized milliseconds first (the finite-parse half of the predicate
+ * runs on the normalized value — parsing raw would reintroduce the
+ * engine-dependence the predicate disclaims), then the digit-wise
+ * fraction for sub-millisecond ties. On V8 the fraction is TRUNCATED to
+ * whole milliseconds (.0001 and .0009 parse equal) — the comparator is
+ * exact under truncation. An engine that ROUNDS instead would tie a
+ * fraction that crosses a millisecond boundary with the next second's
+ * value (.9999 vs …:01.000) and the fraction compare would then
+ * mis-order them — the same engine-dependence class the predicate's
+ * normalization disclaims, moot on V8. PRECONDITION: both values passed
+ * the predicate (finite parse guaranteed); the chat-bridge consumers
+ * enforce it via the pair predicate before any comparison.
+ */
+export function compareRFC3339(a: string, b: string): number {
+  const ma = Date.parse(normalizeRFC3339(a));
+  const mb = Date.parse(normalizeRFC3339(b));
+  if (ma !== mb) return ma - mb;
+  return compareTimeFractions(a, b);
+}
+
+/**
  * #402 (CodeRabbit): the FULL timestamp predicate — shape AND finite parse
  * AND calendar validity. A NORMALIZABLE impossibility (2026-02-30) passes
  * the shape and the native parse (which silently rolls it to March 2) —

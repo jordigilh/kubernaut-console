@@ -243,7 +243,10 @@ export function AuditTrailScreen({ route, read, auditAccess = false, trailIncomp
 function followupExchangeKind(exchange: FollowupExchange): "unanswered" | "refused" | "empty" | "answered" {
   if (exchange.answerNotRecorded) return "unanswered";
   if (exchange.refused) return "refused";
-  if (exchange.answerEmptyOnRecord) return "empty";
+  // The string comparison is the hand-construction backstop — the kind
+  // ladder is total over the exported type's value space (the refusal
+  // arm's empty-reason guard mirrors it).
+  if (exchange.answerEmptyOnRecord || exchange.answer === "") return "empty";
   return "answered";
 }
 
@@ -289,7 +292,7 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
              * already use the role). */}
             {exchange.attributionAmbiguous === true && (
               <p role="note" data-followup-ambiguity="true">
-                The identical question text was attempted more times than it is determinately answered on the record; which attempt this{" "}
+                The identical question text was attempted more times than it is determinately answered in the loaded trail; which attempt this{" "}
                 {exchange.answerNotRecorded === true ? "unanswered entry" : "outcome"} belongs to is not derivable from
                 the loaded trail (no exchange-level link in this read — kubernaut#2899).
               </p>
@@ -330,15 +333,17 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
           : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
       );
     case "refused": {
-      // Grounded round-5: the adapter PRESERVES an empty-string refusal
-      // reason as a record anomaly — the `||` fallback collapsed it back to
-      // the generic prose and masked the anomaly. Mirror the answer arm's
-      // honesty: a present-but-empty reason gets its own named note.
-      if (exchange.refusalReason !== undefined && exchange.refusalReason !== "") {
-        return <p role="alert">Refused: {exchange.refusalReason}</p>;
-      }
-      if (exchange.refusalReason === "") {
+      // The projection flags the resolved-empty refusal reason
+      // (refusalReasonEmptyOnRecord — the answer arm's
+      // answerEmptyOnRecord mirrored); the flag is primary, with the
+      // string comparison as the type-boundary backstop — a
+      // hand-constructed exchange carrying refusalReason "" without the
+      // flag still renders named, never "Refused: ".
+      if (exchange.refusalReasonEmptyOnRecord || exchange.refusalReason === "") {
         return <p role="alert">Refused: the refusal reason is empty on the record.</p>;
+      }
+      if (exchange.refusalReason !== undefined) {
+        return <p role="alert">Refused: {exchange.refusalReason}</p>;
       }
       return <p role="alert">Refused: the question is outside the recorded as-of-terminal context.</p>;
     }

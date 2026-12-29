@@ -3,7 +3,7 @@ import { buildStreamRequest, streamA2A } from "../lib/a2a-client";
 import { mockStreamA2A } from "../lib/a2a-mock";
 import type { A2AEvent, DataPart, StatusUpdateEvent } from "../lib/a2a-types";
 import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_DEFAULT, type SessionTranscriptEvent } from "../console/session-transcript-read";
-import { isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
+import { compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
 import { CHAT_HISTORY_MAX_MESSAGES } from "../lib/chat-history-store";
 import { AuthContext } from "../providers/auth";
@@ -704,33 +704,14 @@ function truncatedOutcome(result: { completeness?: "complete" | "truncated" }, e
  * (CodeRabbit): Date.parse collapses fractions to whole milliseconds, so
  * 10:00:00.0001Z and 10:00:00.0009Z compare EQUAL at the ms — the
  * fraction-aware compare below orders them correctly; the messageId
- * tie-break runs ONLY for instants equal at full precision. */
+ * tie-break runs ONLY for instants equal at full precision. The fraction
+ * compare is the shared lib/rfc3339 definition (the store's floor anchor
+ * consumes the same discipline). */
 function compareTranscriptEvents(a: SessionTranscriptEvent, b: SessionTranscriptEvent): number {
   if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
   const fractionOrder = compareTimeFractions(a.time, b.time);
   if (fractionOrder !== 0) return fractionOrder;
   if (a.messageId !== b.messageId) return a.messageId < b.messageId ? -1 : 1;
-  return 0;
-}
-
-/** The sub-millisecond fraction of an RFC3339 time, compared DIGIT-WISE
- * (CodeRabbit + fresh-eyes): RFC3339 permits arbitrary fraction digits, so
- * a fixed-width numeric conversion mis-compares beyond 9 digits
- * (.0000000001 would equal .000000001). Padding both digit strings to the
- * LONGER length and comparing lexically is exact for digit-only strings of
- * equal length. Only called for times equal at whole milliseconds. */
-function compareTimeFractions(a: string, b: string): number {
-  const fractionDigits = (time: string): string => {
-    const match = /\.(\d+)/.exec(time);
-    return match ? match[1]! : "0";
-  };
-  const fa = fractionDigits(a);
-  const fb = fractionDigits(b);
-  const width = Math.max(fa.length, fb.length);
-  const pa = fa.padEnd(width, "0");
-  const pb = fb.padEnd(width, "0");
-  if (pa < pb) return -1;
-  if (pa > pb) return 1;
   return 0;
 }
 

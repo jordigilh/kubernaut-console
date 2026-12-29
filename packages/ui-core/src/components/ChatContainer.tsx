@@ -1638,10 +1638,18 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (cardToken) approvalReviewTokensRef.current[rarName] = cardToken;
       const reviewToken = approvalReviewTokensRef.current[rarName];
       if (!reviewToken?.trim()) {
+        const preRefreshRound = approvalRoundByRarRef.current[rarName] ?? 0;
         const refreshed = await refreshApprovalBinding(rarName, conversationGeneration, stillSameInvestigation);
         // Drift fence BEFORE any dispatch: only a read happened — nothing
         // was sent, so the card stays decidable (return false).
         if (!stillSameInvestigation()) return false;
+        // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
+        // R2): the baseline absorbs ONLY this dispatch's own refresh bump —
+        // a landed refresh's bump IS the map sampled here (its tail is
+        // synchronous through return; keep this stretch await-free);
+        // otherwise any advance is a superseding read's bump.
+        const baselineRound = refreshed === true ? approvalRoundByRarRef.current[rarName] ?? 0 : preRefreshRound;
+        if ((approvalRoundByRarRef.current[rarName] ?? 0) !== baselineRound) return false;
         approvalNoticeRarRef.current = rarName;
         if (refreshed === "denied") {
           // Synthesis finding 2: the access-changed notice + cleared card
@@ -1727,6 +1735,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // suppressed; the re-read either replaced the card or stripped
           // its stale token).
           if (!stillSameInvestigation()) return false;
+          // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
+          // R2): the not-landed baseline is the DISPATCH-TIME round (a
+          // branch-entry capture would absorb a bump landing during the
+          // approve's own flight); the landed refresh's bump is the map
+          // sampled here (its tail is synchronous through return; keep
+          // this stretch await-free).
+          const baselineRound = refreshed === true ? approvalRoundByRarRef.current[rarName] ?? 0 : dispatchedRound;
+          if ((approvalRoundByRarRef.current[rarName] ?? 0) !== baselineRound) return false;
           approvalNoticeRarRef.current = rarName;
           if (refreshed === "denied") {
             // Synthesis finding 2 parity: the access-changed notice + the

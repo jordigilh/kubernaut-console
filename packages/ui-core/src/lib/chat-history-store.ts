@@ -5,7 +5,7 @@ import type { ChatStorage } from "./session-state";
 // #402: the canonical RFC3339 timestamp shape (gate round: this was the
 // codebase's eighth verbatim copy of the pattern; the sibling-file
 // consolidation is #424-class family debt).
-import { isValidRFC3339Timestamp } from "./rfc3339";
+import { compareRFC3339, isValidRFC3339Timestamp } from "./rfc3339";
 
 /**
  * Browser-owned, scope-partitioned conversation history store (issue #167).
@@ -449,8 +449,14 @@ function stampingCrossCheckHolds(stamp: "bridge" | undefined, messages: HistoryS
 
 /**
  * Floor anchor: the index of the COMPLETE bridge pair carrying the
- * MAXIMUM serverTime (string compare — RFC3339 UTC from the same wire
- * family; ties resolve to the LAST in array order), or -1 when no
+ * MAXIMUM serverTime as a PARSED INSTANT — normalized milliseconds plus
+ * a digit-wise fraction tie-break (the validation gate deliberately
+ * admits permissive RFC3339 forms — fractional seconds, numeric
+ * offsets, lowercase t/z, space separators — whose raw string order is
+ * not chronological; a mixed-format snapshot must never let a
+ * string-greater-but-earlier pair steal the exemption, or the true
+ * max's eviction orphans keyed events above the surviving floor). Ties
+ * at full precision resolve to the LAST in array order, or -1 when no
  * complete pair exists. Computed per trim invocation.
  */
 function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
@@ -459,7 +465,7 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]!;
     if (!isCompleteBridgePair(message)) continue;
-    if (anchor === -1 || message.serverTime! >= anchorTime) {
+    if (anchor === -1 || compareRFC3339(message.serverTime!, anchorTime) >= 0) {
       anchor = i;
       anchorTime = message.serverTime!;
     }
