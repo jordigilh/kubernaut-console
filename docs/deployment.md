@@ -127,6 +127,157 @@ staticClients:
 
 ---
 
+## Local/Kind deployment with an IdP
+
+The console has **no supported auth path in a Kind/local cluster without an
+OIDC identity provider** — and this fail-closed behavior is by design
+([ADR-009](adr/009-live-e2e-real-cluster-strategy.md): the API Frontend has
+no dev/test auth bypass). Every browser-to-AF path terminates in a real
+user JWT: `deploy/kind/oauth2-proxy.yaml` runs oauth2-proxy with
+`--provider=oidc --oidc-issuer-url=http://dex.kubernaut-system.svc:5556/dex`,
+so without Dex the OIDC discovery fails, the proxy cannot authenticate
+anyone (readiness `/oauth2/ping` fails), and
+`--skip-jwt-bearer-tokens=true` validates against the same issuer's JWKS —
+equally dead without Dex. No IdP → no user identities → no console.
+
+The Kubernetes API server **cannot substitute**: it verifies identities but
+does not issue them to browser users (no `/authorize`, no `/token` a user
+can complete; ServiceAccount tokens are workload identity without user
+claims, and per-user audit attribution — FedRAMP AU-2/AU-3 — keys off user
+claims). Standing up an IdP is therefore the prerequisite, not an option.
+
+The sections below take a bare Kind cluster from zero to a working console
+login. Everything here is **dev-only**: synthetic secrets,
+`--cookie-secure=false`, static password connectors — not a production
+template.
+
+### 1. Deploy Dex into the cluster
+
+Apply a minimal Dex deployment (Service on port 5556 in
+`kubernaut-system`) with a static password connector carrying the synthetic
+dev users. The upstream reference fixture is
+[`deploy/apifrontend/overlays/e2e/dex.yaml`](https://github.com/jordigilh/kubernaut/blob/main/deploy/apifrontend/overlays/e2e/dex.yaml)
+(the `kubernaut` repo); the demo lane in
+[kubernaut-demo-scenarios](https://github.com/jordigilh/kubernaut-demo-scenarios)
+applies the same shape. Its essential ConfigMap:
+
+```yaml
+issuer: http://dex.kubernaut-system.svc:5556/dex
+staticClients:
+  - id: kubernaut-apifrontend        # the client the Kind proxy Secret uses
+    name: Kubernaut API Frontend
+    secret: e2e-client-secret
+    redirectURIs:
+      - http://localhost:4180/oauth2/callback
+enablePasswordDB: true
+staticPasswords:
+  - email: "e2e-user@kubernaut.ai"
+    hash: "$2a$10$..."                # bcrypt of "password"
+    username: "e2e-user"
+    userID: "e2e-user-id"
+```
+
+Register the console redirect exactly as
+[`deploy/kind/dex-client.yaml`](../deploy/kind/dex-client.yaml) documents:
+add `http://localhost:4180/oauth2/callback` to the
+`kubernaut-apifrontend` client's `redirectURIs` (the client id the proxy
+Secret carries; the oauth2-proxy `--redirect-url` flag names the same URI),
+then `kubectl rollout restart deployment/dex -n kubernaut-system`.
+
+### Alternative: Keycloak
+
+Deploy Keycloak instead of Dex (the live-e2e fleet uses this lane; see
+`e2e/live/scripts/preflight-fleet.sh`): a realm with the console client
+(`kubernaut-apifrontend`, confidential, redirect
+`http://localhost:4180/oauth2/callback`), a synthetic user, and **the
+`offline_access` scope available to the client**. The offline_access
+lesson is load-bearing (kubernaut#2945, kubernaut-operator#727): without a
+refresh token the oauth2-proxy session's `ExpiresOn` follows the IdP
+token, and long sessions hard-expire mid-run. The Kind proxy therefore
+requests `--scope=openid email profile groups offline_access` with
+`--cookie-refresh=30m` — mirror that in the Keycloak client's optional
+scopes.
+
+### 2. (Optional) Connect kube-apiserver to the IdP
+
+**Not a console prerequisite.** The console chain (oauth2-proxy → API
+Frontend) never passes through the kube-apiserver; AF validates JWTs via
+its own `jwtProviders[].jwksURL`. The apiserver's `--oidc-*` flags matter
+only if you also want `kubectl` to accept Dex/Keycloak logins. With Kind,
+add them as `extraArgs` in the cluster config:
+
+```yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+kubeadmConfigPatches:
+  - |
+    apiVersion: kubelet.config.k8s.io/v1beta1
+    kind: KubeletConfiguration
+  - |
+    apiVersion: kubeadm.k8s.io/v1beta3
+    kind: ClusterConfiguration
+    apiServer:
+      extraArgs:
+        oidc-issuer-url: "http://dex.kubernaut-system.svc:5556/dex"
+        oidc-client-id: "kubernaut-apifrontend"
+        oidc-username-claim: "email"
+```
+
+(Recreate the cluster to apply — Kind cannot patch apiserver flags on a
+running cluster.)
+
+### 3. Deploy the Kubernaut CR pointing at the IdP
+
+On the operator path, set the console and AF auth blocks (see the
+[operator documentation](https://github.com/jordigilh/kubernaut-operator)
+for the full field reference):
+
+```yaml
+spec:
+  console:
+    enabled: true
+    auth:
+      issuerUrl: http://dex.kubernaut-system.svc:5556/dex
+      clientId: kubernaut-apifrontend
+      clientSecret: e2e-client-secret
+  apiFrontend:
+    jwtProviders:
+      - issuerUrl: http://dex.kubernaut-system.svc:5556/dex
+        jwksURL: http://dex.kubernaut-system.svc:5556/dex/keys
+```
+
+**Known silent-failure mode:** an empty `jwksURL` makes AF fall back to
+fetching JWKS from the bare issuer URL — which is not a JWKS document — and
+every token then fails signature verification silently at INFO level
+(diagnosed in `e2e/live/scripts/preflight-fleet.sh`; bump
+`spec.apiFrontend.logging.level` to `DEBUG` to see "malformed token:
+signature verification failed"). Always set the explicit JWKS path (Dex:
+`.../dex/keys`; Keycloak: `.../realms/<realm>/protocol/openid-connect/certs`).
+
+### 4. Verify
+
+```bash
+# A token from Dex (ROPC against /token):
+TOKEN=$(curl -s -X POST http://localhost:5556/dex/token \
+  -d grant_type=password \
+  -d client_id=kubernaut-apifrontend \
+  -d client_secret=e2e-client-secret \
+  -d username=e2e-user@kubernaut.ai \
+  -d password=password | jq -r .access_token)
+
+# Through the proxy, an authenticated call must pass:
+curl -H "Authorization: Bearer $TOKEN" \
+  http://localhost:30418/a2a/access -H 'Content-Type: application/json' -d '{}'
+
+# Browser login at the console:
+open http://localhost:30418
+# Login: e2e-user@kubernaut.ai / password
+```
+
+If the browser login loops or 502s, check the Dex client's redirect URIs
+first (the troubleshooting table's "OIDC redirect loop" row), then the AF
+`jwksURL` (step 3).
+
 ## Nginx Configuration
 
 ### Security Headers
