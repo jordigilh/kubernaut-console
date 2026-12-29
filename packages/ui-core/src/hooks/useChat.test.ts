@@ -2639,7 +2639,7 @@ describe("useChat", () => {
       expect(lastAgent.approvalResolution).toBeUndefined();
     });
 
-    // #494 (C1): wire-identity approval rounds. Control objectives: AC-12
+    // Wire-identity approval rounds. Control objectives: AC-12
     // (the approval journey stays completable — a stale round never
     // resolves the fresh round's surface), SOC2 CC6.1 (decision-surface
     // integrity — the stamped decision belongs to the armed round).
@@ -2699,27 +2699,27 @@ describe("useChat", () => {
 
       const marker = () => result.current.messages.find((m) => m.approvalRef?.ref === "rar-round")!;
 
-      // Round 1 arms, then round 2 re-arms the SAME name in the same turn
+      // The first arming lands, then a same-name re-arm in the same turn
       // (a delete/recreate: new rarUid) — the current-turn marker carries
-      // round 2's identity (R3's uid-aware dedup overwrites it).
+      // the re-armed round's identity (the uid-aware dedup overwrites it).
       await act(async () => { emit!(approvalRequest("uid-1")); });
       await act(async () => { emit!(approvalRequest("uid-2")); });
       await waitFor(() => {
         expect(result.current.messages.some((m) => m.approvalRef?.ref === "rar-round")).toBe(true);
       });
 
-      // A late ROUND-1 resolution (the #475 dispatch-latency window, now
-      // wire-discriminated) must never stamp the round-2 marker (R4.3).
+      // A late prior-arming resolution (the dispatch-latency window, now
+      // wire-discriminated) must never stamp the re-armed marker.
       await act(async () => { emit!(resolution("uid-1", "Rejected")); });
       expect(marker().approvalResolution).toBeUndefined();
 
-      // The round-2 resolution converges normally onto the same marker.
+      // The re-armed round's own resolution converges onto the same marker.
       await act(async () => { emit!(resolution("uid-2", "Approved")); });
       expect(marker().approvalResolution?.decision).toBe("Approved");
       expect(marker().rarUid).toBe("uid-2");
     });
 
-    // #494 (C2): uid-match control — the abstention guard is not over-broad.
+    // uid-match control — the abstention guard is not over-broad.
     // Control objectives: AC-12, SOC2 CC6.1.
     it("UT-CONSOLE-CHAT-066: a resolution whose rarUid MATCHES the marker's stamps — the round-unchanged path", async () => {
       vi.useRealTimers();
@@ -2757,7 +2757,7 @@ describe("useChat", () => {
       expect(marker.rarUid).toBe("uid-1");
     });
 
-    // #494 (C3): the name-only fallback — a uid-carrying resolution stamps
+    // The name-only fallback — a uid-carrying resolution stamps
     // an uid-LESS marker (status-minted/restored class). Control objectives:
     // AC-12, SOC2 CC6.1.
     it("UT-CONSOLE-CHAT-067: a uid-carrying resolution stamps a marker minted without a rarUid (pre-identity surface)", async () => {
@@ -2796,7 +2796,7 @@ describe("useChat", () => {
       expect(marker.approvalResolution?.decision).toBe("Approved");
     });
 
-    // #494 (C4): uid-aware turn-scoped dedup — same name + same uid is
+    // uid-aware turn-scoped dedup — same name + same uid is
     // idempotent; same name + different uid is a fresh round (overwrite,
     // resolution cleared). Control objectives: AC-12, SOC2 CC6.1.
     it("UT-CONSOLE-CHAT-068: a same-uid repeated request is idempotent; a different-uid request re-stamps the marker and clears the resolution", async () => {
@@ -2835,7 +2835,7 @@ describe("useChat", () => {
         metadata: { type: "approval_request_resolved" },
       });
 
-      // Round 1 arms and resolves.
+      // The first arming arms and resolves.
       await act(async () => { emit!(request("uid-1")); });
       await act(async () => { emit!(resolution("uid-1")); });
       // A same-uid re-delivery of the request is idempotent: the marker
@@ -2852,7 +2852,7 @@ describe("useChat", () => {
       expect(markers[0].approvalResolution).toBeUndefined();
     });
 
-    // #494 (C5): resolution-before-marker with uid — the fallback stamp
+    // resolution-before-marker with uid — the fallback stamp
     // carries the identity; a later same-uid request skips (idempotent), a
     // different-uid request overwrites. Control objectives: AC-12, CC6.1.
     it("UT-CONSOLE-CHAT-069: a uid-carrying resolution with no marker stamps marker+resolution+uid onto the turn message", async () => {

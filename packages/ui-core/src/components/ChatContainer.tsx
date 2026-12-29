@@ -782,9 +782,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // CR #6: a DIFFERENT RAR's marker — the prior RAR's resolution is
           // not this RAR's history. Dropping it mirrors the side card's
           // name-guard; the ref-unchanged early return above preserves it.
-          // #494 R5: the prior RAR's rarUid dies with it — a stale uid
-          // under the new marker would misfire useChat's uid-mismatch
-          // abstention against this RAR's FRESH round.
+          // The prior RAR's rarUid dies with it — a stale uid under the
+          // new marker would misfire useChat's uid-mismatch abstention
+          // against this RAR's FRESH round.
           updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: { ref: approvalData.name, source: "live-rar" }, approvalResolution: undefined, rarUid: undefined };
           return updated;
         }

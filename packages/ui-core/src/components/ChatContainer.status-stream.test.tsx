@@ -2590,7 +2590,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
-  // #494 (C6): the ChatContainer :771 different-RAR rewrite clears the prior
+  // The ChatContainer different-RAR marker rewrite clears the prior
   // RAR's rarUid — without the clear, the stale uid survives under the new
   // marker and useChat's uid-mismatch abstention misfires against the FRESH
   // RAR's own resolution. Control objectives: AC-12, SOC2 CC6.1.
