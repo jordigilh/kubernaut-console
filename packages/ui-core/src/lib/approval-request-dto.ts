@@ -26,18 +26,25 @@ function asEvidenceCollected(value: unknown): string[] | undefined {
 }
 
 /**
- * Shape-guards the wire's recommended-workflow projection: workflowId,
- * version, and rationale are required strings; anything else abstains
- * (#473 sweep, ASVS V5.1 — the payload is untrusted).
+ * Shape-guards the wire's recommended-workflow projection. The DTO
+ * family's id key is `name` (crd_tools.go maps RAR
+ * RecommendedWorkflow.WorkflowID to recommended_workflow.name; version
+ * optional, no rationale on the wire — the rar-stage-3 matrix); the
+ * camel/snake/Go spellings are accepted for parity with
+ * mapWorkflowSnapshot. A missing id abstains; missing version/rationale
+ * map to the explicit unknown spelling "" (#473 sweep, ASVS V5.1).
  */
 function asRecommendedWorkflow(value: unknown): ApprovalRequest["recommendedWorkflow"] {
   const record = asRecordOrNull(value);
   if (!record) return undefined;
-  const workflowId = asNullableString(record.workflowId) ?? asNullableString(record.workflow_id);
-  const version = asNullableString(record.version);
-  const rationale = asNullableString(record.rationale);
-  if (!workflowId || !version || !rationale) return undefined;
-  return { workflowId, version, rationale };
+  const workflowId = asNullableString(record.name)
+    ?? asNullableString(record.workflowId) ?? asNullableString(record.workflow_id) ?? asNullableString(record.WorkflowID);
+  if (!workflowId) return undefined;
+  return {
+    workflowId,
+    version: asNullableString(record.version) ?? "",
+    rationale: asNullableString(record.rationale) ?? "",
+  };
 }
 
 /**

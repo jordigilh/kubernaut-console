@@ -43,13 +43,31 @@ A truthy non-string `investigationSummary` in a
   A truthy non-string normalizes to `undefined` (or the field's
   standing default), the guarded render abstains — matching the file's
   untrusted-payload contract (ASVS render-time input validation).
-- R2: fields NOT feeding direct JSX children stay as-is, named here so
-  the sweep is closed: `name`/`namespace` (identity/fetch keys, never
-  rendered as children), `requiredBy` (`Date.parse` NaN-degrades),
-  `reviewToken` (token-binding value), `decision`/`decidedBy` (#472
-  contrast receipt), and the structured casts (`recommendedWorkflow`,
-  `recommendedActions`, `alternativesConsidered`, `policyEvaluation`,
-  `evidenceCollected`) whose normalization is a different defect class.
+- R2 (SUPERSEDED by the OCR-loop sibling sweeps, rounds 1-3 — receipts in
+  the OCR results; every blind cast in the mapping is now normalized):
+  the original carve-out (identity fields, the structured-cast family,
+  `requiredBy`/`reviewToken`) held only until the loop's reviewers traced
+  each remaining cast to the same untrusted-payload hazard. The final
+  scope: EVERY mapped field normalizes — `name`/`namespace`/
+  `remediationRequestName` (asNullableString + rarName fallback),
+  `confidence` (Number.isFinite, 0 default), `evidenceCollected`
+  (asEvidenceCollected: array-of-strings filter, empty/malformed
+  abstains), `policyEvaluation` (asPolicyEvaluation: policy-name guard,
+  matchedRules string filter, missing decision → the explicit-unknown
+  `""` spelling), the recommended trio (asRecommendedWorkflow mapping the
+  DTO family's `{ name, version }` id key per the rar-stage-3 matrix;
+  asItemList projections for actions/alternatives), `requiredBy` and
+  `reviewToken` (asNullableString). `decision`/`decidedBy` keep the
+  #472-contrast render behavior and normalize to the abstain spelling.
+- R2a (valid-wire behavior receipt, subagent line-trace): `""` is a
+  well-formed string that `asNullableString` declines, so four
+  previously-pass-through spellings now take their abstain/default
+  path for VALID wire data: `metadata.name: ""` falls back to `rarName`
+  (identity keys align with the marker ref); `reason: ""` falls through
+  to the default text (no empty `<p>`); `requiredBy: ""` maps to
+  now+5min (the card expires instead of a permanent NaN countdown);
+  `confidenceLevel: ""` maps to `"Medium"`. All land on the
+  abstain/default path — intended, receipted here.
 - R3: parse-level behavior (`parseApprovalToolResult`) is untouched.
 
 ## Acceptance cells
@@ -71,6 +89,11 @@ All in a new `packages/ui-core/src/lib/approval-request-dto.test.ts`.
   passes through verbatim.
 - UT-CONSOLE-473-005 (no-regression): a well-formed payload maps
   unchanged (string values verbatim, defaults intact).
+- UT-CONSOLE-473-006..012 (OCR-loop grown, rounds 1-3): the R2/R2a
+  expanded-scope cells — evidenceCollected boundary/mixed-spelling,
+  policyEvaluation shape guards, token/decision/decidedBy abstain paths,
+  confidence/requiredBy finite-parse defaults, identity-field fallbacks,
+  and the recommended trio (wire `{ name, version }` shape pinned).
 
 ## Probes
 
@@ -89,8 +112,18 @@ standing exit.
 
 ## Residuals
 
-- None. The structured-cast family (R2) is a different defect class,
-  named here, not folded.
+- The empty-string conventions differ BY DESIGN: `decision`/`decidedBy`
+  abstain to `undefined` (the consumer's pending/re-open branches key on
+  presence), while `recommendedWorkflow.version`/`rationale` and
+  `policyEvaluation.decision` map to the explicit-unknown `""` spelling
+  (the type requires a string; the rar-stage-3 matrix renders unknown as
+  explicit). Both conventions are pinned by cells; a future consumer of
+  the recommended trio must treat `""` as "not supplied", never
+  "recorded empty" (subagent line-trace receipt).
+- Pre-existing, unchanged by this slice (subagent line-trace, named not
+  folded): `isApprovalRequest` admits `name: ""`, so a live marker for it
+  is stamped and later stripped on restore; `confidence` is unclamped
+  (87 renders "8700%").
 
 # Option-selection receipt (ADD path, in-loop order)
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import {
   approvalRefMarkerFromSessionEventPayload,
   isApprovalRefCandidate,
@@ -18,10 +18,16 @@ import type { ApprovalListItem } from "./approval-review";
 // EXISTENCE only, never decision attribution (owner-accepted adjacency
 // residual).
 
-// The single-construction-site assertion's source reader (#470): walks
-// ALL production source (every .ts/.tsx outside tests/stories), so a new
-// stray literal in any file fails the census — not only files remembered
-// when the cell was written.
+// Anchored to THIS file's location, never the runner's cwd: the census
+// must not depend on where vitest was launched from.
+const srcRoot = resolve(import.meta.dirname, "..");
+
+// Walks ALL production source under the package's src (every .ts/.tsx
+// outside tests/stories), so a new stray literal in any file fails the
+// census — not only files remembered when the cell was written. Paths
+// are reported relative to srcRoot: a same-named file in another
+// subdirectory cannot slip past the assertion. Scope: literal quote
+// spellings of the marker's source value, this package's src only.
 function productionSources(dir: string): Array<{ name: string; source: string }> {
   const out: Array<{ name: string; source: string }> = [];
   for (const entry of readdirSync(dir)) {
@@ -30,7 +36,7 @@ function productionSources(dir: string): Array<{ name: string; source: string }>
       if (entry === "test") continue;
       out.push(...productionSources(full));
     } else if (/\.(ts|tsx)$/.test(entry) && !/\.(test|spec|stories)\./.test(entry)) {
-      out.push({ name: entry, source: readFileSync(full, "utf8") });
+      out.push({ name: relative(srcRoot, full), source: readFileSync(full, "utf8") });
     }
   }
   return out;
@@ -136,18 +142,16 @@ describe("liveRarApprovalRef (single construction site, #470)", () => {
     // census walks ALL production source (not a remembered file list)
     // and matches single- and double-quoted spellings.
     const literal = /source:\s*["'`]\s*live-rar\s*["'`]/;
-    // Anchored to THIS file's location, never the runner's cwd: the census
-    // must not depend on where vitest was launched from.
-    const srcDir = resolve(import.meta.dirname, "..");
-    const hits = productionSources(srcDir)
+    const hits = productionSources(srcRoot)
       .filter(({ source }) => literal.test(source))
+      // Relative path, not bare name: a same-named file in another src
+      // subdirectory must not slip past the assertion.
       .map(({ name }) => name);
-    expect(hits).toEqual(["approval-ref.ts"]);
+    expect(hits).toEqual(["lib/approval-ref.ts"]);
   });
 });
 
 describe("isApprovalRefMarker (persisted/restored shape)", () => {
-
   it("UT-CONSOLE-406-018: validates the marker a tampered snapshot may carry — only a well-formed {ref, source} survives restore", () => {
     expect(isApprovalRefMarker({ ref: "rar-1", source: "live-rar" })).toBe(true);
     expect(isApprovalRefMarker({ ref: "rr-1", source: "session-approval-ref" })).toBe(true);

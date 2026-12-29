@@ -156,20 +156,28 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(toApprovalRequest({ remediation_request: "rr-1" }, "rar-1").remediationRequestName).toBe("rr-1");
   });
 
-  it("UT-CONSOLE-473-012 (sweep, recommended trio): malformed shapes abstain; valid shapes pass verbatim; malformed camel values fall through to valid snake values", () => {
+  it("UT-CONSOLE-473-012 (sweep, recommended trio): malformed shapes abstain; the WIRE spelling ({ name, version }, no rationale) maps; valid shapes pass; malformed camel values fall through to valid snake values", () => {
     expect(toApprovalRequest({ recommendedWorkflow: { evil: 1 } }, "rar-1").recommendedWorkflow).toBeUndefined();
-    expect(toApprovalRequest({ recommendedWorkflow: { workflowId: "wf-1", version: "1", rationale: { evil: 1 } } }, "rar-1").recommendedWorkflow).toBeUndefined();
+    expect(toApprovalRequest({ recommendedWorkflow: { name: 42, version: "1" } }, "rar-1").recommendedWorkflow).toBeUndefined();
+    // The DTO family's actual id key is `name` (rar-stage-3 matrix:
+    // crd_tools.go maps WorkflowID → recommended_workflow.name); a
+    // well-formed live payload must NOT abstain — version/rationale map
+    // to the explicit unknown spelling "".
+    const wire = toApprovalRequest({ recommended_workflow: { name: "increase-container-memory", version: "1.0.7" } }, "rar-1");
+    expect(wire.recommendedWorkflow).toEqual({ workflowId: "increase-container-memory", version: "1.0.7", rationale: "" });
+    const noVersion = toApprovalRequest({ recommended_workflow: { name: "wf-no-version" } }, "rar-1");
+    expect(noVersion.recommendedWorkflow).toEqual({ workflowId: "wf-no-version", version: "", rationale: "" });
+    const camel = toApprovalRequest({ recommendedWorkflow: { workflowId: "wf-1", version: "1" } }, "rar-1");
+    expect(camel.recommendedWorkflow).toEqual({ workflowId: "wf-1", version: "1", rationale: "" });
     expect(toApprovalRequest({ recommendedActions: "not-an-array" }, "rar-1").recommendedActions).toBeUndefined();
     expect(toApprovalRequest({ recommendedActions: [{ action: "run", rationale: { evil: 1 } }] }, "rar-1").recommendedActions).toBeUndefined();
     expect(toApprovalRequest({ recommendedActions: [] }, "rar-1").recommendedActions).toBeUndefined();
     expect(toApprovalRequest({ alternativesConsidered: [{ approach: 42, prosCons: "ok" }] }, "rar-1").alternativesConsidered).toBeUndefined();
     // Valid shapes pass verbatim; malformed items drop, valid items survive.
     const valid = toApprovalRequest({
-      recommendedWorkflow: { workflowId: "wf-1", version: "1", rationale: "safest" },
       recommendedActions: [{ action: "run", rationale: "fast" }, { action: 42 }],
       alternativesConsidered: [{ approach: "patch", prosCons: "small blast radius" }],
     }, "rar-1");
-    expect(valid.recommendedWorkflow).toEqual({ workflowId: "wf-1", version: "1", rationale: "safest" });
     expect(valid.recommendedActions).toEqual([{ action: "run", rationale: "fast" }]);
     expect(valid.alternativesConsidered).toEqual([{ approach: "patch", prosCons: "small blast radius" }]);
     // Mixed spelling: malformed camel falls through to valid snake.
