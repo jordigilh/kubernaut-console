@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { subscribeRRStatus, buildStatusSubscribeRequest } from "./a2a-status-client";
+import { WIRE_ERROR_FALLBACK } from "./wire-string";
 import type { StatusSubscribeOptions, RRPhase } from "./a2a-status-client";
 
 function createSSEResponse(frames: string[]): Response {
@@ -473,7 +474,7 @@ describe("subscribeRRStatus", () => {
 
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-      message: "Received an error response from the server.",
+      message: WIRE_ERROR_FALLBACK,
       code: -32002,
     }));
   });
@@ -570,7 +571,7 @@ describe("subscribeRRStatus", () => {
     await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, maxRetries: 0 });
 
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({
-      message: "Received an error response from the server.",
+      message: WIRE_ERROR_FALLBACK,
       code: -32002,
     }));
   });

@@ -5686,6 +5686,25 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     expect(bar).toHaveTextContent("Deployment/api");
   });
 
+  it("UT-CONSOLE-497-008: a near-miss wire phase ('toString') maps to nothing on the banner — the inherited-value hazard stays closed", async () => {
+    // PHASE_MAP is a plain object; without the own-property guard a
+    // "toString" phase resolves to Object.prototype.toString (a truthy
+    // function) and stamps a non-phase into the typed phase state.
+    wireBareRRViaChatStream();
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("toString", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    // The banner keeps the chat-stream phase (Investigating), never a
+    // function/object; nothing crashes.
+    const banner = await screen.findByText(/Investigating/);
+    expect(banner).toBeInTheDocument();
+  });
+
   // UT-CONSOLE-497-002 (disposition, no cell — DD R2a): the terminal
   // deferred-context stash has NO live consumer post-#397 — the follow-up
   // branch skips the pendingContext merge by design (useChat.ts:1327-1335),

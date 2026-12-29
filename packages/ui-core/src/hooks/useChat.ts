@@ -1837,7 +1837,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // ChatMessage fields. The ONE exception in this block is
         // stabilization_window (a duration, not a string field): its
         // parseDuration cast stays with follow-up #503 (owner-ratified
-        // carve-out), as do the out-of-block metadata casts.
+        // carve-out), as do the out-of-block metadata casts — the
+        // artifact rr_id (:1619), the execution_progress payload
+        // (:1713-1741), verification_step step/status/detail (:1990+),
+        // the parsed decision-body option fields incl. ruled_out_reason
+        // (:2126-2134), and the output-branch swRaw (:2171).
         const metaAlertName = asNullableString(event.metadata.alert_name);
         if (metaAlertName) rrUpdate.alertName = metaAlertName;
         const metaNamespace = asNullableString(event.metadata.namespace);
