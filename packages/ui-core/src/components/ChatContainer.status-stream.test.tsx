@@ -8,7 +8,7 @@
  * pair; the standalone ChatContainer entry and its tab-global sessionStorage
  * persistence were removed.
  */
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import { buildStreamRequest } from "../lib/a2a-client";
 import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { parseApprovalToolResult } from "../lib/approval-request-dto";
@@ -5699,10 +5699,12 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await sendAndSettle(input);
 
-    // The banner keeps the chat-stream phase (Investigating), never a
-    // function/object; nothing crashes.
-    const banner = await screen.findByText(/Investigating/);
-    expect(banner).toBeInTheDocument();
+    // The banner/phase-indicator keeps the chat-stream phase — scoped to
+    // the indicator so the agent message's "Investigating..." text cannot
+    // satisfy the assertion, and no coerced artifact appears.
+    const indicator = await within(screen.getByTestId("phase-indicator")).findByText(/Investigating/);
+    expect(indicator).toBeInTheDocument();
+    expect(screen.getByTestId("phase-indicator").textContent).not.toContain("[object");
   });
 
   // UT-CONSOLE-497-002 (disposition, no cell — DD R2a): the terminal
