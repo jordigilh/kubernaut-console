@@ -1338,13 +1338,15 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     // Non-vacuous proof first (subscription established, phase
-    // delivered), then the abstain asserted AFTER the asynchronous fetch
-    // path has had its chance to fire (mirroring 013b's waitFor).
+    // delivered), then the abstain asserted after flushing the async
+    // fetch path deterministically — advanceTimersByTimeAsync drains the
+    // microtask queue at every step, so the assertion cannot depend on
+    // today's exact microtask depth (mirroring 013b's waitFor).
     await waitFor(() => {
       expect(mockSubscribeStatus).toHaveBeenCalled();
     });
     await act(async () => {
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(500);
     });
     // The malformed name never becomes a fetch key or a marker ref.
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(0);
@@ -1358,7 +1360,6 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     }) => {
       emitRRFromChatStream(opts);
     });
-    mockCallMcpTool.mockResolvedValue({ error: { code: -32000, message: "no binding" } });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       opts.onPhaseChange("AwaitingApproval", { approval_request_name: "rar-473-013b" });
     });
@@ -1395,14 +1396,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       vi.advanceTimersByTime(100);
     });
     // Subscription established and phase delivered — the abstain is the
-    // normalization's, not a dead harness. The flush mirrors 013b: the
-    // fetch path is asynchronous, so the zero-read assertion runs after
-    // it has had its chance to fire.
+    // normalization's, not a dead harness. advanceTimersByTimeAsync
+    // drains the microtask queue at every step: the zero-read assertion
+    // is depth-independent.
     await waitFor(() => {
       expect(mockSubscribeStatus).toHaveBeenCalled();
     });
+    // The mount is fresh: exactly ONE subscription, never a reused one.
+    expect(mockSubscribeStatus).toHaveBeenCalledTimes(1);
     await act(async () => {
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(500);
     });
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request")).toHaveLength(0);
     expect(screen.queryByTestId("approval-countdown")).not.toBeInTheDocument();

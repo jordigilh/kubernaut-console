@@ -7,5 +7,6 @@
  * module (ensemble-2 coupling finding).
  */
 export function asNullableString(value: unknown): string | null {
-  return typeof value === "string" ? (value.length > 0 ? value : null) : null;
+  if (typeof value !== "string" || value.length === 0) return null;
+  return value;
 }

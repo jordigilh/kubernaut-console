@@ -21,9 +21,10 @@ function asRecordOrNull(parsed: unknown): Record<string, unknown> | null {
  * the empty string abstains per the mapper's scalar convention (#473
  * sweep, ASVS V5.1; plan R2a). An EMPTY result list abstains like the
  * empty string does for scalar fields: it falls through to the alternate
- * wire spelling, and absent-both maps to undefined (or the caller's
- * explicit-empty default) — an explicit "no items" is indistinguishable
- * from malformed at the mapping boundary, by design.
+ * wire spelling, and absent-both maps to undefined for evidenceCollected
+ * (or the explicit [] default in asPolicyEvaluation's matchedRules) — an
+ * explicit "no items" is indistinguishable from malformed at the mapping
+ * boundary, by design.
  */
 function asStringList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;

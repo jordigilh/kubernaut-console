@@ -28,11 +28,14 @@ A truthy non-string `investigationSummary` in a
 
 ## Requirements
 
-- R1 (REUSE, subtractive): export `asNullableString` from
-  `approval-live.ts` and consume it in `toApprovalRequest` for the
-  string-bearing fields whose values feed direct JSX children in
-  `ApprovalCard.tsx` — the full direct-render matrix, not just the
-  crashing field:
+- R1 (REUSE, subtractive — home superseded by the ensemble loops): the
+  wire family's string validator `asNullableString` (the issue's named
+  sibling convention, `approval-live.ts:159` on main) is now exported
+  from the domain-neutral `lib/wire-string.ts` (ensemble-2/3 resolution:
+  extracting it from the domain module kills the cross-module coupling
+  class) and consumed by `toApprovalRequest` for the string-bearing
+  fields whose values feed direct JSX children in `ApprovalCard.tsx` —
+  the full direct-render matrix, not just the crashing field:
   - `investigationSummary` (`:172`-`174`) — the defect;
   - `whyApprovalRequired` (`:51`) — the issue's named sweep sibling;
   - `reason` (`ApprovalCard.tsx:170`, `<p>{request.reason}</p>`) — same

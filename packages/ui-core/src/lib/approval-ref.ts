@@ -20,6 +20,10 @@
 // cross-source joins to the transcript read to resolve adjacency.
 
 import type { ApprovalListItem } from "./approval-review";
+// The candidate-key validator delegates to the shared wire validator:
+// both contracts are the same predicate (nonempty string or null), so
+// one implementation serves both (ensemble-3 dedup finding).
+import { asNullableString } from "./wire-string";
 
 /**
  * Which read family projected the candidate — drives which authoritative
@@ -58,7 +62,7 @@ const APPROVAL_REF_SOURCES: ReadonlySet<string> = new Set(["live-rar", "session-
  * non-strings mean "no candidate" (the spec marks the field optional).
  */
 export function isApprovalRefCandidate(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
+  return asNullableString(value);
 }
 
 /**
