@@ -57,20 +57,26 @@ round-1 `approval_request_resolved` still stamps round 2's fresh marker.
      behavior);
   3. else a same-name marker exists carrying a DIFFERENT uid → ABSTAIN
      (return prev): a stale prior round's resolution never stamps the fresh
-     round — the fix;
+     round — the fix. This includes the PRIOR-TURN marker case: a fresh
+     round's resolution arriving when only a prior turn's different-uid
+     marker exists is DROPPED (abstention, never mis-stamp); the fresh
+     marker mints when its own artifact arrives (R3 cross-turn).
   4. else (no name-matching marker) → the existing fallback stamp of
      marker + resolution onto `target.agentMsgId`, now carrying `rarUid`.
   A resolution WITHOUT `rarUid` keeps the current name-only path
   byte-identical — the #483 fallback acceptance criterion.
-- R5 (no second consumer): ChatContainer is untouched EXCEPT one scoped
-  guard — the different-RAR marker rewrite (ChatContainer.tsx:771) sets
-  `rarUid: undefined` alongside its existing `approvalResolution: undefined`
-  clear: the spread there would keep RAR A's uid under RAR B's marker and
-  misfire R4.3's abstention against B's fresh round (finding 2; a
-  correctness guard for the new field, not the out-of-scope round-guard
-  re-keying). The local per-RAR round sequence stays (retiring it needs the
-  DTO `rar_uid` read, out of scope per the issue); `approval-request-dto.ts`
-  maps nothing new.
+- R5 (no second consumer): ChatContainer's uid guards are round-fact-keyed:
+  the status read clears a marker uid only when it is UNCHANGED since the
+  last read landing AND a re-arm epoch advanced (the RR rendered outside
+  AwaitingApproval with a defined phase; the snapshot map resets per-RR so
+  an investigation switch away-and-back cannot fake a boundary); a binding
+  denial invalidates the marker's DISPATCHED uid in both denial branches
+  (same-investigation and drift), regardless of refresh outcome, with a
+  proven-uid guard preserving a re-mint landing during the deny→refresh
+  flight. The identity owner at every uid site is the newest name-matched
+  marker (exact-string per R4). The local per-RAR round sequence stays
+  (retiring it needs the DTO `rar_uid` read, out of scope per the issue);
+  `approval-request-dto.ts` maps nothing new.
 
 ## Acceptance cells
 
