@@ -335,14 +335,12 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
     case "refused": {
       // The projection flags the resolved-empty refusal reason
       // (refusalReasonEmptyOnRecord — the answer arm's
-      // answerEmptyOnRecord mirrored); the flag is primary, with the
-      // string comparison as the type-boundary backstop — a
+      // answerEmptyOnRecord mirrored); the flag takes precedence, with
+      // the string comparison as the type-boundary backstop — a
       // hand-constructed exchange carrying refusalReason "" without the
-      // flag still renders named, never "Refused: ".
-      if (exchange.refusalReasonEmptyOnRecord || exchange.refusalReason === "") {
-        return <p role="alert">{refusalText("")}</p>;
-      }
-      return <p role="alert">{refusalText(exchange.refusalReason)}</p>;
+      // flag still renders named, never "Refused: ". refusalText owns
+      // the full ladder prose (#480).
+      return <p role="alert">{refusalText(exchange.refusalReasonEmptyOnRecord ? "" : exchange.refusalReason)}</p>;
     }
     case "empty":
       return <p role="alert">The answer content is empty on the record.</p>;
