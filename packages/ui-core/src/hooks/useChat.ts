@@ -134,10 +134,8 @@ export interface ApprovalRequest {
    * discarded at the marker write. */
   reviewToken?: string;
   /** The RAR instance UID — the approval-round identity on the wire.
-   * Keys the marker's round; armedAt is ordering-only and never keyed on
-   * (may be absent while the arming timestamp write never landed). */
+   * Keys the marker's round. */
   rarUid?: string;
-  armedAt?: string;
   /** The read's own decision record, verbatim from the
    * kubernaut_get_approval_request DTO: "Pending" while no decision is
    * recorded, the decision value ("Approved" | "Rejected" | "Expired" |
@@ -159,9 +157,8 @@ export interface ApprovalResolution {
   decisionMessage?: string;
   workflowOverride?: { workflowName: string; parameters?: Record<string, string>; rationale?: string };
   /** The RAR instance UID — keys which round's marker this resolution may
-   * stamp; armedAt never gates a decision. */
+   * stamp. */
   rarUid?: string;
-  armedAt?: string;
 }
 
 // approval_request / approval_request_resolved are

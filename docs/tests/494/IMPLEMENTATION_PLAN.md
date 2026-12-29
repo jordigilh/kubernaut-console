@@ -18,20 +18,20 @@ round-1 `approval_request_resolved` still stamps round 2's fresh marker.
 ## Requirements
 
 - R1 (wire shapes): `ApprovalRequest` and `ApprovalResolution` gain optional
-  `rarUid?: string` / `armedAt?: string` — camelCase ONLY, exactly as
-  kubernaut#2955's payload table pins the SSE spelling (the snake_case
-  `rar_uid`/`armed_at` spelling belongs to the DTO, a different surface);
-  ONE key per value, no dual-read. A misspelled or absent field is simply
-  absent — the event degrades to the name-only #483 fallback, never a
-  wrong-state. Shape guards unchanged — optional fields stay unchecked,
-  matching the existing deliberate policy (the marker write consumes only
-  `name`). `armedAt` is parsed and carried but NEVER keyed on: it is
-  ordering-only and may be absent in the DD-AF-027 crash window (a live
-  pending RAR whose `status.createdAt` write never landed carries `rarUid`
-  without `armedAt`). `rarUid` alone is the discriminator — never a
-  composite pair. Both fields land inside the stamped `approvalResolution`
-  object (the stamp writes the whole parsed payload; restore-rejected,
-  rendered nowhere).
+  `rarUid?: string` — camelCase ONLY, exactly as kubernaut#2955's payload
+  table pins the SSE spelling (the snake_case `rar_uid` spelling belongs to
+  the DTO, a different surface); ONE key per value, no dual-read. A
+  misspelled or absent field is simply absent — the event degrades to the
+  name-only #483 fallback, never a wrong-state. Shape guards unchanged —
+  optional fields stay unchecked, matching the existing deliberate policy
+  (the marker write consumes only `name`). `rarUid` alone is the
+  discriminator — never a composite pair. The field lands inside the
+  stamped `approvalResolution` object (the stamp writes the whole parsed
+  payload; restore-rejected, rendered nowhere). AMENDED (owner-directed,
+  removing the R1 residual): the `armedAt` interface fields are DROPPED —
+  they documented a wire field no console decision ever keyed on and
+  re-derived as a finding in every review pass; the wire contract itself
+  lives in kubernaut#2955, not the console interfaces.
 - R2 (marker identity): `ChatMessage` gains optional `rarUid?: string`,
   stamped at useChat's two marker-mint sites only (the SSE
   `approval_request` marker write and the resolution-before-marker fallback
@@ -144,4 +144,6 @@ recorded rounds with findings_new == 0.
 - Reload: restored markers are uid-less; post-reload discriminating events
   fall to the name-only fallback for them (the wire identity protects
   markers minted after the reload).
-- `armedAt` is unconsumed by console decisions (ordering-only, DD-AF-027).
+- `armedAt` is unconsumed by console decisions (ordering-only, DD-AF-027);
+  the interface fields were DROPPED by the owner-directed amendment above —
+  this row records the residual as CLOSED, superseded by the removal.
