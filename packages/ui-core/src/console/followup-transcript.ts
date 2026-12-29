@@ -196,7 +196,7 @@ const isQuestionText = (question: string | undefined): question is string =>
  * prose can contradict another about the same record value. Other
  * payload fields keep their own ""-only record-anomaly rule.
  */
-export const isTrimEmptyReason = (reason: string | undefined): reason is string =>
+export const isTrimEmptyReason = (reason: string | undefined): boolean =>
   reason !== undefined && reason.trim() === "";
 
 /**
