@@ -103,9 +103,9 @@ export interface RCAData {
 }
 
 export interface WorkflowOption {
-  workflowId: string;
   // A malformed or absent wire value abstains to undefined — the
   // progressive schema never guaranteed these on every message.
+  workflowId?: string;
   name?: string;
   description?: string;
   risk?: string;
@@ -1632,7 +1632,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         if (dataPart && isDecision) {
           const textFallback = event.artifact.parts
             .filter((p) => p.kind === "text")
-            .map((p) => (p as { text: string }).text)
+            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
             .join("");
 
           // kubernaut-console#90 (F-12): the previous `as unknown as
@@ -1661,6 +1661,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           }
 
           const payload: InvestigationSummary = rawData;
+          const payloadRrId = asNullableString(payload.rr_id) ?? undefined;
+          const payloadSignalName = asNullableString(payload.signal_name) ?? undefined;
+          const payloadClusterId = asNullableString(payload.cluster_id) ?? undefined;
 
           const updates: Partial<ChatMessage> = { phase: "decision", thinking: [...thinkingRef.current], thinkingLabel: undefined };
           setCurrentPhase((prev) => maxChatPhase(prev, "decision") ?? "decision");
@@ -1706,20 +1709,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               tokenMetricsAvailable,
               metricsPending,
               summary: payload.summary || textFallback,
-              rrId: payload.rr_id,
-              signalName: payload.signal_name,
+              rrId: payloadRrId,
+              signalName: payloadSignalName,
               namespace: parsedNamespace,
-              clusterId: payload.cluster_id,
+              clusterId: payloadClusterId,
             };
-            recordLiveRrId(payload.rr_id);
+            recordLiveRrId(payloadRrId);
           }
 
-          if (payload.rr_id) {
-            updates.rrId = payload.rr_id;
-            recordLiveRrId(payload.rr_id);
+          if (payloadRrId) {
+            updates.rrId = payloadRrId;
+            recordLiveRrId(payloadRrId);
           }
-          if (payload.signal_name) {
-            updates.alertName = payload.signal_name;
+          if (payloadSignalName) {
+            updates.alertName = payloadSignalName;
           }
           if (payload.namespace || payload.rca?.namespace) {
             updates.namespace = payload.namespace || payload.rca?.namespace;
@@ -1727,8 +1730,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (payload.rca?.target) {
             updates.resource = payload.rca.target;
           }
-          if (payload.cluster_id) {
-            updates.clusterId = payload.cluster_id;
+          if (payloadClusterId) {
+            updates.clusterId = payloadClusterId;
           }
 
           if (Array.isArray(payload.options)) {
@@ -1736,7 +1739,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // malformed value even where the idealized type says
             // otherwise.
             updates.workflowOptions = payload.options.map((o) => ({
-              workflowId: o.workflow_id,
+              workflowId: asNullableString(o.workflow_id) ?? undefined,
               name: asNullableString(o.name) ?? undefined,
               description: asNullableString(o.description) ?? undefined,
               risk: o.risk,
@@ -1812,7 +1815,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         } else {
           const text = event.artifact.parts
             .filter((p) => p.kind === "text")
-            .map((p) => (p as { text: string }).text)
+            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
             .join("");
           if (event.append === false) {
             artifactRef.current = text;
@@ -2191,6 +2194,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               || (parsed.rca.tool_calls_count === 0 && parsed.rca.llm_turns === 0
                 && (parsed.options === undefined || observedToolCallsRef.current > 0));
 
+            const parsedRrId = asNullableString(parsed.rr_id) ?? undefined;
+            const parsedSignalName = asNullableString(parsed.signal_name) ?? undefined;
             updates.rca = {
               severity: parsed.rca.severity,
               confidence: parsed.rca.confidence,
@@ -2204,17 +2209,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               tokenMetricsAvailable,
               metricsPending,
               summary: parsed.summary ?? "",
-              signalName: parsed.signal_name,
+              signalName: parsedSignalName,
               namespace: parsedNamespace,
-              rrId: parsed.rr_id,
+              rrId: parsedRrId,
             };
-            recordLiveRrId(parsed.rr_id);
-            if (parsed.rr_id) {
-              updates.rrId = parsed.rr_id;
-              recordLiveRrId(parsed.rr_id);
+            recordLiveRrId(parsedRrId);
+            if (parsedRrId) {
+              updates.rrId = parsedRrId;
+              recordLiveRrId(parsedRrId);
             }
-            if (parsed.signal_name) {
-              updates.alertName = parsed.signal_name;
+            if (parsedSignalName) {
+              updates.alertName = parsedSignalName;
             }
             if (parsedNamespace) {
               updates.namespace = parsedNamespace;
@@ -2226,7 +2231,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
           if (Array.isArray(parsed.options)) {
             updates.workflowOptions = parsed.options.map((o: Record<string, unknown>) => ({
-              workflowId: o.workflow_id || o.workflowId,
+              workflowId: asNullableString(o.workflow_id) ?? asNullableString(o.workflowId) ?? undefined,
               name: asNullableString(o.name) ?? undefined,
               description: asNullableString(o.description) ?? undefined,
               risk: o.risk,

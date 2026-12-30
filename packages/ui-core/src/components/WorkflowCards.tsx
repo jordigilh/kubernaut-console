@@ -102,7 +102,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       setCountdown((c) => {
         if (c === null) return null;
         if (c <= 1) {
-          if (!selectBlockedRef.current && recommended) onExecuteRef.current?.(recommended.workflowId);
+          if (!selectBlockedRef.current && recommended?.workflowId) onExecuteRef.current?.(recommended.workflowId);
           setExecuted(true);
           return null;
         }
@@ -137,8 +137,9 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
     setCountdown(null);
   }, []);
 
-  const handleRuledOutClick = useCallback((workflowId: string) => {
-    setConfirmingId((prev) => prev === workflowId ? null : workflowId);
+  const handleRuledOutClick = useCallback((workflowId: string | undefined) => {
+    // An abstained id collapses the confirm state, never stores undefined.
+    setConfirmingId((prev) => (workflowId !== undefined && prev !== workflowId) ? workflowId : null);
   }, []);
 
   const handleConfirmRuledOut = useCallback(() => {
@@ -251,10 +252,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               <button
                 type="button"
                 className="kn-badge kn-badge--grey kn-badge--button"
-                onClick={() => navigator.clipboard.writeText(recommended.workflowId)}
-                aria-label={`ID: ${recommended.workflowId.slice(0, 8)} — copy full workflow ID ${recommended.workflowId}`}
+                onClick={() => navigator.clipboard.writeText(recommended.workflowId ?? "")}
+                aria-label={`ID: ${recommended.workflowId?.slice(0, 8) ?? ""} — copy full workflow ID ${recommended.workflowId ?? ""}`}
               >
-                ID: {recommended.workflowId.slice(0, 8)}
+                ID: {recommended.workflowId?.slice(0, 8)}
               </button>
             </span>
           </div>
@@ -276,7 +277,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                   className="kn-btn kn-btn--primary kn-btn--block"
                   onClick={handleExecute}
                   disabled={executed || selectBlocked || selectionPending}
-                  aria-label={executed ? "Workflow executed" : `Execute ${recommended.name}`}
+                  aria-label={executed ? "Workflow executed" : `Execute ${recommended.name ?? ""}`}
                 >
                   {executed ? "Executed" : "Execute"}
                 </button>
@@ -289,7 +290,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                       if (selectBlockedRef.current) return;
                       setCountdown(null);
                       setExecuted(true);
-                      if (recommended) onExecuteRef.current?.(recommended.workflowId);
+                      if (recommended?.workflowId) onExecuteRef.current?.(recommended.workflowId);
                     }}
                     disabled={selectBlocked}
                     aria-label={`Execute now (${countdown}s remaining)`}
@@ -308,7 +309,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
 
       {ruledOut.map((opt) => (
         <div
-          key={opt.workflowId}
+          key={opt.workflowId ?? ""}
           className={`kn-card kn-card--selectable${confirmingId === opt.workflowId ? " kn-card--selected" : ""}`}
           data-testid={`workflow-card-${opt.workflowId}`}
         >
@@ -323,24 +324,24 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               className="kn-card-toggle kn-grow"
               onClick={() => handleRuledOutClick(opt.workflowId)}
               aria-expanded={confirmingId === opt.workflowId}
-              aria-label={`${opt.name} Ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`}
+              aria-label={`${opt.name ?? ""} Ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`}
             >
               <KnTimesCircleIcon className="kn-icon--danger" data-testid="ruled-out-icon" />
               {/* #271 a11y: the accessible name must carry the visible text
                   verbatim (WCAG 2.5.3 / axe label-content-name-mismatch), so
                   the two spans keep a real space between them instead of
                   relying on the flex gap. */}
-              <span className="kn-card-name">{`${opt.name} `}</span>
+              <span className="kn-card-name">{`${opt.name ?? ""} `}</span>
               <span className="kn-badge kn-badge--red">Ruled out</span>
             </button>
             <span className="kn-push-end">
               <button
                 type="button"
                 className="kn-badge kn-badge--grey kn-badge--button"
-                onClick={() => navigator.clipboard.writeText(opt.workflowId)}
-                aria-label={`ID: ${opt.workflowId.slice(0, 8)} — copy full workflow ID ${opt.workflowId}`}
+                onClick={() => navigator.clipboard.writeText(opt.workflowId ?? "")}
+                aria-label={`ID: ${opt.workflowId?.slice(0, 8) ?? ""} — copy full workflow ID ${opt.workflowId ?? ""}`}
               >
-                ID: {opt.workflowId.slice(0, 8)}
+                ID: {opt.workflowId?.slice(0, 8)}
               </button>
             </span>
           </div>

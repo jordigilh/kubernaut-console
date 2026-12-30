@@ -813,6 +813,21 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     expect(agent2?.rrId).toBe("rr-ep");
     expect(agent2?.clusterId).toBe("cluster-9");
     expect(agent2?.verifyingStartedAt).toBe(Date.parse("2026-12-29T00:00:00Z"));
+
+    // A non-string current_phase keeps the non-terminal remediation
+    // default — never a terminal or verifying mapping.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "execution_progress", schema_version: "1.0", current_phase: { bad: 1 } },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result3 } = renderHook(() => useTestChat());
+    await act(async () => { await result3.current.sendMessage("test"); });
+
+    expect(lastAgent(result3)?.phase).toBe("remediation");
   });
 
   it("UT-CONSOLE-503-003: a truthy object stabilization_window on the execution_progress artifact never throws — the dispatch survives and the window abstains", async () => {
@@ -845,7 +860,7 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
   });
 
-  it("UT-CONSOLE-503-003c: a truthy object stabilization_window on the output branch never throws — the dispatch survives", async () => {
+  it("UT-CONSOLE-503-003c: a truthy object stabilization_window on the output branch never throws — the dispatch survives and the phase update lands", async () => {
     mockStream(({ onEvent, onComplete }) => {
       onEvent(statusEvent(
         { type: "output" },
@@ -856,7 +871,10 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("test"); });
 
+    // Pre-fix the TypeError fired BEFORE the update — the phase never
+    // stamped; post-fix the guarded parse abstains and the update lands.
     expect(result.current.error).toBeNull();
+    expect(lastAgent(result)?.phase).toBe("remediation");
   });
 
   it("UT-CONSOLE-503-003d: a valid duration string parses through verbatim at the rr_update site (no-regression)", async () => {
@@ -1042,5 +1060,33 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     await act(async () => { await result2.current.sendMessage("test"); });
 
     expect(lastAgent(result2)?.verificationSteps?.[0]?.detail).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-007: a non-string text part abstains from the summary fallback — the wire parts are untrusted too", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent({
+        kind: "artifact-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        artifact: {
+          artifactId: "sum-x",
+          parts: [
+            { kind: "data", data: { type: "investigation_summary", schema_version: "1.0", rca: { severity: "high", confidence: 0.7, target: "x", causal_chain: [] } }, mediaType: "application/json" },
+            { kind: "text", text: { bad: 1 } },
+          ],
+          metadata: { type: "investigation_summary" },
+        },
+        lastChunk: true,
+        append: false,
+      });
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    // Pre-fix the malformed part stringified into "[object Object]";
+    // the abstain leaves the empty fallback.
+    expect(lastAgent(result)?.rca?.summary).toBe("");
   });
 });
