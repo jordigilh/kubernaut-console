@@ -364,7 +364,7 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
       // reader-user holds no console/chat gate (KubernautChat's /a2a/access
       // preflight is the RBAC-mediated mount gate), so the chat presenter —
       // and with it the page-mounted identity element (the banner chip's
-      // sign-out link, since #403 retired .kn-header-avatar) — never
+      // sign-out link that replaced the retired .kn-header-avatar) — never
       // mounts for this persona on ANY route
       // (run 49036569198: "element(s) not found" while the forbidden read
       // rendered). The identity authority for the session is therefore

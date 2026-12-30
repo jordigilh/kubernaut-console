@@ -364,9 +364,9 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   // The shared settle flush: a future macrotask in the fence chain must not
   // let a broken fence pass this cell (round-2 hygiene finding 8).
   await settleResync();
-  // The D6 commit fence's discriminator (mutation-verified in the #402
-  // round, pre-dating this slice): with the fence commented out, this cell
-  // FAILS at the "Recorded tail turn" DOM assertion below — the owner stays
+  // The D6 commit fence's discriminator: with the fence commented out,
+  // this cell FAILS at the "Recorded tail turn" DOM assertion below — the
+  // owner stays
   // mounted after sign-out and a broken fence's commit renders the tail
   // text, so the negative assertions are real, not vacuous post-sign-out
   // no-ops. (The persisted-snapshot pin further below is a SWEEP-outcome

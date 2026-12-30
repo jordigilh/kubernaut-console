@@ -45,7 +45,7 @@ test.describe("Authenticated Console logout", () => {
     await expect(page.getByText(previousText)).not.toBeVisible();
     await expect(page.locator(".kn-chat")).toBeVisible();
 
-    // #403: the banner chip replaced the retired .kn-header-avatar — the
+    // The banner chip replaced the retired .kn-header-avatar — the
     // accessible name now carries the identity (PII: not the visible text).
     // Lanes whose preferredUsername IS the UPN still need
     // LIVE_E2E_EXPECTED_IDENTITY (formatUserIdentity's dedup is

@@ -12,7 +12,7 @@ function ChatPageLifetimeFixture() {
   return (
     <PageLifetimeChatOwnerProvider>
       <ChatPresenter />
-      {/* #403: the banner chip carries the sign-out link the retired avatar owned. */}
+      {/* the banner chip carries the sign-out link the retired avatar owned. */}
       <GlobalIdentityChip />
     </PageLifetimeChatOwnerProvider>
   );
@@ -71,7 +71,7 @@ describe("Chat presentation authentication control", () => {
       name: /sign out as sre-user \(sre-user@kubernaut\.ai\)/i,
     });
     expect(profile).toHaveAttribute("href", "/oauth2/sign_out");
-    // #403 (variant C1): the visible chip text carries the NAME only; the
+    // the visible chip text carries the NAME only; the
     // email lives solely in the accessible name (PII posture). EXACT match on
     // the chip's own container class — the stable contract — so a variant-B
     // DOM restructure does not break the pin while the email stays absent.

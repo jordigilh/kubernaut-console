@@ -2,7 +2,7 @@ import type { AuthContextValue } from "../providers/auth";
 import { vi } from "vitest";
 
 /**
- * #403: fresh AuthContext fixture per calling cell — the banner chip renders
+ * fresh AuthContext fixture per calling cell — the banner chip renders
  * only for a verified principal, and the cells that click its link mirror
  * the production context. A FACTORY (never a module-level singleton): the
  * lifecycle's vi.fn seams would otherwise accumulate calls across cells and

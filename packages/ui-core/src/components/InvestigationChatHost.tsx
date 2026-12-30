@@ -183,7 +183,7 @@ export function InvestigationChatHostProvider({
   const surfaceStateRef = useRef(surfaceState);
   useEffect(() => { surfaceStateRef.current = surfaceState; }, [surfaceState]);
   const descriptors = surfaceState.descriptors;
-  // #403: the deduped handle map carries VISUAL state only — closures
+  // the deduped handle map carries VISUAL state only — closures
   // (abandon, signOut) live in their own refs (the discipline the abandon
   // seam established: the owner host re-creates closures on every report,
   // so a deduped map entry would pin a STALE one).
@@ -324,7 +324,7 @@ export function InvestigationChatHostProvider({
   // deduped on its data fields so identical reports never thrash the
   // surface. Comparing the closure identity instead would defeat the dedupe
   // on every report (a carried defect, fixed here).
-  // #403: the sign-out dispatch follows the SAME discipline — its closure
+  // the sign-out dispatch follows the SAME discipline — its closure
   // (the owner's handleSignOut) also re-creates per report, and the banner
   // chip must always reach the latest one at click time.
   const abandonRef = useRef<Record<string, () => void>>({});
@@ -1376,7 +1376,7 @@ export function InvestigationChatHostProvider({
     /** #389: the route whose unresolved attach presents at the seat (or null). */
     unresolvedSeatAttachRoute,
     /**
-     * #403 (decision C): the PRESENTED session's sign-out handle for the
+     * the PRESENTED session's sign-out handle for the
      * banner chip — the same sweep + tombstone + boundary semantics the
      * retired chat-header avatar invoked. Null when nothing presents or the
      * surface is fenced; the chip's no-session fallback then ends the
@@ -1562,7 +1562,7 @@ export interface InvestigationChatHostValue {
    */
   unresolvedSeatAttachRoute: string | null;
   /**
-   * #403 (decision C): the PRESENTED session's sign-out handle for the
+   * the PRESENTED session's sign-out handle for the
    * banner chip; null when nothing presents or the surface is fenced.
    */
   signOut: ((event: React.MouseEvent<HTMLAnchorElement>) => void) | null;

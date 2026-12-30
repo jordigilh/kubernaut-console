@@ -2643,7 +2643,7 @@ export interface PaneOwnerHandle {
   /** #358 §3: pane-close abandonment (same gate as the pagehide path). */
   abandon: () => void;
   /**
-   * #403 (decision C): this pane's sign-out handle for the banner chip —
+   * this pane's sign-out handle for the banner chip —
    * the same sweep + tombstone + boundary semantics the retired chat-header
    * avatar invoked; only the PRESENTED pane's handle reaches the banner.
    */

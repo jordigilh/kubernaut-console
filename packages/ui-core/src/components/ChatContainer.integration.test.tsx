@@ -25,7 +25,7 @@ import { setShowRawThinking } from "../lib/preferences";
 const ChatSurfaceFixture = () => (
   <PageLifetimeChatOwnerProvider>
     <ChatPresenter />
-    {/* #403: the banner chip carries the sign-out link the retired avatar owned. */}
+    {/* the banner chip carries the sign-out link the retired avatar owned. */}
     <GlobalIdentityChip />
   </PageLifetimeChatOwnerProvider>
 );

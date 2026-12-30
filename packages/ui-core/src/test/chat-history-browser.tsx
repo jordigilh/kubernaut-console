@@ -51,7 +51,7 @@ export function ChatHistoryFixture({ show, scope }: { show: boolean; scope?: Cha
         error: null,
       }}>
         <Chat.ScopedChatOwnerProvider scope={scope}>
-          {/* #403: the banner chip replaces the retired chat-header avatar —
+          {/* the banner chip replaces the retired chat-header avatar —
               the live e2e clicks THIS link for the sweep + tombstone cells.
               Every spec render call passes a scope (open() defaults one), so
               the verified principal is always present when a cell clicks. */}

@@ -129,7 +129,7 @@ const FakeOwnerHost: ChatSurfacePresenterComponents["OwnerHost"] = ({ paneId, hi
       restored: handleSnapshot?.restored ?? false,
       hasUserContent: (fakeState.handles[paneId] as { hasUserContent?: boolean } | undefined)?.hasUserContent ?? false,
       abandon: () => { bump(paneId, { abandonCalls: ((fakeState.handles[paneId] as { abandonCalls?: number } | undefined)?.abandonCalls ?? 0) + 1 } as Partial<PaneOwnerHandle>); },
-      // #403: the handle's sign-out seam — the banner chip consumes it via
+      // the handle's sign-out seam — the banner chip consumes it via
       // the host's PRESENTED-session projection. A bump-provided signOut
       // passes through so the latest-closure discipline is probeable (the
       // default counter closure re-creates per report, exactly like the
@@ -167,7 +167,7 @@ interface ProbeApi {
   liveCount: number;
   sessions: PaneSnippet[];
   openPanel: (paneId: string) => void;
-  /** #403: the PRESENTED session's sign-out handle (null when nothing presents or the surface is fenced). */
+  /** the PRESENTED session's sign-out handle (null when nothing presents or the surface is fenced). */
   signOut: ((event: React.MouseEvent<HTMLAnchorElement>) => void) | null;
 }
 
@@ -2518,7 +2518,7 @@ it("IT-CONSOLE-POPOVER-073 [CC6.1/AU-2/AU-3]: a retired attach entry cannot veto
   }
 });
 
-// #403: the host's PRESENTED-session sign-out projection — the banner
+// the host's PRESENTED-session sign-out projection — the banner
 // chip's handle source in the dock topology (decision C: active pane only).
 // Control objectives: FedRAMP AC-12, SC-7; OWASP ASVS V3.3.
 it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENTED session's sign-out — isolated to the presenting pane, always the LATEST closure, and the fence takes the projection away", async () => {

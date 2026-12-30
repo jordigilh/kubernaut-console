@@ -44,7 +44,7 @@ function SessionOpener() {
 }
 
 /**
- * The #403 banner chip under the dock (host) topology: a stub owner host
+ * The banner chip under the dock (host) topology: a stub owner host
  * reporting the presented session's handle, with a real host provider and a
  * session opened through the host seam. FRESH auth per cell (makeChipAuth)
  * so lifecycle assertions never bleed across cells. The presenter doubles

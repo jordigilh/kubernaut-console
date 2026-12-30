@@ -6,7 +6,7 @@ import { ChatOwnerContext } from "./ChatContainer";
 import { useInvestigationChatHost } from "./InvestigationChatHost";
 
 /**
- * #403 (variant C1, owner-ratified): the global session identity + sign-out
+ * the global session identity + sign-out
  * chip for the console banner — ONE affordance on every screen, wired to the
  * SAME owner sign-out semantics (sweep + tombstone + boundary fence,
  * AC-12/ASVS V3.3) as the retired chat-header avatar. Visible text carries
