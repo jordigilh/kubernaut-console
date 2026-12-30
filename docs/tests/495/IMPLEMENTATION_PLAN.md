@@ -389,3 +389,17 @@ and the boundary-capture effect block; every added line traces to R1-R5.
   proved its round) or the permissive keep (extend the adoption predicate
   to uid-less resolutions, at the cost of stale-survival on uid-less
   markers). The DD ships the clear; the owner may flip it.
+  CONTRACT GROUNDING (the AF API corpus): the emission is unconditional
+  and UID-backed — `RARUid: string(snapshot.UID)` on every result
+  construction (crd_tools.go:450), the Kubernetes object UID assigned at
+  creation and immutable for the object's lifetime (omitempty drops only
+  an empty string, unreachable for a fetched RAR), and the marshaled wire
+  shape is pinned by UT-AF-2953-005 (`"rar_uid":"uid-round-1"`). On every
+  in-contract backend, markers are uid-carrying from the first read, so
+  the clear's only reachable effect is genuine re-arms (correct); the
+  mixed-emission window requires a mixed-replica rolling upgrade (one
+  replica pre-field, one post, serving the same round) — an upgrade
+  transient, out of the steady-state contract. The clear is the
+  contract-backed choice. (The console's OAS covers its own REST API,
+  not the MCP tool DTO — the authoritative output contract is the struct
+  tags + UT-AF-2953-005 + DD-AF-027.)
