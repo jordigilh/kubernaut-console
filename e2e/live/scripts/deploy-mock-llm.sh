@@ -86,10 +86,13 @@ done
 # respondWithSubmitToolCall rebuilds the final submit from typed cfg fields
 # (ToolCallArgs are nilled); the AA's human-review routing keys on
 # cfg.Confidence, which the scenarios: override map CAN set on
-# selector-registered scenarios (registry_default.go:181). Without this,
+# selector-registered scenarios (registry_default.go:199-201). Without this,
 # analysisJSON emits confidence 0 and the AA marks "Low confidence
-# workflow, requires human review".
-for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
+# workflow, requires human review". Both entries of each #520 signal split
+# need it: the _wf entry's rebuilt split submit keys on the same field.
+for selector in console_e2e_signal_statefulset console_e2e_signal_statefulset_wf \
+  console_e2e_signal_memory console_e2e_signal_memory_wf \
+  console_e2e_signal_crashloop console_e2e_signal_crashloop_wf \
   console_e2e_approval console_e2e_approval_decline console_e2e_approvals_review \
   console_e2e_approvals_review_2 console_e2e_full_remediation console_e2e_lifecycle \
   console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q console_e2e_339_r console_e2e_339_s; do
@@ -262,30 +265,46 @@ YAML
 # emit_signal_selector <selector-name> <signal-pattern> <workflow-name>
 #   <action-type> <severity> <ns> <kind> <name> <api-version>
 # Signal-based selectors steer KubernautAgent's internal investigator loop
-# for the fixture signals. Two payload paths must BOTH be complete:
+# for the fixture signals. #520: each signal is split into TWO phase-scoped
+# selectors (the kubernaut-native phaseIsolationScenarios2498 precedent),
+# because the same signal pattern matches both KA phases and each phase
+# admits a different submit tool (kubernaut#760): the rca entry scripts the
+# legacy submit_result, the _wf entry scripts the split variant — a single
+# unscoped entry carrying either name is wrong for one of the two
+# conversations (run 52682390733 wire receipt: the legacy name served to a
+# workflow-selection request was rejected by KA's phase guard and every
+# approval-gate journey rendered as a missing-workflow-card timeout).
+# Two payload paths must BOTH be complete:
 #   - The typed fields (root_cause/severity/contributing_factors, kubernaut#2732
 #     / PR #2733) flow into analysisJSON for the split-submit turns
 #     (respondWithSubmitToolCall rebuilds those from typed cfg fields).
-#   - The scripted tool_call's ARGUMENTS are served verbatim by the DAG on the
-#     FIRST turn of every new conversation — including the validation
-#     self-correction restarts. Without arguments there, every session burns a
-#     parse-level retry and every correction turn fails "empty JSON content" →
-#     HumanReviewNeeded → select blocked with "RCA requires human review"
-#     (run 46469495396: 2 submit_result + 1 workflow submit per session, the
-#     first always parse-failing; selects failing on exactly that flag).
-# The arguments carry a complete target-less RCA (a remediation_target
+#   - The rca entry's scripted tool_call ARGUMENTS are served verbatim by the
+#     DAG on the FIRST turn of every new conversation — including the
+#     validation self-correction restarts. Without arguments there, every
+#     session burns a parse-level retry and every correction turn fails
+#     "empty JSON content" → HumanReviewNeeded → select blocked with
+#     "RCA requires human review" (run 46469495396: 2 submit_result + 1
+#     workflow submit per session, the first always parse-failing; selects
+#     failing on exactly that flag).
+# The rca arguments carry a complete target-less RCA (a remediation_target
 # would fail the apiVersionValidationGate across the fixtures sharing the
 # signal) — but NO selected_workflow: run 46251962141 and 46477198690 both
 # show a workflow binding in the RCA-phase submit fails selection
 # validation before discovery has populated the session allowlist
 # (HumanReviewNeeded → select blocked); run 46234907586's workflow-less
-# payload parsed clean with no review gate.
+# payload parsed clean with no review gate. The _wf entry deliberately
+# carries NO scripted arguments and NO selected_workflow: its submit is
+# rebuilt from the typed fields with selected_workflow from workflow_id —
+# the binding is legal exactly in this phase, after discovery has listed it.
 # force_text is deliberately NOT set: run 46420471770 showed it breaks the
 # discovery turns, which need tool calls for the three-step protocol.
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" severity="$5" ns="$6" kind="$7" name="$8" api_version="$9"
-  local uuid
+  local uuid root_cause contributing
   uuid="$(workflow_uuid "$workflow_name")" || exit 1
+  root_cause="Scripted console live-E2E root cause for ${kind}/${name} in ${ns} (${signal})."
+  contributing="          - \"Fixture condition intentionally induced for the live lane\"
+          - \"Signal ${signal} fired from the fixture's Prometheus rule\""
   cat <<YAML
       - name: "${sel_name}"
         # Scoped to the autonomous RCA submission: signal_patterns alone match
@@ -300,16 +319,15 @@ emit_signal_selector() {
         match_last_only: false
         workflow_id: "${uuid}"
         action_type: "${action_type}"
-        root_cause: "Scripted console live-E2E root cause for ${kind}/${name} in ${ns} (${signal})."
+        root_cause: "${root_cause}"
         severity: "${severity}"
         contributing_factors:
-          - "Fixture condition intentionally induced for the live lane"
-          - "Signal ${signal} fired from the fixture's Prometheus rule"
+${contributing}
         tool_call:
           name: "submit_result"
           arguments:
             root_cause_analysis:
-              summary: "Scripted console live-E2E root cause for ${kind}/${name} in ${ns} (${signal})."
+              summary: "${root_cause}"
               severity: "${severity}"
               signal_name: "${signal}"
               contributing_factors:
@@ -323,6 +341,33 @@ emit_signal_selector() {
             confidence: 0.95
             investigation_outcome: "actionable"
             actionable: true
+      - name: "${sel_name}_wf"
+        # #520: the workflow-selection phase of the SAME signal. The mock
+        # infers phase "workflow_discovery" from the advertised split tools
+        # (KA's own phase guard calls it "workflow_selection"); its requests
+        # never advertise the legacy name. The split tool name is a
+        # discovery name to the mock (isDiscoveryToolName), so the configured
+        # call is never served verbatim on catalog requests — the discovery
+        # planner drives list_available_actions -> list_workflows ->
+        # get_workflow and respondWithSubmitToolCall rebuilds the final
+        # submit from the typed fields below with selected_workflow from
+        # workflow_id (IT-MOCK-2732-009 pins the payload shape). Without
+        # this entry those requests fall to the default registry, whose
+        # workflow targets match no demo-scenarios catalog workflow and the
+        # planner ends "workflow target was not returned by list_workflows".
+        caller: "ka"
+        phase: "workflow_discovery"
+        signal_patterns: ["${signal}"]
+        match_last_only: false
+        workflow_id: "${uuid}"
+        action_type: "${action_type}"
+        root_cause: "${root_cause}"
+        signal_name: "${signal}"
+        severity: "${severity}"
+        contributing_factors:
+${contributing}
+        tool_call:
+          name: "submit_result_with_workflow"
 YAML
 }
 
