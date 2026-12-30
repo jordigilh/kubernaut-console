@@ -374,6 +374,14 @@ and the boundary-capture effect block; every added line traces to R1-R5.
   delete/recreate always changes it), and mapping it would recreate the
   unconsumed-field defect the #494 amendment removed. If the owner wants it
   mapped anyway, it is a one-line addition at the R1 boundary.
+  CONTRACT REASSESSMENT (owner-directed): `armed_at` IS contract-real —
+  emitted unconditionally (crd_tools.go:338, `approvalArmedAt(snapshot.Status.CreatedAt)`)
+  and wire-pinned by UT-AF-2953-005 — but the console corpus shows ZERO
+  consumers: the only `armedAt` in packages/ui-core is the workspace-open
+  intent's client-stamped patience timer (chat-surface-route-bridge.tsx:81,
+  `Date.now()`-sourced — a different mechanism entirely). An on-the-wire
+  but unconsumed field maps to nothing; the #494 amendment's rationale
+  stands. RESOLVED: unmapped.
 - RQ-2 (uid-less remount degradation): retiring the sequence removes the
   per-read remount; on pre-#2955 backends (uid-less DTO) a same-token
   re-arm no longer remounts the card, re-opening the adjudicated
@@ -383,6 +391,19 @@ and the boundary-capture effect block; every added line traces to R1-R5.
   adopts), or keep a view-only per-read remount counter (retains the
   sequence under another name — rejected here as re-litigating the
   retirement). Owner arbitrates.
+  CONTRACT REASSESSMENT (owner-directed — "this is an API contract we
+  own"): correct — there is NO supported uid-less deployment. The AF tool
+  emits `rar_uid` unconditionally (`RARUid: string(snapshot.UID)`; the
+  Kubernetes object UID is assigned at creation, immutable, never empty
+  for a fetched RAR — omitempty is unreachable), wire-pinned by
+  UT-AF-2953-005. The console's uid-less code paths are DEFENSIVE
+  abstentions for malformed or legacy payloads, not a supported backend
+  class; the DD's residual rows describe defensive degradation, not a
+  deployment scenario. The 475-006 guarantee therefore holds by the
+  CONTRACT (every read carries a uid; a re-arm always changes it), and
+  the "accept vs counter" framing dissolves — nothing to accept. RESOLVED:
+  the residual rows are defensive-only; no owner flip is available to
+  make.
 - RQ-3 (mixed-emission local stamps): the mixed-emission residual (see
   the Residuals section) has two conformant behaviors — the DD's
   aggressive clear (a uid change is a re-arm; a uid-less local stamp never
