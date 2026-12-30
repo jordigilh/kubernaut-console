@@ -2886,18 +2886,24 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // The re-arm's read landing is UI-observable (its distinct reason)
     // BEFORE the identity-critical assertions run.
     await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    // The uid CHANGE is a re-arm: the owner-branch stamp CLEARS the prior
+    // round's resolution with the old uid (a resolution stamped under
+    // uid-c is not this round's history — and the fresh round's artifact
+    // is then an idempotent same-uid skip, so nothing else would clear
+    // it). Settle before the negative (cell 002's discipline).
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
     // The fresh round's SSE approval_request artifact arriving AFTER the
     // status read is a SAME-UID re-delivery (the read already re-keyed the
-    // marker to uid-d — the ADOPTION step is obsolete): the dedup
-    // skips, exactly one marker, and the stale uid-c resolution dies only
-    // when the fresh round's own resolution replaces it.
+    // marker to uid-d — the adoption step is obsolete): the dedup skips
+    // and exactly one marker remains.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request", { name: "rar-c", rarUid: "uid-d", confidence: 0.9, confidenceLevel: "High", reason: "Fresh round artifact after the status read", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
       await drainMicrotasks(2);
     });
     expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
     // The NEXT round's resolution stamps via the uid MATCH on the
     // read-re-keyed marker — the stale uid-c never blocked it.
@@ -3516,6 +3522,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await act(async () => { await drainMicrotasks(4); });
     await waitFor(() => expect(h.readSeq()).toBe(2));
+    // Settle the full settlement chain before the negative (the file's
+    // discipline): the readSeq waitFor pins the MOCK counter, not the
+    // render that would surface the banner — a synchronous absence check
+    // there passes vacuously.
+    await act(async () => { await drainMicrotasks(8); });
     expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
 
@@ -4407,7 +4418,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // contract, so it maps onto the resolution view like
   // Approved/Rejected/Expired; the DTO's canonical snake `decided_by`
   // spelling maps the attribution (AU-3; the dual-read collapse removed the
-  // read — the camel abstain is pinned by UT-CONSOLE-495-002).
+  // camel spelling — its mapper-level abstain is pinned by
+  // UT-CONSOLE-473-017, its END-TO-END abstain by UT-CONSOLE-406-053).
   it.each([
     {
       cell: "UT-CONSOLE-406-051",
@@ -4415,6 +4427,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       decision: "Approved",
       decidedByFields: { decided_by: "reviewer@acme.com" },
       expected: "Approved by reviewer@acme.com",
+    },
+    {
+      // The camel spelling no longer maps (the dual read is gone): the
+      // card renders the decision with NO attribution — a regression that
+      // re-adds the camel read renders "Approved by reviewer@acme.com"
+      // and fails here.
+      cell: "UT-CONSOLE-406-053",
+      summary: "a camelCase decidedBy payload abstains — the dual read is gone (end-to-end)",
+      decision: "Approved",
+      decidedByFields: { decidedBy: "reviewer@acme.com" },
+      expected: "Approved",
     },
     {
       cell: "UT-CONSOLE-406-052",

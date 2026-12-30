@@ -789,9 +789,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
             // ALWAYS changes the uid — a uid-ful read is the newer truth).
             if (approvalData.rarUid === undefined) return prev;
             const ownerIdx = prev.findLastIndex((m) => m.approvalRef?.ref === approvalData.name);
-            if (prev[ownerIdx].rarUid === approvalData.rarUid) return prev;
+            const owner = prev[ownerIdx];
+            if (owner.rarUid === approvalData.rarUid) return prev;
+            // A uid CHANGE is a re-arm: the owner marker's prior-round
+            // resolution is not this round's history, and the new round's
+            // request artifact is then suppressed as an idempotent
+            // same-uid write — nothing else would clear it. The ONE keep
+            // is the same-uid ADOPTION case (a uid-carrying resolution
+            // that proved its own round against a uid-LESS marker).
+            const keepResolution = owner.rarUid === undefined && owner.approvalResolution?.rarUid === approvalData.rarUid;
             const keep = [...prev];
-            keep[ownerIdx] = { ...prev[ownerIdx], rarUid: approvalData.rarUid };
+            keep[ownerIdx] = { ...owner, rarUid: approvalData.rarUid, ...(keepResolution ? {} : { approvalResolution: undefined }) };
             return keep;
           }
           const updated = [...prev];
@@ -1571,15 +1579,26 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       setMessages((prev) => {
         // Owner branch, same split rule as the status path: abstain when
         // the DTO carries no uid; overwrite a prior-round uid with the
-        // server's current one.
+        // server's current one — and clear the prior-round resolution with
+        // it (same keep/clear rule: only the same-uid adoption survives).
         if (approvalData.rarUid === undefined) return prev;
         const ownerIdx = prev.findLastIndex((m) => m.approvalRef?.ref === approvalData.name);
         if (ownerIdx === -1 || prev[ownerIdx].rarUid === approvalData.rarUid) return prev;
+        const owner = prev[ownerIdx];
+        const keepResolution = owner.rarUid === undefined && owner.approvalResolution?.rarUid === approvalData.rarUid;
         const updated = [...prev];
-        updated[ownerIdx] = { ...prev[ownerIdx], rarUid: approvalData.rarUid };
+        updated[ownerIdx] = { ...owner, rarUid: approvalData.rarUid, ...(keepResolution ? {} : { approvalResolution: undefined }) };
         return updated;
       });
-      if (!approvalData.reviewToken) return false;
+      if (!approvalData.reviewToken) {
+        // Mirror the status path's token-less invalidation: a read that
+        // observed no binding must not leave a stale token (or its uid
+        // association) cached under the read's canonical name — a name the
+        // caller's emptiness check may not have covered.
+        delete approvalReviewTokensRef.current[approvalData.name];
+        delete approvalTokenRoundUidRef.current[approvalData.name];
+        return false;
+      }
       // Key the cache on the read's canonical name: the decision handler
       // receives the card's name, which is the name this read returned.
       approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
@@ -1978,9 +1997,23 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // window must still govern the stamp). Both derivations share the SAME
     // predicate so the two can drift only in their message source, never
     // in their logic.
-    const roundCurrent = (msgs: ChatMessage[]) =>
-      approvalRoundUidRef.current[rarName] === dispatchedUid
-      && (msgs.findLast((m) => m.approvalRef?.ref === rarName)?.rarUid === markerUid);
+    const roundCurrent = (msgs: ChatMessage[]) => {
+      if (approvalRoundUidRef.current[rarName] !== dispatchedUid) return false;
+      // (b): the server-push channel. Keyed on the DISPATCHED marker (by
+      // id) while it still belongs to this RAR — its own uid, or the
+      // newest same-ref marker's uid when a later marker appeared (a
+      // mint's new uid fails; a read-mint is already channel (a)). When
+      // the dispatched marker was RE-HOMED by the different-RAR rewrite,
+      // (b) carries no signal for THIS RAR (the rewrite was a read — the
+      // other RAR's) and passes, restoring the retained-marker contract;
+      // the rewrite-plus-mint-plus-stale-response interleave is (b)'s
+      // named blind spot (the pre-slice behavior for it).
+      const dispatched = markerId === undefined ? undefined : msgs.find((m) => m.id === markerId);
+      if (dispatched?.approvalRef?.ref !== rarName) return true;
+      const ownerIdx = msgs.findLastIndex((m) => m.approvalRef?.ref === rarName);
+      const ownerUid = ownerIdx === -1 ? undefined : msgs[ownerIdx].rarUid;
+      return (ownerIdx !== -1 && msgs[ownerIdx].id !== markerId ? ownerUid : dispatched.rarUid) === markerUid;
+    };
     const roundCurrentAtCall = roundCurrent(messagesRef.current);
     setMessages((prev) => {
       if (roundCurrent(prev)) {

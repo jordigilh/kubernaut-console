@@ -195,9 +195,11 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     policyEvaluation: asPolicyEvaluation(data.policyEvaluation) ?? asPolicyEvaluation(data.policy_evaluation),
     requiredBy: asDeadline(data.requiredBy) ?? asDeadline(data.required_by)
       ?? new Date(Date.now() + 300_000).toISOString(),
-    // The DTO's canonical wire spelling only (the backend DTO's json tags)
-    // — one key per value (the owner's naming directive); the camel reads
-    // are gone. Normalized to camelCase HERE, the single boundary.
+    // The round-identity fields (reviewToken, decidedBy, rarUid) read the
+    // DTO's canonical wire spelling ONLY (the backend DTO's json tags) —
+    // one key per value (the owner's naming directive). The other mapped
+    // fields above keep their standing camel/snake fallbacks.
+    // Normalized to camelCase HERE, the single boundary.
     reviewToken: asNullableString(data.review_token) ?? undefined,
     // Empty string is the CRD's stored "no decision" value; normalize THAT
     // spelling to undefined (reports nothing decided — the consumer's

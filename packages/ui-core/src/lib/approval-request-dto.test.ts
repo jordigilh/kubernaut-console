@@ -131,7 +131,7 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     // consumer's pending branch keys on it). The DTO's canonical wire
     // spelling is snake-only — one key per value (the owner's naming
     // directive); the camel reads are
-    // GONE (their acceptance was re-baselined to UT-CONSOLE-495-002).
+    // GONE (their acceptance was re-baselined to UT-CONSOLE-473-017).
     const valid = toApprovalRequest({ review_token: "tok-1", decision: "Pending", decided_by: "alice" }, "rar-1");
     expect(valid.reviewToken).toBe("tok-1");
     expect(valid.decision).toBe("Pending");
@@ -143,7 +143,7 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(empty.decidedBy).toBeUndefined();
   });
 
-  it("UT-CONSOLE-495-001 (RED, #495 R1): rar_uid maps once at the boundary to camelCase rarUid — absent (omitempty) and malformed spellings abstain to undefined, never a wrong-state", () => {
+  it("UT-CONSOLE-473-016 (RED, the round-identity boundary): rar_uid maps once at the boundary to camelCase rarUid — absent (omitempty) and malformed spellings abstain to undefined, never a wrong-state", () => {
     // Control objectives: ASVS V5.1 (boundary normalization), AC-12/CC6.1
     // (the round identity keys the decision guard).
     // The DTO's top-level snake spelling (the backend DTO's json tag) is the
@@ -162,7 +162,7 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(toApprovalRequest({ rarUid: "uid-camel" }, "rar-1").rarUid).toBeUndefined();
   });
 
-  it("UT-CONSOLE-495-002 (RED, #495 R2): review_token and decided_by read snake ONLY — the snake+camel dual read is collapsed; a camelCase-only payload abstains", () => {
+  it("UT-CONSOLE-473-017 (RED, the round-identity boundary): review_token and decided_by read snake ONLY — the snake+camel dual read is collapsed; a camelCase-only payload abstains", () => {
     // Control objectives: ASVS V5.1; AU-3 (decidedBy attribution comes
     // from the server's record — the snake wire spelling).
     const camelOnly = toApprovalRequest({ reviewToken: "tok-camel", decidedBy: "reviewer@acme.com" }, "rar-1");

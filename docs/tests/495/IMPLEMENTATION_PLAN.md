@@ -57,21 +57,29 @@ rarUid` path exists only because status-minted markers carry no uid).
     the name-only fallback. On uid-less DTOs the marker's uid identity is
     the SSE family's alone — the #494-era protection between boundaries
     (the boundary-case delta is owned in the residuals).
+    A uid CHANGE is a re-arm: the owner marker's PRIOR-round
+    `approvalResolution` is CLEARED with it (a resolution stamped under the
+    prior uid is not this round's history, and the new round's
+    `approval_request` artifact is then suppressed as an idempotent
+    same-uid write — nothing else would clear it); the ONE keep is the
+    same-uid ADOPTION case (a uid-carrying resolution that proved its own
+    round against a uid-LESS marker — `markerUid === undefined &&
+    resolution.rarUid === newUid`, mirroring useChat's keepResolution).
+    A SAME-uid re-read touches nothing (early return).
   - Different-RAR rewrite and fresh mint (a NEW marker identity): SET-OR-
     CLEAR, mirroring useChat R2's explicit-write rule — RAR B's marker must
     never inherit RAR A's uid (the CR#6 rewrite), and every mint names the
     field (a silent spread would preserve a stale uid).
   The server's DTO is live RAR state (backend-restart staleness already
-  fenced by `isStaleMcpResult`). In the refresh, the stamp, the
-  `approvalRoundUidRef` write, AND the
-  `freezeReadObservedResolution` call all move BEFORE the token check (a
-  token-less refresh still learned the round identity and still supersedes
-  a pre-existing resolution — aligning the refresh with the status path,
-  where the freeze fires at every landing). The refresh's marker rewrite
-  narrows "name-stable, no rewrite" to "name-stable; uid stamped by every
-  read landing" — without it the ChatContainer guards (uid vs
-  `approvalRoundUidRef`) and useChat's resolution guard (uid vs the MARKER)
-  would disagree after a refresh-observed re-arm.
+  fenced by `isStaleMcpResult`). In the refresh, the freeze, the
+  `approvalRoundUidRef` write, AND the marker stamp all run BEFORE the
+  token check (a token-less refresh still learned the round identity and
+  still supersedes a pre-existing resolution — aligned with the status
+  path, where the freeze fires at every landing); a token-less refresh
+  ALSO invalidates the cached binding under the read's canonical name
+  (mirroring the status path's token-less branch — a read that observed
+  no binding must not leave a stale token cached under a name the caller
+  did not check).
 - R4 (retire the sequence and the #494 R5 machinery):
   `approvalRoundByRarRef`, `sideCardApprovalRound` (the `{name, round}`
   state), `markerUidAtReadRef`, `markerUidAtPhaseExitRef`, `rearmEpochRef`,
@@ -117,7 +125,17 @@ rarUid` path exists only because status-minted markers carry no uid).
   `approval_request` artifact) with no read landing; this closes the #494
   server-push residual pinned at the stamp-guard comment
   (ChatContainer.tsx:1994-1998), which comparison (a) alone cannot see (no
-  read → the ref never advances). Either failing routes to the existing
+  read → the ref never advances). The (b) derivation keys on the
+  DISPATCHED marker (found by id) while it still belongs to this RAR —
+  its own uid, or the newest same-ref marker's uid when a later marker
+  appeared; when the dispatched marker was RE-HOMED by the CR#6
+  different-RAR rewrite, (b) carries no signal for THIS RAR (the rewrite
+  was a READ — the other RAR's; this RAR's own reads are channel (a)) and
+  passes, restoring the retained-marker stamping contract. The triple
+  interleave (a different-RAR rewrite AND this RAR's server-push mint AND
+  the stale response, all in one window) is (b)'s named blind spot — the
+  pre-slice behavior for that interleave, accepted as a residual. Either
+  failing routes to the existing
   markerId-scoped stale branch. The CALL-TIME return (the handlers'
   `roundCurrent` signal — the latch release and the notice clear key on it)
   derives from the SAME conjunction, both comparisons, with today's
