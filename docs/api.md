@@ -300,20 +300,20 @@ Terminal phases: `Completed`, `Failed`, `TimedOut`, `Cancelled`, `Skipped`
 
 #### `status/closing`
 
-Server-initiated graceful shutdown:
+Server-initiated graceful shutdown pre-warning:
 
 ```json
 {
   "jsonrpc": "2.0",
   "method": "status/closing",
   "params": {
-    "reason": "server shutdown",
+    "reason": "token_expiry",
     "reconnect": true
   }
 }
 ```
 
-When `reconnect` is `true`, clients should reconnect with exponential backoff.
+The only current emission is the token-deadline pre-warning (`reason: "token_expiry"`, `reconnect: true`); `reconnect: false` is reserved for future non-reconnectable closes. When `reconnect` is `true`, clients should reconnect with exponential backoff.
 
 #### Error (in response envelope)
 

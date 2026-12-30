@@ -1,12 +1,29 @@
 # Implementation Plan: #509 — adopt the ratified /a2a/status SSE frame contract (kubernaut#2971/#2974)
 
-Status: plan of record, revision 5 (implementation phase; round-1 findings 1-7 and round-2 findings A-D folded; rev 5 records the phase-C implementation deviations below).
+Status: plan of record, revision 6 (implementation phase; round-1 findings 1-7 and round-2 findings A-D folded; rev 5 recorded phase-C deviations; rev 6 folds the post-implementation conformance + fresh-eyes reviews).
 
 ## Implementation deviations (rev 5, folded during GREEN)
 
 1. **The e2e `standalone.spec.ts` /a2a/status fixture was updated after all** — decision 6's leave-as-is receipt covered type-safety only; the narrowing guard makes the old non-conforming frames (no `jsonrpc`, no `rr_id`/`timestamp`/`final`) SKIPPED, which would have broken the spec's banner assertion behaviorally. Frames made contract-legal and CRD-vocabulary.
 2. **37 `opts.onPhaseChange("Investigating")` sites across 5 ChatContainer suites were swept** — round-1 finding 7's "untyped vi.mock seam" classification was wrong for these call sites: the mock implementations are typed against `subscribeRRStatus`'s options, so the union change minted new tsc errors (`"Investigating" is not assignable to RRPhase`). `ChatContainer.followup.test.tsx` was a new-error FILE vs the main baseline. All swept to `Analyzing`.
 3. **Pre-ratification unit fixtures made contract-legal** — the narrowing guard skips frames missing the now-required `timestamp`/`final`, so ~20 fixtures in `a2a-status-client.test.ts` gained them (terminal phases get `final: true`); UT-048's fixture note receipts the legality fix. `docs/api.md`'s `status/update` section re-aligned to the ratified envelope.
+
+## Post-implementation review receipts (rev 6)
+
+Fixed in the review-batch commit:
+- **Chat-stream phase-map sibling** (fresh-eyes F1, MED): `useChat.ts`'s `rr_update` `phaseMap` — the dual-channel sibling of `PHASE_MAP`, same CRD vocabulary — gained `Cancelling: "remediation"`; both maps carry a one-line receipt for the retained inert `Investigating` display key (chat-stream metadata literals still feed it).
+- **Update-lane guard-null cell** (fresh-eyes F9, LOW): `UT-CONSOLE-STATUS-055` pins that a `status/update` losing a required member (`final`/`timestamp`/`rr_id`) is skipped, never dispatched — the delta vs the pre-#509 truthiness path.
+- **Guard comment scope** (fresh-eyes F3, LOW): the guard comment now states its params-only scope — the envelope's `jsonrpc`/`id` members are unchecked (method routing discriminates; a stray member has no consumer).
+- **docs/api.md `status/closing`** (fresh-eyes F7, LOW): example re-aligned to the only current emission (`token_expiry`, `reconnect: true`).
+- **Stale current-pin citations** (conformance F1, MED): two citations presenting the LIVE contract pin outside the "now at" pattern (`screen-contracts.md:41`, `screen-content.ts:49`) moved to `51e97aaf`; the dated #386 banner re-audit notes and "delivered/adopted at pin" history rows stay `44c62c813` by design.
+- **Plan §0 count** (conformance F2, LOW): "Five" → six `Status*` schemas.
+
+Receipted, declined (safe-direction; owner may overrule on #509):
+- **Empty-phase-only stream idles silently** (fresh-eyes F2): an RR that never reconciles streams `phase: ""` frames under heartbeat keep-alives — no phase, no error, indefinitely. The pre-reconcile window is bounded by controller liveness; a never-reconciling RR is a backend failure mode outside the console's fence, and the old behavior (fatal) was the false-fatal this issue retires. Accepted residual.
+- **Non-object `params` on status/update now skips** (conformance F3): was fatal via `.phase` undefined; now skips at the `isRecord` gate. UT-026 pins the receipted non-string-phase fatal inside a record; the class flip is skip ≤ fatal.
+- **Error-envelope cast survives** (fresh-eyes F4): `parsed.error as {code, message}` is out of the issue's named scope (params casts at the named lines); in-stream error frames are legacy under the ratified contract (errors are HTTP-level). Follow-up-class, not fixed here.
+- **Malformed close loses the reconnect receipt** (fresh-eyes F5): a skipped malformed `token_expiry` close reconnects via the `disconnected` retry path (UT-024 covers it); `onClosing` not firing on a frame the server never validly sent is the receipted consequence of decision 3.
+- **Guard weaker than the schema** (fresh-eyes F6): `rr_id` minLength / `timestamp` format unchecked — both members have zero console consumers; validating them adds lines for no reader.
 Branch: `feat/509-a2a-status-sse-contract`, cut from `origin/main`.
 
 ## 0. Preflight conclusions (evidence-grounded)
@@ -14,7 +31,7 @@ Branch: `feat/509-a2a-status-sse-contract`, cut from `origin/main`.
 - **Upstream contract is merged and frozen**: kubernaut `main` @ `51e97aaf` (merge of kubernaut#2974, 2026-12-30). New vendored spec sha256 `a600e37da1019019a134920ca0c36766152840c40a106af019475a7719389dd6` (4152 → 4729 lines).
 - **Structural delta vs the current pin `44c62c813`** (verified by diffing the vendored spec against the fetched spec at `51e97aaf`):
   1. `/a2a/status` requestBody now refs `StatusSubscribeRequest` (was `JsonRpcRequest`); the 200 `text/event-stream` media type is `oneOf[StatusUpdateFrame, StatusClosingFrame]` (was bare `type: string`); the 400 description names the four HTTP-level failure codes.
-  2. Five new `Status*` schemas (`StatusSubscribeParams`, `StatusSubscribeRequest`, `StatusUpdateParams`, `StatusUpdateFrame`, `StatusClosingParams`, `StatusClosingFrame`).
+  2. Six new `Status*` schemas (`StatusSubscribeParams`, `StatusSubscribeRequest`, `StatusUpdateParams`, `StatusUpdateFrame`, `StatusClosingParams`, `StatusClosingFrame`).
   3. Carried deltas from OTHER upstream merges between the two pins (not this issue's scope, but ride the mechanical pin bump): the `message/send` fresh-start/session-attachment descriptions (BR-SESS-020/026, kubernaut#2884), the new `/api/v1/console/sessions/{sessionID}/events` route + `SessionEvent*`/`SessionTranscriptPage`/`TranscriptCursor` schemas, and prose de-referencing of issue numbers.
 - **Frame shapes ratified** (spec `components.schemas`, mirrored from `pkg/apifrontend/handler/status_types.go`):
   - `StatusUpdateParams`: required `[rr_id, phase, timestamp, final]`; `phase` deliberately UNENUMERATED (CRD vocabulary evolves independently); `metadata` optional open record.
@@ -86,5 +103,5 @@ Probes (empirical, pre-push):
 
 ## 5. Residuals
 
-- `phase: ""` tolerance renders nothing in the UI until the first reconcile populates `overallPhase` — acceptable: the pane already renders an undefined-phase state; no fabrication.
+- `phase: ""` tolerance renders nothing in the UI until the first reconcile populates `overallPhase` — acceptable: the pane already renders an undefined-phase state; no fabrication. A never-reconciling RR idles silently under heartbeats (rev-6 receipt, fresh-eyes F2): a backend failure mode outside the console's fence.
 - The session-events route and fresh-start descriptions arrive via the pin but are unconsumed here; adopting them is separate work if wanted.

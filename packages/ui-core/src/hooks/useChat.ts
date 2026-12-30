@@ -1161,6 +1161,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           );
         }
         if (event.metadata.phase) {
+          // Investigating is retained as an inert display key: chat-stream metadata fixtures still carry it (not a CRD phase; never status-lane-emitted).
           const phaseMap: Record<string, ChatMessage["phase"]> = {
             Pending: "investigation",
             Processing: "investigation",
@@ -1170,6 +1171,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             Executing: "remediation",
             Verifying: "verifying",
             Blocked: "failed",
+            Cancelling: "remediation",
             Completed: "complete",
             Failed: "failed",
             TimedOut: "timed_out",

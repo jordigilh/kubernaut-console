@@ -70,10 +70,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // #509 work item 1: narrowing guards replace the blind `parsed.params as {…}`
-// casts — an SSE payload is unvalidated JSON until it satisfies the ratified
-// generated schema. A frame failing narrowing is skipped (never dispatched,
-// never a trusted reconnect/terminal signal); only a NON-STRING phase stays
-// the #90 (F-12) fatal, checked at the call site before the guard.
+// casts — the params member of an SSE payload is unvalidated JSON until it
+// satisfies the ratified generated schema (params-only scope: the envelope's
+// jsonrpc/id members are not checked — method routing already discriminates
+// the frame, and a stray member has no consumer). A frame failing narrowing
+// is skipped (never dispatched, never a trusted reconnect/terminal signal);
+// only a NON-STRING phase stays the #90 (F-12) fatal, checked at the call
+// site before the guard.
 function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpdateParams"] | null {
   if (!isRecord(value)) return null;
   const { rr_id, phase, timestamp, final, metadata } = value;

@@ -888,6 +888,27 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onReconnecting).not.toHaveBeenCalled();
   });
 
+  // Update-lane narrowing (#509 decision 3): a status/update whose params
+  // lose a REQUIRED member (final/timestamp/rr_id) fails narrowing and is
+  // skipped — never dispatched on a partially-trusted envelope. Pins the
+  // delta vs the pre-#509 truthiness path, which dispatched these frames.
+  it("UT-CONSOLE-STATUS-055: a status/update missing required params members is skipped, never dispatched", async () => {
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1" } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying", final: false } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, maxRetries: 0 });
+
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   // #509 work item 1: the builder is typed against the generated
   // StatusSubscribeRequest (compile-truth rides tsc -b); the behavioral half
   // pins the ratified envelope bytes.
