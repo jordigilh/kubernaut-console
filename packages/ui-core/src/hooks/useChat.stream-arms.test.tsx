@@ -957,7 +957,7 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
         JSON.stringify({
           options: [{
             workflow_id: "w1", name: { bad: 1 }, description: { bad: 1 },
-            ruled_out_reason: { bad: 1 }, parameters: { bad: 1 }, risk: "low",
+            ruled_out_reason: { bad: 1 }, parameters: 42, risk: "low",
           }],
         }),
       ));
@@ -967,6 +967,8 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     await act(async () => { await result.current.sendMessage("test"); });
 
     expect(result.current.error).toBeNull();
+    // parameters: 42 is genuinely non-record — abstains; a record with
+    // non-string VALUES passes the gate (the DD's receipted residual).
     const opt = lastAgent(result)?.workflowOptions?.[0];
     expect(opt?.name).toBeUndefined();
     expect(opt?.description).toBeUndefined();
@@ -994,6 +996,20 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
       workflowId: "w2", name: "Restart pod", description: "Restarts the pod",
       ruledOutReason: "wrong cluster", parameters: { TARGET_RESOURCE_NAME: "api" },
     });
+
+    // An array passes isRecord — the exclusion keeps it out of the
+    // Record<string, string> field (the a2a-status-client precedent).
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({ options: [{ workflow_id: "w3", parameters: ["a", "b"] }] }),
+      ));
+      onComplete();
+    });
+    const { result: result3 } = renderHook(() => useTestChat());
+    await act(async () => { await result3.current.sendMessage("test"); });
+
+    expect(lastAgent(result3)?.workflowOptions?.[0]?.parameters).toBeUndefined();
   });
 
   it("UT-CONSOLE-503-006: an empty-string boundary abstains like a non-string at the execution_progress and verification_step sites", async () => {

@@ -104,8 +104,11 @@ export interface RCAData {
 
 export interface WorkflowOption {
   workflowId: string;
-  name: string;
-  description: string;
+  // Optional per the abstain contract (#503): a malformed or absent
+  // wire value abstains to undefined — the progressive schema never
+  // guaranteed these on every message.
+  name?: string;
+  description?: string;
   risk?: string;
   recommended?: boolean;
   ruledOutReason?: string;
@@ -225,8 +228,33 @@ export function isAlignmentVerdict(data: unknown): data is AlignmentVerdict {
   );
 }
 
-export type VerificationStepName = "stabilization_elapsed" | "spec_hash_computed" | "alert_check" | "health_check";
+export type VerificationStepName =
+  | "stabilization_elapsed"
+  | "spec_hash_computed"
+  | "alert_check"
+  | "health_check"
+  | "metrics_check"
+  | "phase_transition";
 export type VerificationStepStatus = "in_progress" | "completed" | "failed";
+
+// The AF emitter's step vocabulary (pkg/apifrontend/tools/
+// verification_step.go + BR-KA-OBSERVABILITY-002; the A2A
+// status-update metadata is absent from the OAS — kubernaut#2971 —
+// so the emitter is the source of truth). Own-property membership
+// gate: a near-miss key never resolves an inherited value.
+const VERIFICATION_STEP_NAMES: Record<VerificationStepName, true> = {
+  stabilization_elapsed: true,
+  spec_hash_computed: true,
+  alert_check: true,
+  health_check: true,
+  metrics_check: true,
+  phase_transition: true,
+};
+const VERIFICATION_STEP_STATUSES: Record<VerificationStepStatus, true> = {
+  in_progress: true,
+  completed: true,
+  failed: true,
+};
 
 export interface VerificationStep {
   step: VerificationStepName;
@@ -435,7 +463,10 @@ const A2A_NOT_DELIVERED_MESSAGE = "The message was not delivered.";
 // negative pins so the sibling literal cannot drift.
 export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try again.";
 
-function parseDuration(value: string | number): number {
+function parseDuration(value: unknown): number {
+  // A truthy non-duration abstains to 0 (the standing invalid
+  // spelling) — value.match would throw on an object (#503).
+  if (typeof value !== "string" && typeof value !== "number") return 0;
   if (typeof value === "number") return value;
   const match = value.match(/^(\d+)(s|m|h)?$/);
   if (!match) return 0;
@@ -1635,7 +1666,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const updates: Partial<ChatMessage> = { phase: "decision", thinking: [...thinkingRef.current], thinkingLabel: undefined };
           setCurrentPhase((prev) => maxChatPhase(prev, "decision") ?? "decision");
 
-          const metaRrId = event.artifact.metadata?.rr_id as string | undefined;
+          const metaRrId = asNullableString(event.artifact.metadata?.rr_id) ?? undefined;
           if (metaRrId) {
             updates.rrId = metaRrId;
             recordLiveRrId(metaRrId);
@@ -1702,14 +1733,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           }
 
           if (Array.isArray(payload.options)) {
+            // Runtime normalization on top of the idealized #90 type:
+            // the wire is progressive, so every field still abstains
+            // on a malformed value.
             updates.workflowOptions = payload.options.map((o) => ({
               workflowId: o.workflow_id,
-              name: o.name,
-              description: o.description,
+              name: asNullableString(o.name) ?? undefined,
+              description: asNullableString(o.description) ?? undefined,
               risk: o.risk,
               recommended: o.recommended ?? false,
-              ruledOutReason: o.ruled_out_reason,
-              parameters: o.parameters,
+              ruledOutReason: asNullableString(o.ruled_out_reason) ?? undefined,
+              // Record-shape gate only (arrays excluded, the
+              // a2a-status-client precedent); value typing is
+              // receipted as the DD's residual.
+              parameters: isRecord(o.parameters) && !Array.isArray(o.parameters)
+                ? (o.parameters as Record<string, string>)
+                : undefined,
             }));
           }
 
@@ -1730,15 +1769,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           terminalReceivedRef.current = true;
           updateAgent(updates);
         } else if (dataPart && event.artifact.metadata?.type === "execution_progress") {
-          const payload = dataPart.data as {
-            current_phase: string;
-            rr_name?: string;
-            started_at?: string;
-            completed_at?: string;
-            cluster_id?: string;
-          };
+          const epData = dataPart.data;
 
-          const artifactPhase = payload.current_phase;
+          const artifactPhase = asNullableString(epData.current_phase) ?? "";
           const isTerminal = artifactPhase === "Completed" || artifactPhase === "Failed";
           if (isTerminal) {
             terminalReceivedRef.current = true;
@@ -1752,22 +1785,27 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const updates: Partial<ChatMessage> = { phase: mappedPhase };
           setCurrentPhase((prev) => maxChatPhase(prev, mappedPhase) ?? mappedPhase);
 
-          if (payload.rr_name) {
-            updates.rrId = payload.rr_name;
-            recordLiveRrId(payload.rr_name);
+          const rrName = asNullableString(epData.rr_name);
+          if (rrName) {
+            updates.rrId = rrName;
+            recordLiveRrId(rrName);
           }
-          if (payload.cluster_id) {
-            updates.clusterId = payload.cluster_id;
+          const epClusterId = asNullableString(epData.cluster_id);
+          if (epClusterId) {
+            updates.clusterId = epClusterId;
           }
 
           const swRaw = event.artifact.metadata?.stabilization_window;
           if (swRaw) {
-            const sw = parseDuration(swRaw as string | number);
+            const sw = parseDuration(swRaw);
             if (sw > 0) updates.stabilizationWindow = sw;
           }
 
-          if (payload.started_at && artifactPhase === "Verifying") {
-            const ts = new Date(payload.started_at).getTime();
+          // The normalized value gates the parse — an abstained
+          // non-string never reaches Date.
+          const startedAt = asNullableString(epData.started_at);
+          if (startedAt && artifactPhase === "Verifying") {
+            const ts = new Date(startedAt).getTime();
             if (!Number.isNaN(ts)) updates.verifyingStartedAt = ts;
           }
 
@@ -1851,9 +1889,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const rrUpdate: Partial<ChatMessage> = { rrId: event.metadata.rr_id };
         // Contract: every STRING field this block stamps is
         // asNullableString-normalized — typed ChatMessage fields never
-        // carry an unvalidated value. stabilization_window (a duration)
-        // and the out-of-block casts are carved out to the registered
-        // follow-up; see the slice's DD.
+        // carry an unvalidated value; stabilization_window abstains
+        // inside parseDuration (#503).
         const metaAlertName = asNullableString(event.metadata.alert_name);
         if (metaAlertName) rrUpdate.alertName = metaAlertName;
         const metaNamespace = asNullableString(event.metadata.namespace);
@@ -1895,7 +1932,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (metaPhase === "Verifying" || metaPhase === "Executing") {
             const swRaw = event.metadata.stabilization_window;
             if (swRaw) {
-              const sw = parseDuration(swRaw as string | number);
+              const sw = parseDuration(swRaw);
               if (sw > 0) rrUpdate.stabilizationWindow = sw;
             }
             // The normalized value gates the parse — an abstained
@@ -2038,14 +2075,19 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       }
 
       if (metaType === "verification_step") {
-        const step = event.metadata?.step as VerificationStepName | undefined;
-        const stepStatus = event.metadata?.step_status as VerificationStepStatus | undefined;
-        if (!step || !stepStatus) return;
+        const stepName = asNullableString(event.metadata?.step);
+        const stepStatusRaw = asNullableString(event.metadata?.step_status);
+        // Contract: a non-member step/status abstains the whole update.
+        if (!stepName || !Object.hasOwn(VERIFICATION_STEP_NAMES, stepName)) return;
+        if (!stepStatusRaw || !Object.hasOwn(VERIFICATION_STEP_STATUSES, stepStatusRaw)) return;
+        // Post-validation narrowing: membership is proven above.
+        const step = stepName as VerificationStepName;
+        const stepStatus = stepStatusRaw as VerificationStepStatus;
 
         const newStep: VerificationStep = {
           step,
           status: stepStatus,
-          detail: event.metadata?.detail as string | undefined,
+          detail: asNullableString(event.metadata?.detail) ?? undefined,
           elapsedSeconds: typeof event.metadata?.elapsed_s === "number" ? event.metadata.elapsed_s : undefined,
           retryCount: typeof event.metadata?.retry_count === "number" ? event.metadata.retry_count : undefined,
           updatedAt: Date.now(),
@@ -2186,12 +2228,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (Array.isArray(parsed.options)) {
             updates.workflowOptions = parsed.options.map((o: Record<string, unknown>) => ({
               workflowId: o.workflow_id || o.workflowId,
-              name: o.name,
-              description: o.description,
+              name: asNullableString(o.name) ?? undefined,
+              description: asNullableString(o.description) ?? undefined,
               risk: o.risk,
               recommended: o.recommended ?? false,
-              ruledOutReason: o.ruled_out_reason as string | undefined,
-              parameters: o.parameters as Record<string, string> | undefined,
+              ruledOutReason: asNullableString(o.ruled_out_reason) ?? undefined,
+              // Record-shape gate only (arrays excluded, the
+              // a2a-status-client precedent); value typing is
+              // receipted as the DD's residual.
+              parameters: isRecord(o.parameters) && !Array.isArray(o.parameters)
+                ? (o.parameters as Record<string, string>)
+                : undefined,
             }));
           }
 

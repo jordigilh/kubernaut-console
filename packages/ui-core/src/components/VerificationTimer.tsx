@@ -13,6 +13,8 @@ const STEP_LABELS: Record<string, string> = {
   spec_hash_computed: "Spec hash verification",
   alert_check: "Alert decay check",
   health_check: "Health assessment",
+  metrics_check: "Metrics comparison",
+  phase_transition: "Assessment phase",
 };
 
 function StepIcon({ status }: { status: string }) {

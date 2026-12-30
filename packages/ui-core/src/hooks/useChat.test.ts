@@ -78,7 +78,9 @@ describe("useChat", () => {
         kind: "status-update", taskId: "t1", contextId: "ctx",
         status: { state: "working" },
         metadata: {
-          type: "verification_step", step: "alert_check", step_status: "retrying",
+          // The emitter spells decay retries in_progress with retry_count
+          // (#1427 contract; "retrying" was a stale fixture value).
+          type: "verification_step", step: "alert_check", step_status: "in_progress",
           detail: "alert manager slow to respond", elapsed_s: 12, retry_count: 2,
         },
       });
@@ -96,7 +98,7 @@ describe("useChat", () => {
     expect(lastAgent?.verificationSteps).toHaveLength(1);
     expect(lastAgent?.verificationSteps?.[0]).toMatchObject({
       step: "alert_check",
-      status: "retrying",
+      status: "in_progress",
       detail: "alert manager slow to respond",
       elapsedSeconds: 12,
       retryCount: 2,
@@ -4431,7 +4433,7 @@ describe("useChat #402 keyed merge (D4)", () => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
         status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
-        metadata: { type: "verification_step", step: "checks", step_status: "in_progress" },
+        metadata: { type: "verification_step", step: "health_check", step_status: "in_progress" },
       });
       options.onComplete();
     });
@@ -4446,7 +4448,7 @@ describe("useChat #402 keyed merge (D4)", () => {
     const entryA = result.current.messages.find((m) => m.serverMessageId === "mid-a");
     const entryB = result.current.messages.find((m) => m.serverMessageId === "mid-b");
     expect(entryA!.verificationSteps).toHaveLength(1);
-    expect(entryA!.verificationSteps![0]!.step).toBe("checks");
+    expect(entryA!.verificationSteps![0]!.step).toBe("health_check");
     expect(entryB!.verificationSteps).toBeUndefined();
   });
 });
