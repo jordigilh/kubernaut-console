@@ -248,7 +248,9 @@ for sel_name, sel in by.items():
             # fixture's registered workflow — the discovery loop idled, the
             # watchdog expired, and no investigation_summary was produced
             # (#519, live-traced). These selectors must carry the FIXTURE's
-            # workflow and a gate-clearing RCA.
+            # workflow and the minimal typed RCA fields; whether that thin
+            # set clears the submit rebuild is a live-validation item
+            # (plan §1 watch-item d), not proven by this cell.
             assert sel["caller"] == "ka" and sel["phase"] == "workflow_discovery", sel_name
             assert sel["match_last_only"] is False, (
                 f"{sel_name}: discovery-completion requests end on a catalog "
@@ -357,6 +359,14 @@ assert set(cfg["scenarios"]) - {"crashloop", "oomkilled"} <= set(by), (
 )
 for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s", "console_e2e_approval_discovery", "console_e2e_approval_decline_discovery", "console_e2e_approval_dismiss_discovery", "console_e2e_approvals_review_discovery", "console_e2e_approvals_review_2_discovery", "console_e2e_audit_lifecycle_discovery", "console_e2e_lifecycle_discovery", "console_e2e_lifecycle_oom_discovery"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "confidence override required (respondWithSubmitToolCall rebuilds signal submits from typed fields; interactive chat selectors need it for the AF-conversation match)"
+# Discovery-lane override coverage is property-keyed: a ninth discovery
+# selector added without its deploy-side override would ship at confidence 0
+# ("Low confidence workflow, requires human review").
+for name, sel in by.items():
+    if sel.get("phase") == "workflow_discovery":
+        assert cfg["scenarios"].get(name, {}).get("confidence") == 0.95, (
+            f"{name}: every discovery-lane selector needs the confidence override"
+        )
 # Pre-existing override asymmetry, pinned as-is (OCR round-2 finding): the
 # interactive twins of the twinned set are in the override loop EXCEPT
 # approval_dismiss and lifecycle_oom, which predate this diff without the
