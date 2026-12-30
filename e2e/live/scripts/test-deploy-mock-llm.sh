@@ -4,7 +4,8 @@
 # Runs the deploy script against stubbed kubectl/kind (no cluster needed)
 # and asserts the generated scenario selectors are well-formed YAML with
 # unique, collision-free keywords, real workflow IDs, correct chain shapes,
-# fleet-only cluster_id, and fail-closed behavior on missing registrations.
+# fleet-only cluster_id, caller/phase scoping, and fail-closed behavior on
+# missing registrations.
 # Executed by ci.yml's live-lane-scripts job so the selector-generation
 # logic cannot silently regress between live runs.
 set -uo pipefail
@@ -203,6 +204,7 @@ print("deployment env pinned")
 
 # Autonomous chain with fleet cluster_id.
 a = by["console_e2e_autonomous_fix"]
+assert a["caller"] == "af", "the autonomous selector must stay af-gated or it can match KA requests (#514 sibling pin)"
 assert a["tool_call"]["name"] == "kubernaut_remediate"
 assert a["tool_call"]["arguments"]["cluster_id"] == "remote-cluster"
 assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remediate:rr_id"
@@ -210,6 +212,32 @@ assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remedia
 # Signal-based selectors carry registered workflow IDs.
 sig = by["console_e2e_signal_statefulset"]
 assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
+# Scoped to the autonomous RCA submission (kubernaut@6431bfa0 scenarios/selector.go
+# gates caller+phase): signal_patterns alone match ANY request whose accumulated
+# conversation carries the signal name, so an unscoped selector steals KA's
+# interactive discovery requests and serves a phase-illegal submit_result (#514).
+# Every signal-driven selector is scoped to the autonomous RCA moment and every
+# keyword-driven selector af-gated — either losing its gate can steal KA requests.
+# The sweep is property-keyed on signal_patterns/keywords, the discriminator
+# fields the current emitters set; a selector carrying NEITHER property is a
+# loud failure below (it would fall outside the caller/phase sweep).
+# The call-site-specific fields stay name-pinned: sig/mem for pattern,
+# action_type, tool_call; cl for pattern, action_type, tool_call — the
+# shared emitter's payload shape is pinned via sig.
+for sel_name, sel in by.items():
+    assert "signal_patterns" in sel or "keywords" in sel, (
+        f"{sel_name}: selector carries neither discriminator; it would fall "
+        "outside the caller/phase sweep (#514)"
+    )
+    if "signal_patterns" in sel:
+        assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
+        assert "keywords" not in sel, sel_name
+    if "keywords" in sel:
+        assert sel["caller"] == "af", sel_name
+        assert "phase" not in sel, sel_name
+mem = by["console_e2e_signal_memory"]
+assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
+assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
@@ -238,6 +266,7 @@ assert "force_text" not in sig, "force_text breaks discovery turns: the three-st
 assert sig["action_type"] == "FixStatefulSetPVC", "signal selectors must carry the workflow's real action type (the discovery planner queries list_workflows by it)"
 cl = by["console_e2e_signal_crashloop"]
 assert cl["signal_patterns"] == ["kubepodcrashlooping"], cl
+assert cl["tool_call"]["name"] == "submit_result", cl
 assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is RestartDeployment (crashloop-config-fix) which no catalog workflow matches"
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
