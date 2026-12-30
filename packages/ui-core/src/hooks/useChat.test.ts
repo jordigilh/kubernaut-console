@@ -103,6 +103,13 @@ describe("useChat", () => {
         status: { state: "working" },
         metadata: { type: "verification_step", step: "metrics_check", step_status: "completed" },
       });
+      // A non-member STATUS abstains the whole update — the status
+      // membership gate (not just truthiness) drops it.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "alert_check", step_status: "retrying" },
+      });
       options.onComplete();
     });
     const { result } = renderHook(() => useTestChat());

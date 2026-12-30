@@ -513,7 +513,10 @@ describe("WorkflowCards", () => {
       ];
       const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
       expect(screen.getByText("d")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /execute/i })).toBeEnabled();
+      // Exact accessible name: a reverted `Execute ${name}` template
+      // renders "Execute undefined" and fails this assertion (an
+      // aria-label leak textContent cannot see).
+      expect(screen.getByRole("button", { name: "Execute" })).toBeEnabled();
       expect(container.textContent).not.toContain("undefined");
     });
 
@@ -542,8 +545,13 @@ describe("WorkflowCards", () => {
       ];
       const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
       expect(container.textContent).not.toContain("undefined");
+      // Exact accessible name: the abstained name renders the bare
+      // " Ruled out" label — a reverted `${opt.name} Ruled out`
+      // template leaks "undefined" into the aria-label, which
+      // textContent cannot see.
+      expect(screen.getByRole("button", { name: "Ruled out" })).toBeInTheDocument();
       // Confirm path renders the fallback reason (also without "undefined").
-      fireEvent.click(screen.getByRole("button", { name: /ruled out/i }));
+      fireEvent.click(screen.getByRole("button", { name: "Ruled out" }));
       expect(
         screen.getByText("Not recommended by the Agent for this scenario"),
       ).toBeInTheDocument();

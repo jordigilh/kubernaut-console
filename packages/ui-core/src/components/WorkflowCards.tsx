@@ -102,7 +102,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       setCountdown((c) => {
         if (c === null) return null;
         if (c <= 1) {
-          if (!selectBlockedRef.current && recommended) onExecuteRef.current?.(recommended.workflowId);
+          // The recommended option vanished mid-countdown — no
+          // dispatch, no latch (the ruled-out arm's twin guard).
+          if (!recommended) return null;
+          if (!selectBlockedRef.current) onExecuteRef.current?.(recommended.workflowId);
           setExecuted(true);
           return null;
         }
