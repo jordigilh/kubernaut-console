@@ -2724,12 +2724,20 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
      * identity — a recreated round reads under its NEW uid). Absent entry
      * = the uid-less, field-less backend shape. */
     dtoUidForRead?: (readSeq: number) => string | undefined;
+    /** The DTO's review_token per read — null = the tokenless shape (the
+     * missing-binding refresh arm); absent option = a token every read. */
+    tokenForRead?: (readSeq: number) => string | null;
+    /** Hold the FIRST kubernaut_approve as an in-flight SUCCESS resolved
+     * via the resolveRound1 accessor (the latency-window guard cells),
+     * instead of the approveError shape. */
+    holdApproveSuccess?: boolean;
   }) {
     let emit: ((event: unknown) => void) | undefined;
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let sendCount = 0;
     let readSeq = 0;
     let releaseHeldRead: (() => void) | undefined;
+    let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
@@ -2762,9 +2770,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
         const dtoUid = options.dtoUidForRead?.(readSeq);
+        const dtoToken = options.tokenForRead ? options.tokenForRead(readSeq) : `v${readSeq}:${"aa".repeat(32)}`;
         const read = () => Promise.resolve({
           result: { content: [{ type: "text", text: JSON.stringify({
-            name: options.rarName, namespace: "kubernaut-system", review_token: `v${readSeq}:${"aa".repeat(32)}`,
+            name: options.rarName, namespace: "kubernaut-system",
+            ...(typeof dtoToken === "string" ? { review_token: dtoToken } : {}),
             ...(dtoUid !== undefined ? { rar_uid: dtoUid } : {}),
             reason: readSeq === 1 ? "Production approval required" : "Recreated round content",
             confidence: 0.95, confidence_level: "High",
@@ -2779,6 +2789,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         return read();
       }
       if (toolName === "kubernaut_approve") {
+        if (options.holdApproveSuccess) {
+          if (readSeq === 1 && !resolveRound1) return new Promise((resolve) => { resolveRound1 = resolve; });
+          return Promise.resolve({ result: { status: "approved" } });
+        }
         if (!options.approveError) throw new Error("Approve clicked without approveError configured — the flow-broken fallback would synthesize a -1 'unknown outcome' the cell can't observe");
         options.onApproveError?.();
         return Promise.resolve({ error: options.approveError });
@@ -2794,9 +2808,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
         statusOpts.onPhaseChange(phase, phase === "AwaitingApproval" ? { approval_request_name: `kubernaut-system/${options.rarName}` } : {});
       },
+      readSeq: () => readSeq,
       releaseHeldRead: () => {
         if (!releaseHeldRead) throw new Error("no held read — holdRefreshRead was never armed or the refresh never started");
         releaseHeldRead();
+      },
+      resolveRound1: (status: string) => {
+        if (!resolveRound1) throw new Error("prior-round kubernaut_approve was never dispatched — the harness flow broke before this point");
+        const resolve = resolveRound1;
+        resolveRound1 = undefined;
+        resolve({ result: { status } });
       },
     };
   }
@@ -3253,88 +3274,23 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // mechanism windows they already exercise. Control objectives: AC-12,
   // SOC2 CC6.1, ASVS V5.1 (boundary normalization).
 
-  // The DTO-uid harness: SSE-emitting stream, per-read DTO uids, and a HELD
-  // first approve (the latency window the guard cells drive). Lazy
-  // accessors throw NAMED errors (the file's harness discipline).
+  // The DTO-uid harness: a thin specialization of the wire-identity
+  // harness above (the shared stream/status/read wiring lives THERE — the
+  // two cannot drift) — fixed name, per-read DTO uids, optional
+  // tokenless reads, and the HELD first approve (the latency window the
+  // guard cells drive).
   function wireDtoUidHarness(options: {
     dtoUidForRead: (readSeq: number) => string | undefined;
-    /** The DTO's review_token per read — null = the tokenless shape (the
-     * missing-binding refresh arm); absent option = a token every read. */
     tokenForRead?: (readSeq: number) => string | null;
     artifactsByTurn?: Record<number, Array<Record<string, unknown>>>;
   }) {
-    let emit: ((event: unknown) => void) | undefined;
-    let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
-    let sendCount = 0;
-    let readSeq = 0;
-    let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
-    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
-      onEvent?: (event: unknown) => void;
-      onComplete?: () => void;
-    }) => {
-      sendCount += 1;
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: `t${sendCount}`,
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
-        metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating", alert_name: "KubePodCrashLooping", namespace: "demo" },
-      });
-      for (const payload of options.artifactsByTurn?.[sendCount] ?? []) {
-        opts.onEvent?.({
-          kind: "status-update",
-          taskId: `t${sendCount}`,
-          contextId: "ctx-1",
-          status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: JSON.stringify(payload) }] } },
-          metadata: { type: "approval_request" },
-        });
-      }
-      opts.onComplete?.();
-      emit = opts.onEvent;
+    return wireWireIdentityApprovalHarness({
+      rarName: "rar-n",
+      dtoUidForRead: options.dtoUidForRead,
+      tokenForRead: options.tokenForRead,
+      artifactsByTurn: options.artifactsByTurn,
+      holdApproveSuccess: true,
     });
-    mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      statusOpts = opts;
-      opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-n" });
-    });
-    mockCallMcpTool.mockImplementation((toolName: string) => {
-      if (toolName === "kubernaut_get_approval_request") {
-        readSeq += 1;
-        const dtoUid = options.dtoUidForRead(readSeq);
-        const dtoToken = options.tokenForRead ? options.tokenForRead(readSeq) : `v${readSeq}:${"aa".repeat(32)}`;
-        return Promise.resolve({
-          result: { content: [{ type: "text", text: JSON.stringify({
-            name: "rar-n", namespace: "kubernaut-system",
-            ...(typeof dtoToken === "string" ? { review_token: dtoToken } : {}),
-            ...(dtoUid !== undefined ? { rar_uid: dtoUid } : {}),
-            reason: readSeq === 1 ? "Production approval required" : "Recreated round content",
-            confidence: 0.95, confidence_level: "High",
-            required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
-          }) }] },
-        });
-      }
-      if (toolName === "kubernaut_approve") {
-        if (readSeq === 1 && !resolveRound1) return new Promise((resolve) => { resolveRound1 = resolve; });
-        return Promise.resolve({ result: { status: "approved" } });
-      }
-      return Promise.resolve({ error: { code: -1, message: `unexpected tool: ${toolName}` } });
-    });
-    return {
-      emit: () => {
-        if (!emit) throw new Error("stream was never dispatched — the harness flow broke before this point");
-        return emit;
-      },
-      phase: (phase: string) => {
-        if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
-        statusOpts.onPhaseChange(phase, phase === "AwaitingApproval" ? { approval_request_name: "kubernaut-system/rar-n" } : {});
-      },
-      readSeq: () => readSeq,
-      resolveRound1: (status: string) => {
-        if (!resolveRound1) throw new Error("prior-round kubernaut_approve was never dispatched — the harness flow broke before this point");
-        const resolve = resolveRound1;
-        resolveRound1 = undefined;
-        resolve({ result: { status } });
-      },
-    };
   }
 
   // G4 — the prior slice's server-push residual closure: a fresh-round marker
