@@ -109,9 +109,23 @@ test("E2E-CONSOLE-167-003: sign-out sweeps the scoped snapshot before navigation
   await page.waitForURL(/oauth2\/sign_out/);
   const namespaceAfter = await page.evaluate(() => {
     // localStorage survives same-origin navigation to the fulfilled page.
-    return Object.keys(localStorage).filter((key) => key.startsWith("kubernaut-console-history-v2:")).length;
+    // Drawer keys are 3-segment (tombstone:session:conversation); the
+    // sign-out's session-fence sentinel is a 2-segment key that survives
+    // by design (TTL-bounded) and is excluded from the drawer count.
+    return Object.keys(localStorage).filter((key) =>
+      key.startsWith("kubernaut-console-history-v2:") &&
+      key.slice("kubernaut-console-history-v2:".length).split(":").length === 3,
+    ).length;
   });
   expect(namespaceAfter).toBe(0);
+  // The sign-out's own fence: a fresh session sentinel at the owner's prefix.
+  const sentinelCount = await page.evaluate(() =>
+    Object.keys(localStorage).filter((key) =>
+      key.startsWith("kubernaut-console-history-v2:") &&
+      key.slice("kubernaut-console-history-v2:".length).split(":").length === 2,
+    ).length,
+  );
+  expect(sentinelCount).toBe(1);
   expect(await page.evaluate(() => localStorage.getItem("kubernaut-console-history-logout"))).not.toBeNull();
   expect(unexpected).toEqual([]);
 });
@@ -149,7 +163,12 @@ test("E2E-CONSOLE-167-005: a second tab cannot resurrect a swept snapshot after 
   await tabTwo.waitForTimeout(400);
 
   const namespaceCount = (target: typeof page) => target.evaluate(() =>
-    Object.keys(localStorage).filter((key) => key.startsWith("kubernaut-console-history-v2:")).length,
+    // Drawer keys only (3-segment): the sign-out's 2-segment session-fence
+    // sentinel survives by design and is excluded from the drawer count.
+    Object.keys(localStorage).filter((key) =>
+      key.startsWith("kubernaut-console-history-v2:") &&
+      key.slice("kubernaut-console-history-v2:".length).split(":").length === 3,
+    ).length,
   );
   expect(await namespaceCount(page)).toBeGreaterThan(0);
 
