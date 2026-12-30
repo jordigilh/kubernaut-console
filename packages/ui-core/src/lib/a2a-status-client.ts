@@ -81,9 +81,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpdateParams"] | null {
   if (!isRecord(value)) return null;
   const { rr_id, phase, timestamp, final, metadata } = value;
-  if (typeof rr_id !== "string" || typeof phase !== "string" || typeof timestamp !== "string" || typeof final !== "boolean") return null;
-  if (metadata !== undefined && !isRecord(metadata)) return null;
-  return { rr_id, phase, timestamp, final, ...(metadata !== undefined ? { metadata } : {}) };
+  if (typeof rr_id !== "string" || rr_id.length === 0 || typeof phase !== "string" || typeof timestamp !== "string" || typeof final !== "boolean") return null;
+  // null metadata is the JSON-RPC absent idiom — normalized to absent (the
+  // dispatch site's ?? {} already was); any OTHER non-record metadata is an
+  // envelope failure (skip), never flowed raw to onPhaseChange.
+  let metadataRecord: Record<string, unknown> | undefined;
+  if (metadata !== undefined && metadata !== null) {
+    if (!isRecord(metadata)) return null;
+    metadataRecord = metadata;
+  }
+  return { rr_id, phase, timestamp, final, ...(metadataRecord !== undefined ? { metadata: metadataRecord } : {}) };
 }
 
 function asStatusClosingParams(value: unknown): components["schemas"]["StatusClosingParams"] | null {
@@ -181,7 +188,7 @@ async function attemptSubscription(
         return "complete";
       }
 
-      if (parsed.method === "status/update" && parsed.params != null) {
+      if (parsed.method === "status/update" && parsed.params !== undefined && parsed.params !== null) {
         // #90 (F-12): a present, non-null, non-record params (string,
         // number, array) or a non-string phase is genuinely malformed
         // server output and stays fatal. Absent-or-null params skips —

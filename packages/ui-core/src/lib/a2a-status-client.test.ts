@@ -954,6 +954,46 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  // OCR round-3 F6: null metadata is the JSON-RPC absent idiom — the frame
+  // still dispatches (with {} metadata), including a TERMINAL frame; a
+  // whole-frame skip would strand the stream in non-terminal limbo.
+  it("UT-CONSOLE-STATUS-058: a status/update with metadata:null dispatches with empty metadata, terminal included", async () => {
+    const onPhaseChange = vi.fn();
+    const onTerminal = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying", timestamp: "t1", final: false, metadata: null } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t2", final: true, metadata: null } }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onTerminal, onError: vi.fn(), maxRetries: 0 });
+
+    expect(onPhaseChange).toHaveBeenNthCalledWith(1, "Verifying", {});
+    expect(onPhaseChange).toHaveBeenNthCalledWith(2, "Completed", {});
+    expect(onTerminal).toHaveBeenCalledWith("Completed");
+  });
+
+  // OCR round-3 F1: the OAS declares rr_id minLength: 1 ("never empty — the
+  // subscribe request rejects an empty rr_id"); an empty rr_id fails
+  // narrowing and the frame is skipped, consistent with the other
+  // rejected shapes.
+  it("UT-CONSOLE-STATUS-059: a status/update with an empty rr_id is skipped, never dispatched", async () => {
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "", phase: "Executing", timestamp: "t1", final: false, metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, maxRetries: 0 });
+
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   // #509 work item 1: the builder is typed against the generated
   // StatusSubscribeRequest (compile-truth rides tsc -b); the behavioral half
   // pins the ratified envelope bytes.

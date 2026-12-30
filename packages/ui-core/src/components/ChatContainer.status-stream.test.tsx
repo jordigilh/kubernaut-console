@@ -157,13 +157,23 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
   // #509: the retained inert Investigating display key stays mapped —
   // chat-stream metadata fixtures still carry it, so a regression that
-  // drops the key must fail here, not only in the metadata-lane suites.
+  // drops the key must fail here. The chat fixture deliberately emits an
+  // rr_update WITHOUT a metadata phase so the status lane is the ONLY
+  // source of the investigation state (a fixture carrying phase
+  // "Investigating" would let both lanes satisfy the assertion).
   it("IT-CONSOLE-BANNER-006: the retained Investigating display key still maps to the investigation banner", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
     }) => {
-      emitRRFromChatStream(opts);
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [] } },
+        metadata: { type: "rr_update", rr_id: "rr-test-001", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      opts.onComplete?.();
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
