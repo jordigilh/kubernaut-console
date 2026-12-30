@@ -262,7 +262,11 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     expect(skewStore.save({ conversationId: skewConversationId, messages: [], draft: "fresh-session-draft", phase: undefined })).toBe(true);
     expect(localStorage.getItem(skewKeys.snapshot)).toContain("fresh-session-draft");
     // Cleanup: the deliberately-skewed sentinel must not leak into any
-    // later cell enumerating fence keys under this prefix.
+    // later cell enumerating fence keys under this prefix. All three arms
+    // wrote the SAME key (one sentinel per prefix — setItem overwrites),
+    // so this single removal clears every stamp the cell wrote; the
+    // assertion pins that no sentinel remains.
     localStorage.removeItem(sessionFenceKeyOf(scopeKeys.drawerPrefix));
+    expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys.drawerPrefix))).toBeNull();
   });
 });
