@@ -3281,6 +3281,36 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
+  // The binding-DENIAL branch's unbound arm: a dispatch with a token gets
+  // a reviewed-content denial; its refresh re-read lands TOKEN-LESS (the
+  // recreated round carries no binding) — the "unbound" spelling reaches
+  // the denial branch's own banner and the card is replaced with the
+  // re-read content.
+  it("UT-CONSOLE-495-008: a binding denial whose re-read lands tokenless renders the denial branch's unbound banner", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-d",
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
+      tokenForRead: (seq) => (seq === 1 ? `v1:${"aa".repeat(32)}` : null),
+      approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // The denial's refresh re-read lands token-less under the new uid: the
+    // denial branch's unbound banner renders (its own wording — not the
+    // missing-binding arm's "was sent" prefix) and the card shows the
+    // re-read content.
+    await waitFor(() => expect(screen.getByText(/No decision was recorded: the reviewed content changed since this request was read, and the re-read carried no reviewed-content binding\. Review the current card and decide again/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+  });
+
   // DTO-uid acceptance cells (DD docs/tests/495, G1/G2/G4/G7 + G6/G8 below).
   // The prior-slice re-baselines above carry G3/G5 (GREEN-only pins — the
   // useChat resolution guard and the proven-uid invalidation) and the
