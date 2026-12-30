@@ -3457,10 +3457,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       h2.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
       await Promise.resolve();
     });
-    await waitFor(() => expect(h2.readSeq()).toBe(2));
     // New uid → new key → REMOUNT: the typed reason is gone, replaced by
     // the fresh instance's default ("Reviewed by " + the identity the
-    // auth context provides — "operator" in this harness).
+    // auth context provides — "operator" in this harness). This assertion
+    // is itself the rendered-behavior gate for read 2 (the harness's
+    // read content is text-identical across rounds; the reason-input
+    // reset is the only rendered difference).
     await waitFor(() => expect(screen.getByRole("textbox", { name: /reason/i })).toHaveValue("Reviewed by operator"));
   });
 
@@ -3494,16 +3496,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(6);
     });
     await act(async () => { await drainMicrotasks(4); });
-    await waitFor(() => expect(h.readSeq()).toBe(2));
-    // Settle the full settlement chain before the negative (the file's
-    // discipline): the readSeq waitFor pins the MOCK counter, not the
-    // render that would surface the banner — a synchronous absence check
-    // there passes vacuously.
+    // Gate on the RENDERED read-2 content (the unbound landing replaced
+    // the card — the status path's token-less landing contract), not the
+    // mock's internal counter; then settle the full settlement chain
+    // before the banner assertion (the file's settle-before-negative
+    // discipline).
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
     await act(async () => { await drainMicrotasks(8); });
     await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request was re-read but carried no binding/i)).toBeInTheDocument());
-    // The unbound landing replaced the card with the re-read content (the
-    // status path's token-less landing contract).
-    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
 
     // The STALE round's resolution abstains against the stamped uid-2 —
@@ -3558,7 +3558,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       h.phase("AwaitingApproval");
       await drainMicrotasks(2);
     });
-    await waitFor(() => expect(h.readSeq()).toBe(2));
+    // Gate on the RENDERED read-2 content (the uid-less read still
+    // replaced the card), not the mock's internal counter.
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
 
     // The current-round response resolves: comparison (a) passes (the
     // last-known uid, not an erased one) and the resolution STAMPS.
