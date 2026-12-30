@@ -138,15 +138,16 @@ async function seedCappedTailScenarioPreChange(originalsCount: number, tailLengt
  * snapshot without crossing the read-side cap — an over-cap push trips the
  * #510 read-side trim marker and masks the cell's own convert
  * discriminator. The at-cap premise is asserted, not assumed; the shift
- * drops the oldest original, mirroring the production trim's victim order
- * (keyed-first from the array head) without disturbing the cells' floors
- * or withheld boundaries, which live at the window's newer end. */
-function appendStampAtCap(storage: Storage, key: string, stamp: Record<string, unknown>): void {
-  const raw = JSON.parse(String(storage.getItem(key))) as { messages: unknown[] };
+ * keeps the count at cap by dropping the oldest message by POSITION (the
+ * cells' floors and withheld boundaries live at the window's newer end).
+ * `extra` merges top-level fields (the pre-change cells' bridge stamp). */
+function appendStampAtCap(storage: Storage, key: string, stamp: Record<string, unknown>, extra: Record<string, unknown> = {}): void {
+  const raw = JSON.parse(String(storage.getItem(key))) as { messages: unknown[] } | null;
+  if (raw === null) throw new Error(`snapshot absent under ${key} — the scenario's save never landed`);
   expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   raw.messages.push(stamp);
   raw.messages.shift();
-  storage.setItem(key, JSON.stringify(raw));
+  storage.setItem(key, JSON.stringify({ ...raw, ...extra }));
 }
 
 let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
@@ -1629,10 +1630,7 @@ it("IT-CONSOLE-466-013: a pre-change capped gap records the UNBOUNDED sentinel (
   // unbounded below, so even this floor may exclude it.
   const keys13 = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!keys13) throw new Error("key derivation unavailable in test environment");
-  const stamped = JSON.parse(String(localStorage.getItem(keys13.snapshot))) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
-  stamped.messages.push({ id: "m-br-0930", role: "agent", text: "early bridge stamp", timestamp: 998, serverMessageId: "mid-br-0930", serverTime: "2026-12-21T09:30:00Z" });
-  stamped.stitchingProvenance = "bridge";
-  localStorage.setItem(keys13.snapshot, JSON.stringify(stamped));
+  appendStampAtCap(localStorage, keys13.snapshot, { id: "m-br-0930", role: "agent", text: "early bridge stamp", timestamp: 998, serverMessageId: "mid-br-0930", serverTime: "2026-12-21T09:30:00Z" }, { stitchingProvenance: "bridge" });
   fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
@@ -1662,10 +1660,7 @@ it("IT-CONSOLE-466-013c: a pre-change COMPLETED walk's capped exit keeps the EXA
   first.unmount();
   const keys13c = await deriveChatHistoryKeys(SCOPE, CONVERSATION);
   if (!keys13c) throw new Error("key derivation unavailable in test environment");
-  const stamped = JSON.parse(String(localStorage.getItem(keys13c.snapshot))) as { messages: Array<Record<string, unknown>>; stitchingProvenance?: string };
-  stamped.messages.push({ id: "m-pcx-0930", role: "agent", text: "pcx early stamp", timestamp: 998, serverMessageId: "mid-pcx-0930", serverTime: "2026-12-21T09:30:00Z" });
-  stamped.stitchingProvenance = "bridge";
-  localStorage.setItem(keys13c.snapshot, JSON.stringify(stamped));
+  appendStampAtCap(localStorage, keys13c.snapshot, { id: "m-pcx-0930", role: "agent", text: "pcx early stamp", timestamp: 998, serverMessageId: "mid-pcx-0930", serverTime: "2026-12-21T09:30:00Z" }, { stitchingProvenance: "bridge" });
   fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
   render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
