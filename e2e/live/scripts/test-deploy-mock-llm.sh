@@ -216,11 +216,13 @@ assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 # gates caller+phase): signal_patterns alone match ANY request whose accumulated
 # conversation carries the signal name, so an unscoped selector steals KA's
 # interactive discovery requests and serves a phase-illegal submit_result (#514).
-# Every signal-driven selector must be scoped to the autonomous RCA moment,
-# and every keyword-driven selector af-gated: either losing its gate can
-# steal KA requests — the #514 hazard class. Property-based (signal_patterns
-# / keywords), so a NEW selector cannot silently dodge the sweep; the three
-# existing selectors are name-pinned below via sig/mem/cl.
+# Every signal-driven selector is scoped to the autonomous RCA moment and every
+# keyword-driven selector af-gated — either losing its gate can steal KA requests.
+# The sweep is property-keyed on signal_patterns/keywords, the discriminator
+# fields the current emitters set; a selector carrying NEITHER property (e.g. a
+# future emitter matching on tool_call shape alone) falls outside this sweep.
+# The call-site-specific fields stay name-pinned: sig/mem/cl below (pattern,
+# action_type, tool_call) — the shared emitter's payload shape is pinned via sig.
 for sel_name, sel in by.items():
     if "signal_patterns" in sel:
         assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
