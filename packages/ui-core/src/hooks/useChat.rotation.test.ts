@@ -1075,6 +1075,9 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
     await act(async () => {});
+    // The 069 settle pattern: the persist save's flush is not guaranteed
+    // within one empty act in all environments — settle before reading bytes.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     expect(result.current.historyIncomplete).toBe(true); // the live mount renders the note
 
     // The mount's persist save: the ref (restored true) is dirty against the
@@ -1111,9 +1114,10 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect(rotatedId).not.toBe(CONVERSATION_A);
     gating = false;
     const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+    if (!keysB) throw new Error("key derivation unavailable in test environment");
     gating = true;
-    await act(async () => { derivationGates[0](keysB!); });
-    const successorRaw = JSON.parse(String(storage.getItem(keysB!.snapshot))) as Record<string, unknown>;
+    await act(async () => { derivationGates[0](keysB); });
+    const successorRaw = JSON.parse(String(storage.getItem(keysB.snapshot))) as Record<string, unknown>;
     expect(successorRaw.historyIncomplete).toBe(true); // the read-side marker survived the rotation
     expect((successorRaw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
