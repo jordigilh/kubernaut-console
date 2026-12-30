@@ -502,6 +502,15 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
 }
 
 /**
+ * The COMPLETE-pair count of a message window — one shared counter for the
+ * #493 count-trim detection and the byte-trim loop's eviction accounting
+ * (both count the same predicate; OCR ensemble round-4 3/4 finding).
+ */
+function completePairCount<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
+  return messages.filter(isCompleteBridgePair).length;
+}
+
+/**
  * Count-cap trim in two sweeps, both in array order: SERVER-KEYED messages
  * first — their CONTENT is re-readable through the resync read while it
  * stays newer than the retained floor, which re-derives from whatever
@@ -2359,7 +2368,7 @@ export function createChatHistoryStore(options: {
     // class as the byte-trim evictions below — pair-count the trim so the
     // signal and the marker fire identically (store-atomic).
     const countTrimmed = trimToCountCap(input.messages);
-    const capTrimKeyedLoss = countTrimmed !== input.messages && countTrimmed.filter(isCompleteBridgePair).length < input.messages.filter(isCompleteBridgePair).length;
+    const capTrimKeyedLoss = countTrimmed !== input.messages && completePairCount(countTrimmed) < completePairCount(input.messages);
     let messages = countTrimmed.map(toSnapshotMessage);
     let draft = input.draft;
     // #340 M-6 (CodeRabbit final pass): the #167 automatic saves
@@ -2460,9 +2469,9 @@ export function createChatHistoryStore(options: {
           // messages.length > 0 || draft !== "" guard below at the call
           // site), so no signal can fire there. #493: trimToCountCap's keyed
           // drops signal the same way upstream of this loop.
-          const pairsBefore = messages.filter(isCompleteBridgePair).length;
+          const pairsBefore = completePairCount(messages);
           messages = evictOneByReplayability(messages);
-          if (messages.filter(isCompleteBridgePair).length < pairsBefore) {
+          if (completePairCount(messages) < pairsBefore) {
             lastSaveTrimmedKeyged = true;
             resolvedHistoryIncomplete = true;
           }

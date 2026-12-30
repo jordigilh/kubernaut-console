@@ -4065,6 +4065,22 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
 
+  it("UT-CONSOLE-493-006: a cap+1 save whose ONLY keyed pair is the floor anchor never signals (the anchor exemption)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 201 messages with ONE complete pair at the OLDEST position: the pair
+    // is the floor anchor and exempt from both sweeps — the trim drops a
+    // keyless message instead, so no keyed loss, no signal, no marker.
+    const keyedAnchor = message({ id: "cc-a1", timestamp: 1, serverMessageId: "mid-cc-a1", serverTime: "2026-12-21T09:00:00Z" });
+    const keyless = Array.from({ length: 200 }, (_, i) => message({ id: `cc-ak-${i}`, timestamp: 10 + i }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [keyedAnchor, ...keyless], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    const raw = readRawSnapshot<{ historyIncomplete?: boolean; messages: Array<{ id: string }> }>(storage, keys!);
+    expect(raw.historyIncomplete).toBeUndefined();
+    // The anchor survived the trim.
+    expect(raw.messages.some((m) => m.id === "cc-a1")).toBe(true);
+    expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
   it("UT-CONSOLE-466-005: the capped-gap checkpoint round-trips — set, carry, explicit clear, wrong-typed sanitize", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const content = [message({})];
