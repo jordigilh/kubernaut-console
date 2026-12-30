@@ -76,8 +76,8 @@ export function parseRcaNamespace(
   const targetStr = asNullableString(target) ?? "";
   const parenMatch = targetStr.match(/\(([^)]+)\)/);
   const parenNs = parenMatch ? parenMatch[1] : undefined;
-  // The || spelling preserves the empty-string fallthrough: a wire
-  // target like "()" abstains to undefined, never the empty string.
+  // parenNs || undefined preserves the empty-string fallthrough: a
+  // wire target like "()" abstains to undefined, never the empty string.
   return asNullableString(explicitNamespace) ?? asNullableString(rcaNamespace) ?? (parenNs || undefined);
 }
 
@@ -541,9 +541,10 @@ function textPartsToString(parts: { kind: string; text?: unknown }[] | undefined
 
 function parseDuration(value: unknown): number {
   // A truthy non-duration abstains to 0 (the standing invalid
-  // spelling) — value.match would throw on an object.
+  // spelling) — value.match would throw on an object; a non-finite
+  // number abstains too (parity with the counter gates).
   if (typeof value !== "string" && typeof value !== "number") return 0;
-  if (typeof value === "number") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
   const match = value.match(/^(\d+)(s|m|h)?$/);
   if (!match) return 0;
   const num = parseInt(match[1], 10);

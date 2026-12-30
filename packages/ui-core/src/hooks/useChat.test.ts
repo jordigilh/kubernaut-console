@@ -135,13 +135,14 @@ describe("useChat", () => {
       status: "completed",
     });
     // The non-finite counter fields abstained — the health_check step
-    // landed while Infinity/NaN never reached elapsedSeconds/retryCount.
-    expect(lastAgent?.verificationSteps?.[2]).toMatchObject({
-      step: "health_check",
-      status: "completed",
-      elapsedSeconds: undefined,
-      retryCount: undefined,
-    });
+    // landed while Infinity/NaN never reached elapsedSeconds/retryCount
+    // (direct property assertions: toMatchObject ignores undefined
+    // expectations, so the object form would pass vacuously).
+    const health = lastAgent?.verificationSteps?.[2];
+    expect(health?.step).toBe("health_check");
+    expect(health?.status).toBe("completed");
+    expect(health?.elapsedSeconds).toBeUndefined();
+    expect(health?.retryCount).toBeUndefined();
   });
 
   it("Console #168: status phases map Skipped and Cancelled to the complete phase", async () => {

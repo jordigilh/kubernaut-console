@@ -1141,6 +1141,10 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     await act(async () => { await result.current.sendMessage("test"); });
 
     const agent = lastAgent(result);
+    expect(result.current.error).toBeNull();
+    // The update landed — the Verifying mapping stamped despite the
+    // empty-string rr_name/cluster_id abstaining.
+    expect(agent?.phase).toBe("verifying");
     expect(agent?.rrId).toBeUndefined();
     expect(agent?.clusterId).toBeUndefined();
 
