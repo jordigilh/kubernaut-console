@@ -2330,8 +2330,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // shape (a retry read, NOT a re-arm — the discriminating case).
     const readToken = () => (options?.sameToken ? `v1:` : `v${readSeq}:`) + "aa".repeat(32);
     // The DTO uid derives at RESOLVE time (the same discipline as the
-    // token): every cell resolves immediately after waitFor(readSeq())
-    // settles, so the sequence is stable at resolve time.
+    // token): cells resolve their held reads after the rendered-content
+    // gates settle, so the sequence is stable at resolve time.
     const readUid = () => options?.fixedUid ?? `uid-${readSeq}`;
     const readReason = () => (readSeq === 1 ? "Production approval required" : "Re-armed round content");
     // Read holding: once armed, reads resolve only
@@ -2821,7 +2821,6 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         if (!statusOpts) throw new Error("status subscription was never captured — the harness flow broke before this point");
         statusOpts.onPhaseChange(phase, phase === "AwaitingApproval" ? { approval_request_name: `kubernaut-system/${options.rarName}` } : {});
       },
-      readSeq: () => readSeq,
       releaseHeldRead: () => {
         if (!releaseHeldRead) throw new Error("no held read — holdRefreshRead was never armed or the refresh never started");
         releaseHeldRead();
@@ -3503,10 +3502,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     // New uid → new key → REMOUNT: the typed reason is gone, replaced by
     // the fresh instance's default ("Reviewed by " + the identity the
-    // auth context provides — "operator" in this harness). This assertion
-    // is itself the rendered-behavior gate for read 2 (the harness's
-    // read content is text-identical across rounds; the reason-input
-    // reset is the only rendered difference).
+    // auth context provides — "operator" in this harness). The read-2
+    // content gate above is the rendered-landing anchor; this reset is
+    // the remount discriminator.
     await waitFor(() => expect(screen.getByRole("textbox", { name: /reason/i })).toHaveValue("Reviewed by operator"));
   });
 

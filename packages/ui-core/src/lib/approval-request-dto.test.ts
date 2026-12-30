@@ -143,11 +143,13 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(empty.decidedBy).toBeUndefined();
   });
 
-  it("UT-CONSOLE-473-016 (RED, the round-identity boundary): rar_uid maps once at the boundary to camelCase rarUid — absent (omitempty) and malformed spellings abstain to undefined, never a wrong-state", () => {
+  it("UT-CONSOLE-473-016 (the round-identity boundary): rar_uid maps once at the boundary to camelCase rarUid — absent (omitempty) and malformed spellings abstain to undefined, never a wrong-state", () => {
     // Control objectives: ASVS V5.1 (boundary normalization), AC-12/CC6.1
     // (the round identity keys the decision guard).
-    // The DTO's top-level snake spelling (the backend DTO's json tag) is the
-    // ONLY key read — one key per value (the owner's naming directive).
+    // The DTO's snake spelling is the only key read THROUGH the mapper's
+    // data routing (data = spec ?? parsed — a spec-nested payload reads
+    // the spec-nested spelling, pinned below) — one key per value (the
+    // owner's naming directive).
     expect(toApprovalRequest({ rar_uid: "uid-1" }, "rar-1").rarUid).toBe("uid-1");
     // Absent (a current backend omits the key via omitempty for a uid-less
     // RAR — and a backend predating the field never sends it): the
@@ -169,7 +171,7 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(toApprovalRequest({ spec: { rar_uid: 42 } }, "rar-1").rarUid).toBeUndefined();
   });
 
-  it("UT-CONSOLE-473-017 (RED, the round-identity boundary): review_token and decided_by read snake ONLY — the snake+camel dual read is collapsed; a camelCase-only payload abstains", () => {
+  it("UT-CONSOLE-473-017 (the round-identity boundary): review_token and decided_by read snake ONLY — the snake+camel dual read is collapsed; a camelCase-only payload abstains", () => {
     // Control objectives: ASVS V5.1; AU-3 (decidedBy attribution comes
     // from the server's record — the snake wire spelling).
     const camelOnly = toApprovalRequest({ reviewToken: "tok-camel", decidedBy: "reviewer@acme.com" }, "rar-1");

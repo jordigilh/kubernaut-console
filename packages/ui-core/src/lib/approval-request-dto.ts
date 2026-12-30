@@ -206,8 +206,9 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     // mappers (useChat) read camelCase (rarUid/decidedBy) per the backend
     // event contract — the two producers spell the same logical fields
     // differently, and each boundary maps its own producer's spelling.
-    // The other mapped fields above keep their standing camel/snake
-    // fallbacks.
+    // The `decision` field is single-spelling too (snake-family only, by
+    // its original contract). The other mapped fields above keep their
+    // standing camel/snake fallbacks.
     // Normalized to camelCase HERE, the single boundary.
     reviewToken: asNullableString(data.review_token) ?? undefined,
     // Empty string is the CRD's stored "no decision" value; normalize THAT

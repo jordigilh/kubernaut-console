@@ -2094,9 +2094,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // named blind spot (the pre-slice behavior for it).
       const dispatched = markerId === undefined ? undefined : msgs.find((m) => m.id === markerId);
       if (dispatched?.approvalRef?.ref !== rarName) return true;
+      // Past the early return, the dispatched marker exists and owns this
+      // RAR, so the same-ref findLastIndex cannot miss — the newest
+      // same-ref marker is either the dispatched one (compare its uid) or
+      // a later mint (compare the mint's uid; a read-mint is channel (a)).
       const ownerIdx = msgs.findLastIndex((m) => m.approvalRef?.ref === rarName);
-      const ownerUid = ownerIdx === -1 ? undefined : msgs[ownerIdx].rarUid;
-      return (ownerIdx !== -1 && msgs[ownerIdx].id !== markerId ? ownerUid : dispatched.rarUid) === markerUid;
+      return (msgs[ownerIdx].id !== markerId ? msgs[ownerIdx].rarUid : dispatched.rarUid) === markerUid;
     };
     const roundCurrentAtCall = roundCurrent(messagesRef.current);
     setMessages((prev) => {
