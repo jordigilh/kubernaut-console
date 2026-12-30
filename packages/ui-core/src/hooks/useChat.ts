@@ -835,9 +835,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // The unresolved-gap marker — sticky past the latest read's completeness
   // so the incomplete-history note survives remounts. Seeded from the
   // restored snapshot; set by a FAILED walk that buried content, a
-  // byte-trim loss of COMPLETE pairs (the store signal's consumers), or
-  // a checkpoint convert (a later floor passed the capped gap); never
-  // auto-cleared — cleared only with the conversation (rotation/clear).
+  // byte-trim or count-cap-trim loss of COMPLETE pairs (the store
+  // signal's consumers), or a checkpoint convert (a later floor passed
+  // the capped gap); never auto-cleared — cleared only with the
+  // conversation (rotation/clear).
   // Initialized FROM THE RESTORED SNAPSHOT (not false): the persist
   // effect below is declared BEFORE the resync effect that reads
   // `restored`, so a false-initialized ref would clear the stored marker
@@ -1849,13 +1850,22 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         recordLiveRrId(incomingRrId);
         setInvestigationStartTime((prev) => prev ?? Date.now());
         const rrUpdate: Partial<ChatMessage> = { rrId: event.metadata.rr_id };
-        if (event.metadata.alert_name) rrUpdate.alertName = event.metadata.alert_name as string;
-        if (event.metadata.namespace) rrUpdate.namespace = event.metadata.namespace as string;
-        if (event.metadata.cluster_id) rrUpdate.clusterId = event.metadata.cluster_id as string;
-        if (event.metadata.target) {
+        // Contract: every STRING field this block stamps is
+        // asNullableString-normalized — typed ChatMessage fields never
+        // carry an unvalidated value. stabilization_window (a duration)
+        // and the out-of-block casts are carved out to the registered
+        // follow-up; see the slice's DD.
+        const metaAlertName = asNullableString(event.metadata.alert_name);
+        if (metaAlertName) rrUpdate.alertName = metaAlertName;
+        const metaNamespace = asNullableString(event.metadata.namespace);
+        if (metaNamespace) rrUpdate.namespace = metaNamespace;
+        const metaClusterId = asNullableString(event.metadata.cluster_id);
+        if (metaClusterId) rrUpdate.clusterId = metaClusterId;
+        const metaTarget = asNullableString(event.metadata.target);
+        if (metaTarget) {
           rrUpdate.resource = formatResourceDisplay(
-            event.metadata.kind as string | undefined,
-            event.metadata.target as string,
+            asNullableString(event.metadata.kind) ?? undefined,
+            metaTarget,
           );
         }
         if (event.metadata.phase) {
@@ -1874,17 +1884,26 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             Skipped: "complete",
             Cancelled: "complete",
           };
-          rrUpdate.phase = phaseMap[event.metadata.phase as string] ?? "investigation";
+          const metaPhase = asNullableString(event.metadata.phase);
+          // Own-property lookup: a near-miss key ("__proto__", "toString")
+          // would resolve to an inherited truthy value and stamp a
+          // non-phase into the typed field.
+          rrUpdate.phase = (metaPhase && Object.hasOwn(phaseMap, metaPhase) ? phaseMap[metaPhase] : undefined) ?? "investigation";
           setCurrentPhase((prev) => maxChatPhase(prev, rrUpdate.phase) ?? rrUpdate.phase);
 
-          if (event.metadata.phase === "Verifying" || event.metadata.phase === "Executing") {
+          // Contract: stabilization_window stays unnormalized by the
+          // registered carve-out; every STRING field below is normalized.
+          if (metaPhase === "Verifying" || metaPhase === "Executing") {
             const swRaw = event.metadata.stabilization_window;
             if (swRaw) {
               const sw = parseDuration(swRaw as string | number);
               if (sw > 0) rrUpdate.stabilizationWindow = sw;
             }
-            if (event.metadata.started_at) {
-              const ts = new Date(event.metadata.started_at as string).getTime();
+            // The normalized value gates the parse — an abstained
+            // non-string never reaches Date.
+            const startedAt = asNullableString(event.metadata.started_at);
+            if (startedAt) {
+              const ts = new Date(startedAt).getTime();
               if (!Number.isNaN(ts)) rrUpdate.verifyingStartedAt = ts;
             }
           }
@@ -2108,8 +2127,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
           // cluster_id is only ever present on the envelope metadata for this
           // event type, never in the parsed JSON text body — see TP-CONSOLE-35.
-          if (event.metadata?.cluster_id) {
-            updates.clusterId = event.metadata.cluster_id as string;
+          const decisionClusterId = asNullableString(event.metadata?.cluster_id);
+          if (decisionClusterId) {
+            updates.clusterId = decisionClusterId;
           }
 
           if (parsed.rca) {

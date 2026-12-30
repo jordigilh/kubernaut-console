@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import * as Chat from "./ChatContainer";
+import { GlobalIdentityChip } from "./GlobalIdentityChip";
+import { AuthContext } from "../providers/auth";
+import { makeChipAuth } from "./banner-chip-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -336,7 +339,12 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   await seedSnapshot();
   let resolveRead: ((r: Response) => void) | undefined;
   fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));
-  render(<ScopedOwner scope={SCOPE}><Chat.ChatPresenter /></ScopedOwner>);
+  const auth = makeChipAuth();
+  render(
+    <AuthContext.Provider value={auth}>
+      <ScopedOwner scope={SCOPE}><GlobalIdentityChip /><Chat.ChatPresenter /></ScopedOwner>
+    </AuthContext.Provider>,
+  );
   await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   // The pending mock consumed the TRANSCRIPT READ (OCR round: the
   // utils' read-URL contract — a stray request stealing it would leave the
@@ -347,19 +355,23 @@ it("IT-CONSOLE-402-016: a mid-read sign-out fences the delayed result away — n
   // discipline: the tombstone sweep invalidates the lifecycle), wait for the
   // sweep to land, then resolve the stale read.
   fireEvent.click(screen.getByRole("link", { name: /sign out/i }));
+  // The lifecycle leg of the fence is EXERCISED on this cell's OWN fixture
+  // (makeChipAuth's invalidate flips isCurrent — a no-op seam would leave
+  // this false): the sweep path invalidates this tab's lifecycle.
+  expect(auth.lifecycle!.isCurrent()).toBe(false);
   await waitFor(() => expect(screen.queryByText("Investigation summary")).not.toBeInTheDocument());
   await act(async () => { resolveRead!(jsonResponse(apiPage())); });
   // The shared settle flush: a future macrotask in the fence chain must not
   // let a broken fence pass this cell (round-2 hygiene finding 8).
   await settleResync();
-  // Mutation-verified discriminating power (re-verified this gate round by
-  // DISABLED-FENCE RUN): with the D6 commit fence commented out, this cell
-  // FAILS at the "Recorded tail turn" DOM assertion below — the owner stays
+  // The D6 commit fence's discriminator: with the fence commented out,
+  // this cell FAILS at the "Recorded tail turn" DOM assertion below — the
+  // owner stays
   // mounted after sign-out and a broken fence's commit renders the tail
   // text, so the negative assertions are real, not vacuous post-sign-out
   // no-ops. (The persisted-snapshot pin further below is a SWEEP-outcome
   // sanity pin, not a second fence proof — the persist effect is separately
-  // lifecycle-fenced.)
+  // fenced.)
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
   // POSITIVE counterpart (gate round: the negative assertions alone cannot

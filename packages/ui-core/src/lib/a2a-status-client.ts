@@ -1,6 +1,8 @@
 import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isValidBackendIncarnation } from "./backend-contract";
+import { isRecord } from "./type-guards";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
+import { asNullableString, WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
 
 export type RRPhase =
   | "Pending" | "Processing" | "Analyzing" | "Investigating"
@@ -15,8 +17,8 @@ export const STATUS_STREAM_IDLE_TIMEOUT_MS = 300_000;
 const RR_NOT_FOUND_CODE = -32001;
 
 export class StatusStreamError extends Error {
-  code: number;
-  constructor(message: string, code: number) {
+  code: number | undefined;
+  constructor(message: string, code: number | undefined) {
     super(message);
     this.code = code;
     this.name = "StatusStreamError";
@@ -128,30 +130,42 @@ async function attemptSubscription(
     response.body!,
     (parsed) => {
       if (!(options.isCurrent?.() ?? true)) return "stale";
+      // Contract: a scalar/null frame is skipped silently — one bad
+      // frame never kills a long-lived subscription (streamA2A's
+      // single-response fatal contract deliberately differs).
+      if (!isRecord(parsed)) return "continue";
       if (parsed.error) {
-        const err = parsed.error as { code: number; message: string };
-        if (isAuthenticationRejectionMessage(err.message || "")) {
+        // Contract: the error envelope is untrusted — normalizeWireError
+        // abstains message/code/detail; this arm routes not_found and
+        // the fallbacks.
+        const { message: msg, code, detail } = normalizeWireError(parsed.error);
+        if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
+          // The match can come from EITHER msg or the detail — the
+          // fallback chain keeps the surfaced error non-empty.
           return handleAuthenticationRejection(
             options,
-            new StatusStreamError(err.message || "Authentication required", err.code),
+            new StatusStreamError(msg || detail || "Authentication required", code),
           );
         }
-        if (err.code === RR_NOT_FOUND_CODE) {
+        if (code === RR_NOT_FOUND_CODE) {
           return "not_found";
         }
-        options.onError(new StatusStreamError(err.message, err.code));
+        options.onError(new StatusStreamError(msg || WIRE_ERROR_FALLBACK, code));
         return "fatal";
       }
 
       if (parsed.method === "status/closing" && parsed.params) {
-        const params = parsed.params as { reason: string; reconnect: boolean };
-        options.onClosing?.(params.reason);
-        if (params.reconnect) return "retryable";
+        // Contract: closing params are untrusted — reason abstains to ""
+        // (the callback's string contract), a non-boolean reconnect
+        // abstains to false (complete, never a bogus retry).
+        const params = parsed.params as { reason: unknown; reconnect: unknown };
+        options.onClosing?.(asNullableString(params.reason) ?? "");
+        if (params.reconnect === true) return "retryable";
         return "complete";
       }
 
       if (parsed.method === "status/update" && parsed.params) {
-        const params = parsed.params as { phase: unknown; final?: boolean; metadata: Record<string, unknown> };
+        const params = parsed.params as { phase: unknown; final?: unknown; metadata: unknown };
         // kubernaut-console#90 (F-12): `phase` was cast straight to RRPhase
         // with no runtime check -- a missing/non-string phase (e.g. server
         // sends `phase: null`) would propagate to onPhaseChange unchecked.
@@ -165,9 +179,12 @@ async function attemptSubscription(
           return "fatal";
         }
         const phase = params.phase as RRPhase;
-        options.onPhaseChange(phase, params.metadata ?? {});
+        // Contract: metadata is untrusted — a non-object (arrays
+        // included; the shared isRecord accepts them) abstains to the
+        // empty record consumers expect.
+        options.onPhaseChange(phase, isRecord(params.metadata) && !Array.isArray(params.metadata) ? params.metadata : {});
 
-        if (params.final || TERMINAL_PHASES.has(phase)) {
+        if (params.final === true || TERMINAL_PHASES.has(phase)) {
           options.onTerminal?.(phase);
           return "terminal";
         }

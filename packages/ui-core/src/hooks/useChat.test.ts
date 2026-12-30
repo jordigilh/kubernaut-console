@@ -3884,7 +3884,7 @@ describe("useChat", () => {
     /** The retirement harness: a lifecycle that retires mid-flight. */
     const renderRetirableChat = () => {
       let current = true;
-      const lifecycle: AuthLifecycle = { generation: 1, isCurrent: () => current, invalidate: () => { current = false; } };
+      const lifecycle: AuthLifecycle = { generation: 1, isCurrent: () => current, invalidate: () => { current = false; return true; } };
       const provider: KubernautAuthProvider = {
         getToken: async () => "tok-123",
         getUser: async () => ({ name: "op", email: "op@example", initials: "OP", principalKey: "op" }),

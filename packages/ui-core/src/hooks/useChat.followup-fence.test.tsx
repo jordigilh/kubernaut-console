@@ -141,7 +141,7 @@ describe("Grounded round-7 (F11): follow-up catch-arm fence ordering", () => {
     // callTool rejects — the catch's lifecycle fence must fire before the
     // error outcome/placeholder write.
     let current = true;
-    const lifecycle: AuthLifecycle = { generation: 1, isCurrent: () => current, invalidate: () => { current = false; } };
+    const lifecycle: AuthLifecycle = { generation: 1, isCurrent: () => current, invalidate: () => { current = false; return true; } };
     const provider: KubernautAuthProvider = {
       getToken: async () => "tok-123",
       getUser: async () => ({ name: "op", email: "op@example", initials: "OP", principalKey: "op" }),

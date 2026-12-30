@@ -15,6 +15,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import * as Chat from "./ChatContainer";
+import { GlobalIdentityChip } from "./GlobalIdentityChip";
+import { makeChipAuth } from "./banner-chip-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import { subscribeRRStatus } from "../lib/a2a-status-client";
 import { callMcpTool } from "../lib/mcp-client";
@@ -87,14 +89,14 @@ const RR_ID = "rr-redis-oom-42";
 const CONVERSATION = "44444444-4444-4444-8444-444444444444";
 const SCOPE_A: ChatHistoryScope = { source: "https://af-a.example", principal: "issuer\u0000jane", session: "sess-a" };
 
+// Module-level by design here: every cell that invalidates overrides
+// `lifecycle` locally, so the shared lifecycle's vi.fn log is never
+// asserted (no count-based order dependence). Single-sourced from ONE
+// factory call; only the token differs from the fixture default.
+const sharedAuth = makeChipAuth();
 const authValue: AuthContextValue = {
-  provider: {
-    getToken: async () => "live-token",
-    getUser: async () => ({ name: "sre-user", email: "sre-user@kubernaut.ai", initials: "SR", principalKey: "test:sre-user" }),
-  },
-  user: { name: "sre-user", email: "sre-user@kubernaut.ai", initials: "SR", principalKey: "test:sre-user" },
-  isLoading: false,
-  error: null,
+  ...sharedAuth,
+  provider: { ...sharedAuth.provider, getToken: async () => "live-token" },
 };
 
 /** An active (non-terminal) investigation stream that reports the RR. */
@@ -321,12 +323,12 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     const lifecycle = {
       generation: 1,
       isCurrent: () => current,
-      invalidate: () => { current = false; },
+      invalidate: () => { current = false; return true; },
       observeBackendIncarnation: vi.fn(),
     };
     render(
       <AuthContext.Provider value={{ ...authValue, lifecycle }}>
-        <Chat.PageLifetimeChatOwnerProvider><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
+        <Chat.PageLifetimeChatOwnerProvider><GlobalIdentityChip /><Chat.ChatPresenter /></Chat.PageLifetimeChatOwnerProvider>
       </AuthContext.Provider>,
     );
 

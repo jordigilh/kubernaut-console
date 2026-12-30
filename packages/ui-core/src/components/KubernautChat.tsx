@@ -109,8 +109,10 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     activeGenerationRef.current === generation
   ), []);
 
-  const invalidateLifecycle = useCallback((reason = "authenticated lifecycle replaced", message?: string, generation?: number) => {
-    if (generation === undefined || !isGenerationCurrent(generation)) return;
+  const invalidateLifecycle = useCallback((reason = "authenticated lifecycle replaced", message?: string, generation?: number): boolean => {
+    // A superseded generation has no cleanup obligation here — the
+    // successor transition owns it (true, never a navigation blocker).
+    if (generation === undefined || !isGenerationCurrent(generation)) return true;
     // #392 round-2 (arch finding): every valid lifecycle invalidation clears
     // the pending workspace-open slot — the intent's authorization is bound
     // to the lifecycle that armed it, and the bridge state survives the
@@ -243,7 +245,9 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       // (the legacy console-session-storage clear retired with the legacy path).
       setAuthError("Unable to clear conversation history from this browser. Reload to retry.");
       setPhase("auth-error");
-      return;
+      // Local cleanup FAILED: the phase moved to auth-error with the retry
+      // gate — sign-out callers must preventDefault, not navigate away.
+      return false;
     }
 
     if (reason === "authentication-required") {
@@ -251,24 +255,25 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
       setAuthError("Authentication required. Sign in again.");
       setPhase("auth-error");
       window.location.href = "/oauth2/sign_in";
-      return;
+      return true;
     }
 
     if (reason === "authentication-unavailable") {
       setAuthError(message ?? "Unable to verify authentication. Retry.");
       setPhase("auth-error");
-      return;
+      return true;
     }
 
     if (reason === "backend-incarnation-unavailable") {
       setAuthError(message ?? "Unable to verify backend lifecycle. Retry.");
       setPhase("auth-error");
-      return;
+      return true;
     }
 
     setAuthError(null);
     setPhase("loading");
     setAuthRetry((value) => value + 1);
+    return true;
   }, [isGenerationCurrent, config.backendUrl, clearWorkspaceOpen]);
 
   const observeBackendIncarnation = useCallback((incarnation: string | null, generation: number) => {
@@ -330,8 +335,8 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     backendIncarnationRef.current = undefined;
     principalKeyRef.current = undefined;
     const isCurrent = () => isGenerationCurrent(generation);
-    const invalidateForGeneration = (reason?: string, message?: string) => {
-      invalidateLifecycle(reason, message, generation);
+    const invalidateForGeneration = (reason?: string, message?: string): boolean => {
+      return invalidateLifecycle(reason, message, generation);
     };
     const observeForGeneration = (incarnation: string | null) => {
       observeBackendIncarnation(incarnation, generation);
@@ -572,7 +577,10 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
         // subscription now outlives the ready phase so a pending intent can
         // never survive a sign-out that lands outside it. The invalidate
         // dispatch no-ops when no verified lifecycle is current (nothing to
-        // sweep — the host is not mounted).
+        // sweep — the host is not mounted; the call still returns true, a
+        // superseded generation's cleanup belonging to the successor).
+        // A RECEIVING tab discards the boolean by design: it has no
+        // navigation to block — the dispatch-ref type stays void.
         clearWorkspaceOpen();
         authLifecycleDispatchRef.current?.invalidate("signout-started");
         return;
@@ -601,8 +609,8 @@ export function KubernautChat({ authProvider, config, children, lifecycleResetKe
     let revalidationRequested = false;
     let disposed = false;
     const isCurrent = () => !disposed && isGenerationCurrent(generation);
-    const invalidateForGeneration = (reason?: string, message?: string) => {
-      invalidateLifecycle(reason, message, generation);
+    const invalidateForGeneration = (reason?: string, message?: string): boolean => {
+      return invalidateLifecycle(reason, message, generation);
     };
 
     const revalidate = async () => {
