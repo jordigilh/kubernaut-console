@@ -96,6 +96,34 @@ class cannot fire there. Churn-free by line-level economy.
     (`parsed.error as {code; message}`) is normalized in this slice with
     the same subtractive `asNullableString` reuse as its streamA2A
     twin; it is NOT part of the #503 carve-out.
+- R5 (AMENDED in-loop — the a2a-status-client full-envelope sweep and
+  adjacent hardening, each owner-acked at its escalation checkpoint or
+  covered by the standing >90% continuation):
+  - The `status/closing` params: `reason` abstains to `""`; `reconnect`
+    strict-boolean abstains to false (complete). Owner disposition
+    requested: the Go backend marshals real booleans — the non-boolean
+    near-miss shapes are unreachable on the wire.
+  - The `status/update` metadata: `isRecord && !Array.isArray` guard;
+    `final` strict-boolean (same backend-contract disposition).
+  - A non-record frame abstains to `"continue"` (long-lived
+    subscription semantics — deliberately asymmetric with streamA2A's
+    single-response fatal).
+  - `StatusStreamError.code` widened to `number | undefined` (no
+    production consumer reads it; tests pin the abstain).
+  - The error-envelope auth probe includes the nested `data.error`
+    detail (`${msg} ${detail}`) — parity with the streamA2A twin
+    (ensemble-5 finding).
+- R6 (AMENDED in-loop): the transient probe reads `${msg} ${detail}` —
+  separator parity with the auth probe (its standing spelling since
+  pre-#497); R2's "exactly as they do today" wording is superseded for
+  the transient probe. The split-phrase classification is intended
+  (pinned by UT-CONSOLE-497-005k).
+- R7 (AMENDED in-loop): `Object.hasOwn` own-property guards on
+  `phaseMap` (useChat) and `PHASE_MAP` (ChatContainer x3) — the
+  prototype-chain near-miss keys ("toString", "__proto__") previously
+  stamped inherited truthy garbage into typed phase fields; the same
+  hazard class the rr_update fix closes. Pinned by UT-CONSOLE-497-003d
+  and 008.
 
 ## Acceptance cells
 

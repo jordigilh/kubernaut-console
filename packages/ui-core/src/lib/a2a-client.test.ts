@@ -852,12 +852,13 @@ describe("streamA2A error-detail wire string (#497)", () => {
     // fires onStreamInterrupted and returns, never a retry loop).
     const onStreamInterrupted = vi.fn();
     const onError = vi.fn();
+    const onComplete = vi.fn();
     const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
       jsonrpc: "2.0", id: "1",
       error: { code: -32001, message: "task", data: { error: ["execution in progress"] } },
     })]));
     await streamA2A(buildStreamRequest("gate-transient"), {
-      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onStreamInterrupted,
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onStreamInterrupted,
     });
     expect(onStreamInterrupted).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
@@ -866,12 +867,13 @@ describe("streamA2A error-detail wire string (#497)", () => {
   it("UT-CONSOLE-497-005h: an empty-string data.error detail abstains like a non-string (the boundary arm)", async () => {
     const onAuthenticationRequired = vi.fn();
     const onError = vi.fn();
+    const onComplete = vi.fn();
     const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
       jsonrpc: "2.0", id: "1",
       error: { code: -32001, message: "quota exceeded", data: { error: "" } },
     })]));
     await streamA2A(buildStreamRequest("gate-empty-detail"), {
-      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
     });
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
@@ -880,12 +882,13 @@ describe("streamA2A error-detail wire string (#497)", () => {
   it("UT-CONSOLE-497-005i: a present-but-non-record data field abstains the detail (the isRecord rejected shape)", async () => {
     const onAuthenticationRequired = vi.fn();
     const onError = vi.fn();
+    const onComplete = vi.fn();
     const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
       jsonrpc: "2.0", id: "1",
       error: { code: -32001, message: "quota exceeded", data: "oops" },
     })]));
     await streamA2A(buildStreamRequest("gate-data-nonrecord"), {
-      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
     });
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
@@ -911,12 +914,13 @@ describe("streamA2A error-detail wire string (#497)", () => {
   it("UT-CONSOLE-497-005j: a valid non-empty envelope message passes through to the surfaced Error verbatim", async () => {
     const onAuthenticationRequired = vi.fn();
     const onError = vi.fn();
+    const onComplete = vi.fn();
     const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
       jsonrpc: "2.0", id: "1",
       error: { code: -32001, message: "the workflow failed mid-flight" },
     })]));
     await streamA2A(buildStreamRequest("gate-msg-passthrough"), {
-      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
     });
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
@@ -962,12 +966,13 @@ describe("streamA2A error-detail wire string (#497)", () => {
   it("UT-CONSOLE-497-005g: an empty-string message abstains to the same fallback (the boundary arm of 005e)", async () => {
     const onAuthenticationRequired = vi.fn();
     const onError = vi.fn();
+    const onComplete = vi.fn();
     const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
       jsonrpc: "2.0", id: "1",
       error: { code: -32001, message: "" },
     })]));
     await streamA2A(buildStreamRequest("gate-msg-empty"), {
-      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
     });
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
