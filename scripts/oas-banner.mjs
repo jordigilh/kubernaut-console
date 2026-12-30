@@ -1,7 +1,7 @@
 // The GENERATOR-LIMITATIONS banner prepended to the generated typed
 // declarations. Single source of truth for gen:oas and verify:oas.
 //
-// The banner documents the two known type-safety over-statements of
+// The banner documents the four known type-safety over-statements of
 // openapi-typescript 7.13 against the vendored contract, so no consumer
 // trusts the generated type where the schema is looser. Hand-narrowing the
 // generated types is deliberately NOT done: gen:oas overwrites the file
@@ -13,7 +13,7 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * This file is GENERATED (pnpm --filter @kubernaut/ui-core run gen:oas) from
  * the vendored, pinned contract packages/ui-core/oas/apifrontend-v1.yaml.
  * The vendored YAML — together with packages/ui-core/oas/pin.json — is the
- * contract source of truth (DD-API-001), NOT these generated types. Three
+ * contract source of truth (DD-API-001), NOT these generated types. Four
  * known type-safety over-statements of openapi-typescript 7.13 are documented
  * here so no consumer trusts the generated type where the schema is looser:
  *
@@ -29,16 +29,25 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
  *    code reads this header (zero non-generated references).
- * 3. postA2AStatus 200 body (issue #509, pin 51e97aaf): the 200
- *    text/event-stream media type is oneOf[StatusUpdateFrame,
- *    StatusClosingFrame] — openapi-typescript types the response body as a
- *    SINGLE frame union, but the wire body is a SEQUENCE of frames
- *    (status/update frames, a status/closing frame, interleaved \`: heartbeat\`
- *    comment frames per DD-AF-008). The generated type over-states the body
- *    by a frame-count of one-to-many. No console code consumes the 200 body
- *    type (zero non-generated references); runtime enforcement lives in
- *    sse-reader.ts, which parses the stream frame-by-frame and hands each
- *    parsed payload to a2a-status-client.ts's narrowing guards.
+ * 3. postA2AStatus 200 body (issue #509, pin 51e97aaf; yaml lines
+ *    353-364): the 200 text/event-stream media type is
+ *    oneOf[StatusUpdateFrame, StatusClosingFrame] — openapi-typescript
+ *    types the response body as a SINGLE frame union, but the wire body is
+ *    a SEQUENCE of frames (status/update frames, a status/closing frame,
+ *    interleaved \`: heartbeat\` comment frames per DD-AF-008). The generated
+ *    type over-states the body by a frame-count of one-to-many. No console
+ *    code consumes the 200 body type (zero non-generated references);
+ *    runtime enforcement lives in sse-reader.ts, which parses the stream
+ *    frame-by-frame and hands each parsed payload to a2a-status-client.ts's
+ *    narrowing guards.
+ * 4. StatusSubscribeRequest.id (issue #509, pin 51e97aaf; yaml lines
+ *    2316-2322): the schema declares the client request id as
+ *    oneOf[string, integer] with NO upper bound, and the backend echoes it
+ *    byte-for-byte as raw bytes; the generated \`id?: string | number\`
+ *    over-states a TS number's reach — JSON numbers parsed as IEEE doubles
+ *    lose precision above 2^53. No console code PARSES the echoed id (the
+ *    client only writes string ids; the error lane reads error.code and
+ *    error.message only), so the gap has zero console consumers today.
  *
  * Hand-narrowing the generated types is deliberately NOT done: gen:oas
  * overwrites this file wholesale, so any hand override would be silently
@@ -63,14 +72,14 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * (SessionEvent, SessionEventPayload, SessionTranscriptPage,
  * TranscriptCursor) and the /api/v1/console/sessions/{sessionID}/events
  * route, plus fresh-start description prose. All were audited against
- * openapi-typescript 7.13 and introduce NO new over-statement — they use
- * only constructs the existing contract already exercises (const — emitted
- * as literal types; oneOf — emitted as unions, e.g. StatusSubscribeRequest's
- * \`id?: string | number\`; additionalProperties open records; format). The
- * records above remain the complete list — with ONE addition minted by this
- * very delta: record 3 (the postA2AStatus SSE body sequence over-statement);
- * their yaml line citations were re-anchored once more (3448-3449,
- * 2036-2038).
+ * openapi-typescript 7.13: the constructs are ones the existing contract
+ * already exercises (const — emitted as literal types; oneOf — emitted as
+ * unions, e.g. the 200 media type's StatusUpdateFrame | StatusClosingFrame;
+ * additionalProperties open records; format). TWO over-statements are
+ * minted by this very delta and recorded above: record 3 (the postA2AStatus
+ * SSE body sequence) and record 4 (StatusSubscribeRequest.id precision);
+ * their yaml line citations were re-anchored along with the existing
+ * records' (3448-3449, 2036-2038).
  * Reassessment of the records is AUTOMATED (issue #317): oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift

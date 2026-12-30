@@ -39,7 +39,10 @@ import { InvestigationContext } from "./InvestigationContext";
 import { PhaseIndicator } from "./PhaseIndicator";
 import { WelcomeState } from "./WelcomeState";
 
-// Investigating is retained as an inert display key: chat-stream metadata fixtures still carry it (not a CRD phase; never status-lane-emitted).
+// Investigating (not a CRD phase; the backend never emits it) stays mapped
+// because unrecognized-but-string phases still flow through the status lane
+// (UT-CONSOLE-STATUS-021 forward compat) and chat-stream metadata fixtures
+// still carry the name — IT-CONSOLE-BANNER-006 pins this key.
 const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Pending: "investigation", Processing: "investigation", Analyzing: "investigation", Investigating: "investigation",
   AwaitingApproval: "decision", Executing: "remediation", Verifying: "verifying",

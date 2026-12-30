@@ -177,7 +177,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      // Out-of-vocabulary by design: the retained display key must map the
+      // backend-never-emitted name; the cast documents that intent.
+      opts.onPhaseChange("Investigating" as Parameters<typeof opts.onPhaseChange>[0], {});
     });
 
     renderChat();
@@ -193,8 +195,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  it("IT-CONSOLE-CANCEL-001: explicit cancellation releases the active investigation through MCP", async () => {
-    mockCallMcpTool.mockResolvedValue({ result: { status: "cancelled" } });
+  it("IT-CONSOLE-CANCEL-001: explicit cancellation releases the active investigation through MCP", async () => {    mockCallMcpTool.mockResolvedValue({ result: { status: "cancelled" } });
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;

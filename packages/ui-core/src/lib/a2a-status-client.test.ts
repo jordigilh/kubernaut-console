@@ -133,7 +133,9 @@ describe("subscribeRRStatus", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t1", metadata: {} },
+        // final:false pins the TERMINAL_PHASES set-membership arm; the
+        // final:true arm is covered by UT-021/058 (OCR round-4 finding).
+        params: { rr_id: "rr-1", phase: "Completed", final: false, timestamp: "t1", metadata: {} },
       })])
     );
 
@@ -150,7 +152,10 @@ describe("subscribeRRStatus", () => {
       vi.spyOn(globalThis, "fetch").mockResolvedValue(
         createSSEResponse([sseFrame({
           jsonrpc: "2.0", method: "status/update",
-          params: { rr_id: "rr-1", phase, final: true, timestamp: "t1", metadata: {} },
+          // final:false: the assertion must depend on set membership, not
+          // the flag (OCR round-4 finding — final:true on every terminal
+          // fixture made an emptied TERMINAL_PHASES pass).
+          params: { rr_id: "rr-1", phase, final: false, timestamp: "t1", metadata: {} },
         })])
       );
 
@@ -991,6 +996,32 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     await subscribeRRStatus("rr-1", { onPhaseChange, onError, maxRetries: 0 });
 
     expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  // OCR round-4: the narrowing guards' remaining rejection branches, table-
+  // driven — each shape must skip the frame with NO dispatch and NO error
+  // (complements 048 absent-params, 053 malformed reconnect, 055 required-
+  // member loss, 056 string params, 057 null params, 059 empty rr_id).
+  it.each([
+    ["update: non-record metadata string", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: "opaque" } }],
+    ["update: wrong-typed final", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", final: "true", metadata: {} } }],
+    ["closing: missing reconnect", { jsonrpc: "2.0", method: "status/closing", params: { reason: "token_expiry" } }],
+    ["closing: non-string reason", { jsonrpc: "2.0", method: "status/closing", params: { reason: 42, reconnect: true } }],
+  ])("UT-CONSOLE-STATUS-060: %s is skipped, never dispatched, never fatal", async (_label, frame) => {
+    const onPhaseChange = vi.fn();
+    const onTerminal = vi.fn();
+    const onClosing = vi.fn();
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame(frame)])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onTerminal, onClosing, onError, maxRetries: 0 });
+
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onTerminal).not.toHaveBeenCalled();
+    expect(onClosing).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
   });
 

@@ -182,7 +182,10 @@ async function attemptSubscription(
 
       if (parsed.method === "status/closing") {
         const params = asStatusClosingParams(parsed.params);
-        if (!params) return "continue";
+        if (!params) {
+          console.warn("[a2a] status/closing frame failed contract narrowing; skipped", parsed.params);
+          return "continue";
+        }
         options.onClosing?.(params.reason);
         if (params.reconnect) return "retryable";
         return "complete";
@@ -205,7 +208,10 @@ async function attemptSubscription(
           return "fatal";
         }
         const params = asStatusUpdateParams(parsed.params);
-        if (!params) return "continue";
+        if (!params) {
+          console.warn("[a2a] status/update frame failed contract narrowing; skipped", parsed.params);
+          return "continue";
+        }
         // #509 ordering pin: the empty-phase skip runs BEFORE the
         // final/terminal check — phase:"" with final:true is contradictory
         // server output and is skipped whole.
