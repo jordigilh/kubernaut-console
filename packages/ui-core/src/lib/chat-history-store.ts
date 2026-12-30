@@ -2359,7 +2359,7 @@ export function createChatHistoryStore(options: {
     // class as the byte-trim evictions below — pair-count the trim so the
     // signal and the marker fire identically (store-atomic).
     const countTrimmed = trimToCountCap(input.messages);
-    const capTrimKeyedLoss = input.messages.length > CHAT_HISTORY_MAX_MESSAGES && countTrimmed.filter(isCompleteBridgePair).length < input.messages.filter(isCompleteBridgePair).length;
+    const capTrimKeyedLoss = countTrimmed !== input.messages && countTrimmed.filter(isCompleteBridgePair).length < input.messages.filter(isCompleteBridgePair).length;
     let messages = countTrimmed.map(toSnapshotMessage);
     let draft = input.draft;
     // #340 M-6 (CodeRabbit final pass): the #167 automatic saves
