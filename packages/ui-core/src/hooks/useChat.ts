@@ -609,7 +609,8 @@ function rekeyStoreAfterRotation(
             // successor drawer has nothing to carry, so a ref still equal
             // to its MOUNT SEED passes the PREDECESSOR drawer's persisted
             // value (preserving a peer's protection) and a deliberate
-            // set/clear passes the ref. The EXPLICIT clear keeps the rule
+            // set/clear — or a read-side projection loss at mount (#510) —
+            // passes the ref. The EXPLICIT clear keeps the rule
             // below verbatim: its refs were reset by the clear, and a
             // skipped-peer predecessor must never bleed its gap state into
             // the fresh successor.
@@ -1027,8 +1028,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // Dirty-tracked gap inputs: a value still equal to its MOUNT SEED
           // is OMITTED (the store's carry preserves any PEER tab's
           // persisted protection for the same drawer — saves are not
-          // excluded by the drawer lease); a deliberate set or clear
-          // changed the ref from its seed and passes explicitly. The
+          // excluded by the drawer lease); a deliberate set or clear — or
+          // a read-side projection loss at mount (#510) — changed the ref
+          // from its seed and passes explicitly. The
           // store-atomic trim persist is unaffected (it overrides inside
           // save()). The tick dep persists a checkpoint write that changed
           // no message (the zero-budget mount's merge returned prev).

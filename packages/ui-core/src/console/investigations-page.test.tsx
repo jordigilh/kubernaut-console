@@ -1648,7 +1648,7 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     localStorage.setItem(derived!.snapshot, JSON.stringify({
       version: 1, conversationId: conv, savedAt: Date.now() - 1_000,
       messages: [
-        { id: "ro", role: "agent", text: "t", timestamp: 1, serverMessageId: "mid-ro", serverTime: "2026-12-21T09:00:00Z" },
+        { id: "ro", role: "agent", text: "evicted keyed oldest", timestamp: 1, serverMessageId: "mid-ro", serverTime: "2026-12-21T09:00:00Z" },
         { id: "ra", role: "agent", text: "t", timestamp: 2, serverMessageId: "mid-ra", serverTime: "2026-12-21T11:00:00Z" },
         ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 1 }, (_, i) => ({ id: `rk-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i, ...(i === CHAT_HISTORY_MAX_MESSAGES - 2 ? { rrId: "rr-1", text: "retained summary for rr-1" } : {}) })),
       ],
@@ -1658,8 +1658,10 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     renderTerminalHistory();
     expect(await screen.findByText(/retained summary for rr-1/)).toBeVisible();
     expect(await screen.findByText(/Recorded progress incomplete/)).toBeVisible(); // the read-side loss reaches the pane
-    // The evicted keyed pair is absent from the rendered window.
-    expect(screen.queryByText(/mid-ro/)).toBeNull();
+    // The trim's observable effect: the evicted pair's DISTINCT text is
+    // absent and the rendered window holds exactly the cap.
+    expect(screen.queryByText(/evicted keyed oldest/)).toBeNull();
+    expect(document.querySelectorAll(".kn-inv-history-transcript li")).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
   });
 
   it("a terminal case with NO saved history renders the honest no-history note (CC6.1)", async () => {
