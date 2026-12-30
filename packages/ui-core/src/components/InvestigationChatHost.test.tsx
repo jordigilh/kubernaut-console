@@ -2541,8 +2541,8 @@ it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENT
   // LATEST-closure discipline (the abandon seam's class): a re-reported
   // handle must replace the projected closure, never stay dedupe-pinned.
   // The pre-bump projection is captured first; the waitFor compares CLOSURE
-  // IDENTITY (not.toBe), so a deferred re-render fails HERE rather than at
-  // the confusing counter assertion below.
+  // IDENTITY (not.toBe) — a visual-change bump (rrId) forces the memo to
+  // recompute.
   const preBumpProjection = probeRef.api?.signOut;
   let replacementCalls = 0;
   act(() => bump(paneId, { signOut: () => { replacementCalls += 1; }, rrId: "rr-signout-projection" } as Partial<PaneOwnerHandle>));
@@ -2551,6 +2551,20 @@ it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENT
   expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1); // the ORIGINAL counter did not advance
   await waitFor(() => expect(replacementCalls).toBe(1));
   expect((fakeState.handles[firstPaneId] as { signOutCalls?: number } | undefined)?.signOutCalls).toBeUndefined();
+  // The DEDUPE path — the case the ref discipline exists for: a re-report
+  // with IDENTICAL visual fields does NOT recompute the projection (the
+  // memo deps are visual-only), so the SAME dispatcher object must reach
+  // the LATEST closure by reading the ref at CALL time. A memo-time
+  // capture would dispatch the stale replacement here.
+  const postReplacementProjection = probeRef.api?.signOut;
+  let dedupeReplacementCalls = 0;
+  act(() => bump(paneId, { signOut: () => { dedupeReplacementCalls += 1; } } as Partial<PaneOwnerHandle>));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  // No visual change: the projection identity is UNCHANGED by design.
+  expect(probeRef.api?.signOut).toBe(postReplacementProjection);
+  act(() => { probeRef.api!.signOut!({ preventDefault: () => {} } as unknown as React.MouseEvent<HTMLAnchorElement>); });
+  await waitFor(() => expect(dedupeReplacementCalls).toBe(1));
+  expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1); // still the original's count
   // A sign-out fence (surfaceFenced) must project null: after the fence the
   // chip's auth-lifecycle fallback owns the click, never a stale handle.
   act(() => notifyAuthLifecycleChanged("signout-started"));
