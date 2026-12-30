@@ -828,6 +828,31 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     await act(async () => { await result3.current.sendMessage("test"); });
 
     expect(lastAgent(result3)?.phase).toBe("remediation");
+
+    // A null data part abstains the whole update — the dereference
+    // must not throw on a placeholder artifact.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent({
+        kind: "artifact-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        artifact: {
+          artifactId: "progress-null",
+          parts: [
+            { kind: "data", data: null, mediaType: "application/json" },
+          ],
+          metadata: { type: "execution_progress" },
+        },
+        lastChunk: true,
+        append: false,
+      });
+      onComplete();
+    });
+    const { result: result4 } = renderHook(() => useTestChat());
+    await act(async () => { await result4.current.sendMessage("test"); });
+
+    expect(result4.current.error).toBeNull();
+    expect(lastAgent(result4)?.phase).toBeUndefined();
   });
 
   it("UT-CONSOLE-503-003: a truthy object stabilization_window on the execution_progress artifact never throws — the dispatch survives and the window abstains", async () => {
@@ -875,6 +900,9 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     // stamped; post-fix the guarded parse abstains and the update lands.
     expect(result.current.error).toBeNull();
     expect(lastAgent(result)?.phase).toBe("remediation");
+    // The abstained window itself is pinned: a regression to a numeric
+    // coercion (NaN/Infinity) or a stamp would fail this arm.
+    expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
   });
 
   it("UT-CONSOLE-503-003d: a valid duration string parses through verbatim at the rr_update site (no-regression)", async () => {
@@ -924,6 +952,19 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     await act(async () => { await result3.current.sendMessage("test"); });
 
     expect(lastAgent(result3)?.verificationSteps).toBeUndefined();
+
+    // An inherited-key near-miss: "toString" resolves on the prototype
+    // chain — the own-property gate must reject it like any non-member.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "toString", step_status: "completed",
+      }));
+      onComplete();
+    });
+    const { result: result3b } = renderHook(() => useTestChat());
+    await act(async () => { await result3b.current.sendMessage("test"); });
+
+    expect(lastAgent(result3b)?.verificationSteps).toBeUndefined();
 
     mockStream(({ onEvent, onComplete }) => {
       onEvent(statusEvent({
@@ -1029,6 +1070,29 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     await act(async () => { await result3.current.sendMessage("test"); });
 
     expect(lastAgent(result3)?.workflowOptions?.[0]?.parameters).toBeUndefined();
+
+    // The artifact branch maps the same fields through the SAME shared
+    // normalizer — pin the parity arm (a decision-only probe would miss
+    // a reintroduced divergent copy).
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "investigation_summary", schema_version: "1.0",
+          options: [{ workflow_id: { bad: 1 }, name: { bad: 1 }, ruled_out_reason: { bad: 1 }, parameters: 42 }],
+        },
+        { type: "investigation_summary" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result4 } = renderHook(() => useTestChat());
+    await act(async () => { await result4.current.sendMessage("test"); });
+
+    const opt3 = lastAgent(result4)?.workflowOptions?.[0];
+    expect(opt3?.workflowId).toBeUndefined();
+    expect(opt3?.name).toBeUndefined();
+    expect(opt3?.ruledOutReason).toBeUndefined();
+    expect(opt3?.parameters).toBeUndefined();
   });
 
   it("UT-CONSOLE-503-006: an empty-string boundary abstains like a non-string at the execution_progress and verification_step sites", async () => {

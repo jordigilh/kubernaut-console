@@ -102,7 +102,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       setCountdown((c) => {
         if (c === null) return null;
         if (c <= 1) {
-          if (!selectBlockedRef.current && recommended?.workflowId) onExecuteRef.current?.(recommended.workflowId);
+          // An abstained id never dispatches and never latches — the
+          // Execute path stays usable.
+          if (!recommended?.workflowId) return null;
+          if (!selectBlockedRef.current) onExecuteRef.current?.(recommended.workflowId);
           setExecuted(true);
           return null;
         }
@@ -118,7 +121,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       setRuledOutCountdown((c) => {
         if (c === null) return null;
         if (c <= 1) {
-          if (!selectBlockedRef.current && confirmingId) onExecuteRef.current?.(confirmingId);
+          // The confirm state vanished mid-countdown — no dispatch, no
+          // latch; the countdown collapses without executing.
+          if (!confirmingId) return null;
+          if (!selectBlockedRef.current) onExecuteRef.current?.(confirmingId);
           setConfirmingId(null);
           setExecuted(true);
           return null;
@@ -130,8 +136,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
   }, [ruledOutCountdown, confirmingId]);
 
   const handleExecute = useCallback(() => {
+    // An option without a workflow id can never execute.
+    if (!recommended?.workflowId) return;
     setCountdown(COUNTDOWN_SECONDS);
-  }, []);
+  }, [recommended]);
 
   const handleCancel = useCallback(() => {
     setCountdown(null);
@@ -243,7 +251,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       )}
 
       {recommended && (
-        <div className="kn-card kn-card--selected" data-testid={`workflow-card-${recommended.workflowId}`}>
+        <div className="kn-card kn-card--selected" data-testid={`workflow-card-${recommended.workflowId ?? "unknown"}`}>
           <div className="kn-card-title">
             <KnCheckCircleIcon className="kn-icon--success" data-testid="checkmark-icon" />
             <span className="kn-card-name">{recommended.name}</span>
@@ -253,6 +261,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                 type="button"
                 className="kn-badge kn-badge--grey kn-badge--button"
                 onClick={() => navigator.clipboard.writeText(recommended.workflowId ?? "")}
+                disabled={!recommended.workflowId}
                 aria-label={`ID: ${recommended.workflowId?.slice(0, 8) ?? ""} — copy full workflow ID ${recommended.workflowId ?? ""}`}
               >
                 ID: {recommended.workflowId?.slice(0, 8)}
@@ -276,7 +285,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                   type="button"
                   className="kn-btn kn-btn--primary kn-btn--block"
                   onClick={handleExecute}
-                  disabled={executed || selectBlocked || selectionPending}
+                  disabled={executed || selectBlocked || selectionPending || !recommended?.workflowId}
                   aria-label={executed ? "Workflow executed" : `Execute ${recommended.name ?? ""}`}
                 >
                   {executed ? "Executed" : "Execute"}
@@ -287,10 +296,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                     type="button"
                     className="kn-btn kn-btn--primary kn-btn--block"
                     onClick={() => {
-                      if (selectBlockedRef.current) return;
+                      if (selectBlockedRef.current || !recommended?.workflowId) return;
                       setCountdown(null);
                       setExecuted(true);
-                      if (recommended?.workflowId) onExecuteRef.current?.(recommended.workflowId);
+                      onExecuteRef.current?.(recommended.workflowId);
                     }}
                     disabled={selectBlocked}
                     aria-label={`Execute now (${countdown}s remaining)`}
@@ -307,11 +316,11 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
         </div>
       )}
 
-      {ruledOut.map((opt) => (
+      {ruledOut.map((opt, index) => (
         <div
-          key={opt.workflowId ?? ""}
+          key={opt.workflowId ?? `unknown-${index}`}
           className={`kn-card kn-card--selectable${confirmingId === opt.workflowId ? " kn-card--selected" : ""}`}
-          data-testid={`workflow-card-${opt.workflowId}`}
+          data-testid={`workflow-card-${opt.workflowId ?? "unknown"}`}
         >
           <div className="kn-card-title">
             {/* #271 review: the toggle is a real button (the PF selectable
@@ -339,6 +348,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                 type="button"
                 className="kn-badge kn-badge--grey kn-badge--button"
                 onClick={() => navigator.clipboard.writeText(opt.workflowId ?? "")}
+                disabled={!opt.workflowId}
                 aria-label={`ID: ${opt.workflowId?.slice(0, 8) ?? ""} — copy full workflow ID ${opt.workflowId ?? ""}`}
               >
                 ID: {opt.workflowId?.slice(0, 8)}
@@ -367,10 +377,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                           type="button"
                           className="kn-btn kn-btn--warning kn-btn--block"
                           onClick={() => {
-                            if (selectBlockedRef.current) return;
+                            if (selectBlockedRef.current || !confirmingId) return;
                             setRuledOutCountdown(null);
                             setExecuted(true);
-                            if (confirmingId) onExecuteRef.current?.(confirmingId);
+                            onExecuteRef.current?.(confirmingId);
                             setConfirmingId(null);
                           }}
                           disabled={selectBlocked}

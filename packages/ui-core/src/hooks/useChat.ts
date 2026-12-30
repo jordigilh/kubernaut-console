@@ -67,13 +67,16 @@ export function formatResourceDisplay(kind: string | undefined, target: string):
  * The parenthesized format ("target (namespace)") is supported for backward compat.
  */
 export function parseRcaNamespace(
-  target: string,
-  explicitNamespace: string | undefined,
-  rcaNamespace: string | undefined,
+  target: unknown,
+  explicitNamespace: unknown,
+  rcaNamespace: unknown,
 ): string | undefined {
-  const parenMatch = target.match(/\(([^)]+)\)/);
+  // All three inputs are untrusted wire values — normalize before the
+  // match (a truthy non-string target would throw at .match).
+  const targetStr = asNullableString(target) ?? "";
+  const parenMatch = targetStr.match(/\(([^)]+)\)/);
   const parenNs = parenMatch ? parenMatch[1] : undefined;
-  return explicitNamespace || rcaNamespace || parenNs || undefined;
+  return asNullableString(explicitNamespace) ?? asNullableString(rcaNamespace) ?? parenNs ?? undefined;
 }
 
 export interface ThinkingEntry {
@@ -87,7 +90,8 @@ export interface RCAData {
   severity: string;
   confidence: number;
   causalChain: string[];
-  target: string;
+  // Optional per the abstain contract — a malformed wire value abstains.
+  target?: string;
   toolCallsCount: number;
   llmTurns: number;
   promptTokens?: number;
@@ -112,6 +116,40 @@ export interface WorkflowOption {
   recommended?: boolean;
   ruledOutReason?: string;
   parameters?: Record<string, string>;
+}
+
+// The wire option shape both options mappings read — unknown-typed so
+// the idealized #90 interface and the decision branch's JSON.parse
+// result both feed the SAME normalizer (the two sites cannot drift).
+type WireWorkflowOption = {
+  workflow_id?: unknown;
+  workflowId?: unknown;
+  name?: unknown;
+  description?: unknown;
+  risk?: unknown;
+  recommended?: unknown;
+  ruled_out_reason?: unknown;
+  parameters?: unknown;
+};
+
+function toWorkflowOption(o: WireWorkflowOption): WorkflowOption {
+  return {
+    workflowId: asNullableString(o.workflow_id) ?? asNullableString(o.workflowId) ?? undefined,
+    name: asNullableString(o.name) ?? undefined,
+    description: asNullableString(o.description) ?? undefined,
+    risk: asNullableString(o.risk) ?? undefined,
+    // Strict boolean: the backend marshals real booleans; a truthy
+    // non-boolean never latches the Recommended badge (the
+    // a2a-status-client strict-boolean precedent).
+    recommended: o.recommended === true,
+    ruledOutReason: asNullableString(o.ruled_out_reason) ?? undefined,
+    // Record-shape gate only (arrays excluded, the a2a-status-client
+    // precedent); value typing is unvalidated by design —
+    // render-only consumers.
+    parameters: isRecord(o.parameters) && !Array.isArray(o.parameters)
+      ? (o.parameters as Record<string, string>)
+      : undefined,
+  };
 }
 
 export interface ApprovalRequest {
@@ -1700,7 +1738,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               severity: payload.rca.severity,
               confidence: payload.rca.confidence,
               causalChain: payload.rca.causal_chain ?? [],
-              target: payload.rca.target,
               toolCallsCount: payload.rca.tool_calls_count ?? 0,
               llmTurns: payload.rca.llm_turns ?? 0,
               promptTokens: payload.rca.prompt_tokens ?? 0,
@@ -1708,11 +1745,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               totalTokens: payload.rca.total_tokens ?? 0,
               tokenMetricsAvailable,
               metricsPending,
-              summary: payload.summary || textFallback,
+              summary: asNullableString(payload.summary) ?? textFallback,
               rrId: payloadRrId,
               signalName: payloadSignalName,
               namespace: parsedNamespace,
               clusterId: payloadClusterId,
+              target: asNullableString(payload.rca.target) ?? undefined,
             };
             recordLiveRrId(payloadRrId);
           }
@@ -1724,34 +1762,20 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (payloadSignalName) {
             updates.alertName = payloadSignalName;
           }
-          if (payload.namespace || payload.rca?.namespace) {
-            updates.namespace = payload.namespace || payload.rca?.namespace;
+          const payloadNamespace = asNullableString(payload.namespace) ?? asNullableString(payload.rca?.namespace);
+          if (payloadNamespace) {
+            updates.namespace = payloadNamespace;
           }
-          if (payload.rca?.target) {
-            updates.resource = payload.rca.target;
+          const payloadTarget = asNullableString(payload.rca?.target);
+          if (payloadTarget) {
+            updates.resource = payloadTarget;
           }
           if (payloadClusterId) {
             updates.clusterId = payloadClusterId;
           }
 
           if (Array.isArray(payload.options)) {
-            // The wire is progressive: every field abstains on a
-            // malformed value even where the idealized type says
-            // otherwise.
-            updates.workflowOptions = payload.options.map((o) => ({
-              workflowId: asNullableString(o.workflow_id) ?? undefined,
-              name: asNullableString(o.name) ?? undefined,
-              description: asNullableString(o.description) ?? undefined,
-              risk: o.risk,
-              recommended: o.recommended ?? false,
-              ruledOutReason: asNullableString(o.ruled_out_reason) ?? undefined,
-              // Record-shape gate only (arrays excluded, the
-              // a2a-status-client precedent); value typing is
-              // unvalidated by design — render-only consumers.
-              parameters: isRecord(o.parameters) && !Array.isArray(o.parameters)
-                ? (o.parameters as Record<string, string>)
-                : undefined,
-            }));
+            updates.workflowOptions = payload.options.map(toWorkflowOption);
           }
 
           if (payload.searched_target && payload.signal_target) {
@@ -1772,6 +1796,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           updateAgent(updates);
         } else if (dataPart && event.artifact.metadata?.type === "execution_progress") {
           const epData = dataPart.data;
+          // A null/non-record data part abstains the whole update — the
+          // dereference below must not throw on a placeholder artifact.
+          if (!isRecord(epData)) return;
 
           const artifactPhase = asNullableString(epData.current_phase) ?? "";
           const isTerminal = artifactPhase === "Completed" || artifactPhase === "Failed";
@@ -1929,8 +1956,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           rrUpdate.phase = (metaPhase && Object.hasOwn(phaseMap, metaPhase) ? phaseMap[metaPhase] : undefined) ?? "investigation";
           setCurrentPhase((prev) => maxChatPhase(prev, rrUpdate.phase) ?? rrUpdate.phase);
 
-          // Contract: stabilization_window stays unnormalized by the
-          // registered carve-out; every STRING field below is normalized.
           if (metaPhase === "Verifying" || metaPhase === "Executing") {
             const swRaw = event.metadata.stabilization_window;
             if (swRaw) {
@@ -2200,7 +2225,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               severity: parsed.rca.severity,
               confidence: parsed.rca.confidence,
               causalChain: parsed.rca.causal_chain ?? [],
-              target: parsed.rca.target,
               toolCallsCount: parsed.rca.tool_calls_count ?? 0,
               llmTurns: parsed.rca.llm_turns ?? 0,
               promptTokens: parsed.rca.prompt_tokens ?? 0,
@@ -2208,10 +2232,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               totalTokens: parsed.rca.total_tokens ?? 0,
               tokenMetricsAvailable,
               metricsPending,
-              summary: parsed.summary ?? "",
+              summary: asNullableString(parsed.summary) ?? "",
               signalName: parsedSignalName,
               namespace: parsedNamespace,
               rrId: parsedRrId,
+              target: asNullableString(parsed.rca.target) ?? undefined,
             };
             recordLiveRrId(parsedRrId);
             if (parsedRrId) {
@@ -2225,25 +2250,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               updates.namespace = parsedNamespace;
             }
             if (parsed.rca.target) {
-              updates.resource = parsed.rca.target;
+              updates.resource = asNullableString(parsed.rca.target) ?? undefined;
             }
           }
 
           if (Array.isArray(parsed.options)) {
-            updates.workflowOptions = parsed.options.map((o: Record<string, unknown>) => ({
-              workflowId: asNullableString(o.workflow_id) ?? asNullableString(o.workflowId) ?? undefined,
-              name: asNullableString(o.name) ?? undefined,
-              description: asNullableString(o.description) ?? undefined,
-              risk: o.risk,
-              recommended: o.recommended ?? false,
-              ruledOutReason: asNullableString(o.ruled_out_reason) ?? undefined,
-              // Record-shape gate only (arrays excluded, the
-              // a2a-status-client precedent); value typing is
-              // unvalidated by design — render-only consumers.
-              parameters: isRecord(o.parameters) && !Array.isArray(o.parameters)
-                ? (o.parameters as Record<string, string>)
-                : undefined,
-            }));
+            updates.workflowOptions = parsed.options.map(toWorkflowOption);
           }
 
           artifactRef.current = "";

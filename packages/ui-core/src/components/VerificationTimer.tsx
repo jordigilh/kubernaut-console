@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import type { VerificationStep } from "../hooks/useChat";
+import type { VerificationStep, VerificationStepName } from "../hooks/useChat";
 import { KnCheckCircleIcon, KnExclamationCircleIcon, KnInProgressIcon } from "./chat-icons";
 
 interface Props {
@@ -8,7 +8,7 @@ interface Props {
   steps?: VerificationStep[];
 }
 
-const STEP_LABELS: Record<string, string> = {
+const STEP_LABELS: Record<VerificationStepName, string> = {
   stabilization_elapsed: "Stabilization window",
   spec_hash_computed: "Spec hash verification",
   alert_check: "Alert decay check",

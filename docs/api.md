@@ -97,7 +97,7 @@ Emitted during the Verifying phase for each verification check:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `step` | `stabilization_elapsed \| spec_hash_computed \| alert_check \| health_check` | Step identifier |
+| `step` | `stabilization_elapsed \| spec_hash_computed \| alert_check \| health_check \| metrics_check \| phase_transition` | Step identifier (the AF emitter's vocabulary) |
 | `step_status` | `in_progress \| completed \| failed` | Current step status |
 | `detail` | string (optional) | Human-readable description |
 | `elapsed_s` | integer (optional) | Seconds since verification started |
