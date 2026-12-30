@@ -883,8 +883,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // still reads the fresh bytes and preserves the peer's protection).
   const historyIncompleteSeedRef = useRef<boolean>(restored?.storedHistoryIncomplete === true);
   // #510 (D4): the checkpoint seed deliberately keeps the PROJECTED view —
-  // the read trim never touches the checkpoint, so store and projection
-  // cannot diverge for it.
+  // the read trim never touches the checkpoint, and the projection and the
+  // carry reader apply the SAME validity rule (RFC3339-or-sentinel), so a
+  // valid stored value cannot diverge between them and an invalid one
+  // drops at both.
   const cappedGapFloorSeedRef = useRef<string | null>(restored?.cappedGapFloor ?? null);
   // The recoverable-gap checkpoint: the earliest time among the tail events
   // the eviction guard's cap withheld. The ref is the synchronous authority
