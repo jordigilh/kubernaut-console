@@ -260,50 +260,9 @@ for sel_name, sel in by.items():
             dargs = sel["tool_call"]["arguments"]
             assert dargs["workflow_id"] and dargs["root_cause_analysis"]["summary"] and dargs["root_cause_analysis"]["severity"], sel_name
             assert sel["root_cause"] and sel["severity"] and sel["workflow_id"], sel_name
-# Discovery twin parity (#519): each discovery selector must carry its own
-# fixture's registered workflow and namespace keyword — the twin's presented
-# option and the twin's keyword/severity/root_cause are the ground truth; a
-# selector bound to a sibling fixture's fields would otherwise pass every
-# truthiness check (the #309 twin-parity class). Keyed on the phase lane,
-# not the name suffix, so a misnamed ka selector cannot skip parity.
-for name, sel in by.items():
-    if sel.get("phase") != "workflow_discovery":
-        continue
-    twin = by.get(name.removesuffix("_discovery"))
-    assert twin is not None, f"{name}: no interactive twin"
-    assert sel["tool_call"]["arguments"]["workflow_id"] == twin["next_tool_call"]["next_tool_call"]["arguments"]["options"][0]["workflow_id"], name
-    assert sel["keywords"] == twin["keywords"], name
-    assert sel["workflow_id"] == sel["tool_call"]["arguments"]["workflow_id"], name
-    assert sel["severity"] == twin["severity"], name
-    assert sel["root_cause"] == twin["root_cause"], name
-    dra = sel["tool_call"]["arguments"]["root_cause_analysis"]
-    assert (dra["summary"], dra["severity"]) == (twin["root_cause"], twin["severity"]), name
-# The twinned set is a DELIBERATE boundary (plan §1 sibling examination):
-# the approval-gate family plus the mechanism-shared widened families. The
-# untwinned interactive fixtures below are the receipted residual — this
-# pair of asserts makes a new untwinned interactive fixture (or a new
-# discovery selector outside the boundary) a loud decision, not a silent
-# gap.
-expected_twinned = {
-    "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approval_dismiss",
-    "console_e2e_approvals_review", "console_e2e_approvals_review_2",
-    "console_e2e_audit_lifecycle", "console_e2e_lifecycle", "console_e2e_lifecycle_oom",
-}
-actual_twinned = {n.removesuffix("_discovery") for n, s in by.items() if s.get("phase") == "workflow_discovery"}
-assert actual_twinned == expected_twinned, actual_twinned ^ expected_twinned
-expected_residual = {
-    "console_e2e_cancel", "console_e2e_contract_sse", "console_e2e_contract_rr",
-    "console_e2e_contract_summary", "console_e2e_full_remediation", "console_e2e_consent_gate",
-    "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p",
-    "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s",
-}
-interactive = {n for n, s in by.items()
-               if s.get("caller") == "af" and s["tool_call"]["name"] == "kubernaut_investigate"}
-assert interactive - expected_twinned == expected_residual, (interactive - expected_twinned) ^ expected_residual
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
-
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
@@ -335,6 +294,48 @@ assert cl["signal_patterns"] == ["kubepodcrashlooping"], cl
 assert cl["tool_call"]["name"] == "submit_result", cl
 assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is RestartDeployment (crashloop-config-fix) which no catalog workflow matches"
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
+
+# Discovery twin parity (#519): each discovery selector must carry its own
+# fixture's registered workflow and namespace keyword — the twin's presented
+# option and the twin's keyword/severity/root_cause are the ground truth; a
+# selector bound to a sibling fixture's fields would otherwise pass every
+# truthiness check (the #309 twin-parity class). Keyed on the phase lane,
+# not the name suffix, so a misnamed ka selector cannot skip parity.
+for name, sel in by.items():
+    if sel.get("phase") != "workflow_discovery":
+        continue
+    assert name.endswith("_discovery"), f"{name}: workflow_discovery selectors must be named <interactive-twin>_discovery"
+    twin = by.get(name.removesuffix("_discovery"))
+    assert twin is not None, f"{name}: no interactive twin"
+    assert sel["tool_call"]["arguments"]["workflow_id"] == twin["next_tool_call"]["next_tool_call"]["arguments"]["options"][0]["workflow_id"], name
+    assert sel["keywords"] == twin["keywords"], name
+    assert sel["workflow_id"] == sel["tool_call"]["arguments"]["workflow_id"], name
+    assert sel["severity"] == twin["severity"], name
+    assert sel["root_cause"] == twin["root_cause"], name
+    dra = sel["tool_call"]["arguments"]["root_cause_analysis"]
+    assert (dra["summary"], dra["severity"]) == (twin["root_cause"], twin["severity"]), name
+# The twinned set is a DELIBERATE boundary (plan §1 sibling examination):
+# the approval-gate family plus the mechanism-shared widened families. The
+# untwinned interactive fixtures below are the receipted residual — this
+# pair of asserts makes a new untwinned interactive fixture (or a new
+# discovery selector outside the boundary) a loud decision, not a silent
+# gap.
+expected_twinned = {
+    "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approval_dismiss",
+    "console_e2e_approvals_review", "console_e2e_approvals_review_2",
+    "console_e2e_audit_lifecycle", "console_e2e_lifecycle", "console_e2e_lifecycle_oom",
+}
+actual_twinned = {n.removesuffix("_discovery") for n, s in by.items() if s.get("phase") == "workflow_discovery"}
+assert actual_twinned == expected_twinned, actual_twinned ^ expected_twinned
+expected_residual = {
+    "console_e2e_cancel", "console_e2e_contract_sse", "console_e2e_contract_rr",
+    "console_e2e_contract_summary", "console_e2e_full_remediation", "console_e2e_consent_gate",
+    "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p",
+    "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s",
+}
+interactive = {n for n, s in by.items()
+               if s.get("caller") == "af" and s["tool_call"]["name"] == "kubernaut_investigate"}
+assert interactive - expected_twinned == expected_residual, (interactive - expected_twinned) ^ expected_residual
 
 assert sorted(cfg["scenarios"]) == [
     "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s",
