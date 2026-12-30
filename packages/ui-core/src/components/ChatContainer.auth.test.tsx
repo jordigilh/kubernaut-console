@@ -24,6 +24,12 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
+// The MemoryStorage instance is per FILE, not per cell — the sign-out cells
+// below run mode-all sweeps, so each cell starts from a clean store.
+beforeEach(() => {
+  localStorage.clear();
+});
+
 describe("Chat presentation authentication control", () => {
   it("IT-CONSOLE-168-005: storage cleanup failure prevents sign-out navigation and is visible", async () => {
     // The production sign-out cleanup is the #167 scoped-history sweep:
@@ -94,7 +100,8 @@ describe("Chat presentation authentication control", () => {
   // below are exactly the ones where no other sentinel lands.
   const drawerKeysUnderOutgoingPrefix = async (scope: { source: string; principal: string; session: string }): Promise<string[]> => {
     const scopeKeys = await deriveChatHistoryScopeKeys(scope);
-    const prefix = scopeKeys!.drawerPrefix;
+    if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
+    const prefix = scopeKeys.drawerPrefix;
     const drawers: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i)!;
@@ -108,14 +115,33 @@ describe("Chat presentation authentication control", () => {
     const textarea = (await screen.findByLabelText("Type your message")) as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "secret-kept-draft" } });
   };
-  // Two macrotask turns settle the rekey's promise chain (the successor save
+  // Macrotask turns settle the rekey's promise chain (the successor save
   // fires from the resolved deriveChatHistoryKeys promise) without a fixed
-  // real-time sleep; discriminating power receipted against the reverted fix.
+  // real-time sleep; the flush count is generous on purpose (cheap, and a
+  // scheduler hiccup must not flake the settle). Discriminating power
+  // receipted against the fence-disabled variant.
   const settleRekeyWindow = async (): Promise<void> => {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let i = 0; i < 10; i += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+  };
+  // Positive control: the persist pipeline is PROVEN live before the
+  // sign-out click (the draft lands under the predecessor drawer via the
+  // 250ms debounce) — the later absence assertion cannot pass vacuously.
+  const waitForDraftPersisted = async (scope: { source: string; principal: string; session: string }): Promise<void> => {
+    await waitFor(async () => {
+      const drawers = await drawerKeysUnderOutgoingPrefix(scope);
+      expect(drawers.join("\n")).toContain("secret-kept-draft");
     });
+  };
+  // Positive post-state: the fix's own artifact — the session sentinel at
+  // the owner's prefix (written synchronously in handleSignOut).
+  const expectSentinelPresent = async (scope: { source: string; principal: string; session: string }): Promise<void> => {
+    const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+    if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
+    expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys.drawerPrefix))).not.toBeNull();
   };
   it("IT-CONSOLE-AUTH-007 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when the invalidation's own cleanup failed (blocked arm)", async () => {
     // The #403 receipted quota-cliff arm: invalidate returns false — its
@@ -134,10 +160,14 @@ describe("Chat presentation authentication control", () => {
     );
     const link = await screen.findByRole("link", { name: /sign out as/i });
     await typeKeptDraft();
+    await waitForDraftPersisted(scope);
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     fireEvent(link, click);
     expect(click.defaultPrevented).toBe(true);
-    // Post-handler window: the async rekey save resolves here.
+    // The owner's own sentinel landed synchronously — the blocked arm's only
+    // fence (the ratified DD §8 residual: no rollback on a blocked sign-out).
+    await expectSentinelPresent(scope);
+    // Post-handler window: the async rekey save resolves here and must refuse.
     await settleRekeyWindow();
     fireEvent(window, new Event("pagehide"));
     const drawers = await drawerKeysUnderOutgoingPrefix(scope);
@@ -163,9 +193,11 @@ describe("Chat presentation authentication control", () => {
     );
     const link = await screen.findByRole("link", { name: /sign out as/i });
     await typeKeptDraft();
+    await waitForDraftPersisted(scope);
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     fireEvent(link, click);
     expect(click.defaultPrevented).toBe(false);
+    await expectSentinelPresent(scope);
     await settleRekeyWindow();
     fireEvent(window, new Event("pagehide"));
     const drawers = await drawerKeysUnderOutgoingPrefix(scope);
@@ -198,7 +230,8 @@ describe("Chat presentation authentication control", () => {
     const drawers = await drawerKeysUnderOutgoingPrefix(scope);
     expect(drawers.join("\n")).toContain("secret-kept-draft");
     const scopeKeys = await deriveChatHistoryScopeKeys(scope);
-    expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys!.drawerPrefix))).toBeNull();
+    if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
+    expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys.drawerPrefix))).toBeNull();
   });
   it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
     const { container } = render(
