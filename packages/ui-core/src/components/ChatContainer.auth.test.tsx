@@ -1,28 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeAll, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
+import { GlobalIdentityChip } from "./GlobalIdentityChip";
+import { makeChipAuth } from "./banner-chip-test-support";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
-
-const authValue: AuthContextValue = {
-  provider: {
-    getToken: async () => "",
-    getUser: async () => ({
-      name: "sre-user",
-      email: "sre-user@kubernaut.ai",
-      initials: "SR",
-      principalKey: "test:sre-user",
-    }),
-  },
-    user: {
-      name: "sre-user",
-      email: "sre-user@kubernaut.ai",
-      initials: "SR",
-      principalKey: "test:sre-user",
-  },
-  isLoading: false,
-  error: null,
-};
 
 // #294 (ADR-011): the standalone ChatContainer entry point was removed;
 // the tests mount the production page-memory owner/presenter pair.
@@ -30,6 +12,8 @@ function ChatPageLifetimeFixture() {
   return (
     <PageLifetimeChatOwnerProvider>
       <ChatPresenter />
+      {/* the banner chip carries the sign-out link the retired avatar owned. */}
+      <GlobalIdentityChip />
     </PageLifetimeChatOwnerProvider>
   );
 }
@@ -47,9 +31,10 @@ describe("Chat presentation authentication control", () => {
     // private conversation history left behind.
     const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-1" };
     render(
-      <AuthContext.Provider value={authValue}>
+      <AuthContext.Provider value={makeChipAuth()}>
         <ScopedChatOwnerProvider scope={scope}>
           <ChatPresenter />
+          <GlobalIdentityChip />
         </ScopedChatOwnerProvider>
       </AuthContext.Provider>,
     );
@@ -75,9 +60,34 @@ describe("Chat presentation authentication control", () => {
       remove.mockRestore();
     }
   });
-  it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
+  it("IT-CONSOLE-AUTH-006 [AC-12, SC-7; ASVS V3.3]: the invalidation's OWN sweep failing after the owner's succeeded blocks navigation — pinned via the invalidate mock, storage healthy", async () => {
+    // The quota-cliff window: the owner's sweep succeeds, then the
+    // lifecycle invalidate's internal sweep fails and returns false. The
+    // two failure arms render identical copy — the ARM is pinned by the
+    // invalidate mock (called, returned false), with storage healthy (no
+    // removeItem spy, nothing seeded).
+    const invalidate = vi.fn(() => false);
+    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-1" };
     render(
-      <AuthContext.Provider value={authValue}>
+      <AuthContext.Provider value={{ ...makeChipAuth(), lifecycle: { generation: 1, isCurrent: () => true, invalidate, observeBackendIncarnation: vi.fn() } }}>
+        <ScopedChatOwnerProvider scope={scope}>
+          <ChatPresenter />
+          <GlobalIdentityChip />
+        </ScopedChatOwnerProvider>
+      </AuthContext.Provider>,
+    );
+    // The scoped owner mounts asynchronously (history-key derivation).
+    const link = await screen.findByRole("link", { name: /sign out as/i });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(link, click);
+    expect(invalidate).toHaveBeenCalledWith("signout-started");
+    expect(invalidate).toHaveReturnedWith(false);
+    expect(click.defaultPrevented).toBe(true);
+    expect(screen.getByText(/unable to clear conversation history from this browser/i)).toBeInTheDocument();
+  });
+  it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
+    const { container } = render(
+      <AuthContext.Provider value={makeChipAuth()}>
         <ChatPageLifetimeFixture />
       </AuthContext.Provider>,
     );
@@ -85,8 +95,14 @@ describe("Chat presentation authentication control", () => {
     const profile = screen.getByRole("link", {
       name: /sign out as sre-user \(sre-user@kubernaut\.ai\)/i,
     });
-    expect(profile).toHaveAttribute("title", "sre-user (sre-user@kubernaut.ai)");
     expect(profile).toHaveAttribute("href", "/oauth2/sign_out");
+    // the visible chip text carries the NAME only; the
+    // email lives solely in the accessible name (PII posture). EXACT match on
+    // the chip's own container class — the stable contract — so a variant-B
+    // DOM restructure does not break the pin while the email stays absent.
+    const chip = container.querySelector(".kn-console-identity-chip");
+    expect(chip).not.toBeNull();
+    expect(chip!.textContent).toBe("sre-user · Sign out");
   });
 
   it("IT-CONSOLE-170-PROD-005: the scoped MCP client is constructed with the fenced lifecycle and incarnation config", () => {
@@ -94,7 +110,7 @@ describe("Chat presentation authentication control", () => {
     const observeBackendIncarnation = vi.fn();
     const lifecycle = { generation: 2, isCurrent: () => true, invalidate, observeBackendIncarnation };
     const fencedValue: AuthContextValue = {
-      ...authValue,
+      ...makeChipAuth(),
       lifecycle,
     };
     const fetchFn = vi.fn();

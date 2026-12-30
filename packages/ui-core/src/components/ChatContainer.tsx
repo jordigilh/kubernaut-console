@@ -32,7 +32,6 @@ import { generateConversationId } from "../lib/investigation-pane-registry";
 import { buildDeferredContext } from "../lib/context-builder";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 import { shouldAnchorToNewRca, userScrolledUpAfterSubmit } from "../lib/chat-scroll";
-import { formatUserIdentity } from "../lib/user-identity";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 import type { ChatConversationIdentity } from "./chat-surface";
@@ -292,7 +291,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const authCtx = useContext(AuthContext);
   const configCtx = useContext(ConfigContext);
   const user = authCtx?.user ?? { name: "", email: "", initials: "??" };
-  const userIdentity = formatUserIdentity(user.name, user.email);
   const authProvider = authCtx?.provider;
   const lifecycle = authCtx?.lifecycle;
   const [mcpClient, setMcpClient] = useState<McpClient | null>(null);
@@ -2348,8 +2346,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // #340: fence THIS tab's lifecycle too. The broadcast never echoes to
       // the signing-out tab, so without this the abandonment-cancellation
       // unload handler would still see isCurrent()=true while the page
-      // tears down — a stale sid must never dispatch (AC-12, M-7).
-      lifecycle?.invalidate("signout-started");
+      // tears down — a stale sid must never dispatch (AC-12, M-7). A FALSE
+      // return means the invalidation's OWN sweep failed after ours
+      // succeeded (quota cliff between the two) — block navigation; the
+      // presenter's role=alert retry copy below is the visible surface,
+      // and the host's page-level notice mirrors it for a hidden presenter.
+      const cleared = lifecycle?.invalidate("signout-started");
+      if (cleared === false) {
+        event.preventDefault();
+        setError("Unable to clear conversation history from this browser. Retry sign out.");
+      }
     } catch {
       event.preventDefault();
       setError("Unable to clear conversation history from this browser. Retry sign out.");
@@ -2362,7 +2368,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // #238: live-vs-restored rrId provenance (D2) — the conversation-surface
     // snapshot derives the transcript's live-case lineage from it.
     isLiveRrId,
-    bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user, userIdentity,
+    bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user,
     input, setInput, scrollRef, inputRef, lastRcaMessageId, rcaAnchorRef, handleScroll, userScrolledUpRef, savedScrollTopRef, programmaticScrollRef,
     clearConfirmOpen, setClearConfirmOpen, cancellingInvestigation, rawThinkingEnabled,
     showRawThinkingToggle, showRawThinking, handleToggleRawThinking,
@@ -2656,6 +2662,15 @@ export interface PaneOwnerHandle {
   hasUserContent: boolean;
   /** #358 §3: pane-close abandonment (same gate as the pagehide path). */
   abandon: () => void;
+  /**
+   * this pane's sign-out handle for the banner chip —
+   * the same sweep + tombstone + boundary semantics the retired chat-header
+   * avatar invoked; only the PRESENTED pane's handle reaches the banner.
+   * Failure contract: a preventDefaulted event is consumed by the host as
+   * the failure signal (its page-level notice carries the explanation
+   * when this presenter is hidden).
+   */
+  signOut: (event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
 /**
@@ -2746,8 +2761,9 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
       restored,
       hasUserContent,
       abandon: owner.abandonActiveInvestigation,
+      signOut: owner.handleSignOut,
     });
-  }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, hasUserContent, owner.abandonActiveInvestigation, onHandle]);
+  }, [paneId, owner.bannerPhase, owner.rrId, owner.isStreaming, lastAgentText, restored, hasUserContent, owner.abandonActiveInvestigation, owner.handleSignOut, onHandle]);
   // Round 16 R16-10 (CodeRabbit re-review): the boundary stays MOUNTED with
   // the owner across pane switches — rendering neither the presenter nor
   // the fallback while inactive — so a failed presenter keeps its fallback
@@ -2793,7 +2809,7 @@ export function ChatPresenter() {
   const {
     messages, isStreaming, error, connectionStatus, cancelStream, investigationStartTime,
     currentPhase, investigationEngaged, rrId, effectiveRrId, statusConnection, statusMetadata,
-    bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user, userIdentity,
+    bannerPhase, alertName, namespace, resource, cluster, recoverySignal, user,
     input, setInput, scrollRef, inputRef, lastRcaMessageId, rcaAnchorRef, handleScroll, userScrolledUpRef, savedScrollTopRef, programmaticScrollRef,
     clearConfirmOpen, setClearConfirmOpen, cancellingInvestigation, rawThinkingEnabled,
     showRawThinkingToggle, showRawThinking, handleToggleRawThinking,
@@ -2807,7 +2823,7 @@ export function ChatPresenter() {
     handleSubmit, handleKeyDown, handleSuggest, handleFillTemplate, canCancelInvestigation,
     handleCancelInvestigation, handleExecuteWorkflow, handleApprove, handleDecline,
     handleDismiss, handleEscalate, workflowActionTaken, pendingWorkflowSelection, pendingApprovalDecisionRars, workflowResetToken, handleClearHistory, confirmClear,
-    handleSignOut, restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
+    restoredReadOnly, restoredInterrupted, historyDegraded, peerKept, restoredAbandonmentCancelled, workflowSelectBlocked,
     resyncOutcome,
     historyIncomplete,
     followupArmed, followupBlocked, followupPreparing, followupRestoredNotice,
@@ -2909,15 +2925,6 @@ export function ChatPresenter() {
             <path d="M3.5 5.75c0-.69.56-1.25 1.25-1.25h5.5a.75.75 0 000-1.5h-5.5A2.75 2.75 0 002 5.75v8.5A2.75 2.75 0 004.75 17h8.5A2.75 2.75 0 0016 14.25v-5.5a.75.75 0 00-1.5 0v5.5c0 .69-.56 1.25-1.25 1.25h-8.5c-.69 0-1.25-.56-1.25-1.25v-8.5z" />
           </svg>
         </button>
-        <a
-          href="/oauth2/sign_out"
-          onClick={handleSignOut}
-          className="kn-header-avatar"
-          title={userIdentity}
-          aria-label={`${user.initials} — sign out as ${userIdentity}`}
-        >
-          {user.initials}
-        </a>
       </header>
 
       <InvestigationContext

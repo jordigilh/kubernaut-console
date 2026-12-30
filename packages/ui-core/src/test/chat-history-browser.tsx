@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import * as Chat from "../components/ChatContainer";
+import { GlobalIdentityChip } from "../components/GlobalIdentityChip";
 import { ConfigContext } from "../providers/config";
 import { AuthContext } from "../providers/auth";
 import type { ChatOwnerScopeProp } from "../components/ChatContainer";
@@ -50,8 +51,14 @@ export function ChatHistoryFixture({ show, scope }: { show: boolean; scope?: Cha
         error: null,
       }}>
         <Chat.ScopedChatOwnerProvider scope={scope}>
+          {/* the banner chip replaces the retired chat-header avatar —
+              the live e2e clicks THIS link for the sweep + tombstone cells.
+              Every spec render call passes a scope (open() defaults one), so
+              the verified principal is always present when a cell clicks. */}
+          <GlobalIdentityChip />
           {show ? <Chat.ChatPresenter /> : null}
-        </Chat.ScopedChatOwnerProvider>      </AuthContext.Provider>
+        </Chat.ScopedChatOwnerProvider>
+      </AuthContext.Provider>
     </ConfigContext.Provider>
   );
 }
