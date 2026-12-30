@@ -15,7 +15,7 @@ Fixed in the review-batch commit:
 - **Update-lane guard-null cell** (fresh-eyes F9, LOW): `UT-CONSOLE-STATUS-055` pins that a `status/update` losing a required member (`final`/`timestamp`/`rr_id`) is skipped, never dispatched — the delta vs the pre-#509 truthiness path.
 - **Guard comment scope** (fresh-eyes F3, LOW): the guard comment now states its params-only scope — the envelope's `jsonrpc`/`id` members are unchecked (method routing discriminates; a stray member has no consumer).
 - **docs/api.md `status/closing`** (fresh-eyes F7, LOW): example re-aligned to the only current emission (`token_expiry`, `reconnect: true`).
-- **Stale current-pin citations** (conformance F1, MED): two citations presenting the LIVE contract pin outside the "now at" pattern (`screen-contracts.md:41`, `screen-content.ts:49`) moved to `51e97aaf`; the dated #386 banner re-audit notes and "delivered/adopted at pin" history rows stay `44c62c813` by design.
+- **Stale current-pin citations** (conformance F1, MED): two citations presenting the LIVE contract pin outside the "now at" pattern (`screen-contracts.md:41`, `screen-content.ts:50`) moved to `51e97aaf`; the dated #386 banner re-audit notes and "delivered/adopted at pin" history rows stay `44c62c813` by design.
 - **Plan §0 count** (conformance F2, LOW): "Five" → six `Status*` schemas.
 
 Receipted, declined (safe-direction; owner may overrule on #509):

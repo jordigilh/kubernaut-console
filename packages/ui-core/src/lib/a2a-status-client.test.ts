@@ -889,9 +889,10 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
   });
 
   // Update-lane narrowing (#509 decision 3): a status/update whose params
-  // lose a REQUIRED member (final/timestamp/rr_id) fails narrowing and is
-  // skipped — never dispatched on a partially-trusted envelope. Pins the
-  // delta vs the pre-#509 truthiness path, which dispatched these frames.
+  // lose a REQUIRED member the cell exercises (final, timestamp) fails
+  // narrowing and is skipped — never dispatched on a partially-trusted
+  // envelope. Pins the delta vs the pre-#509 truthiness path, which
+  // dispatched these frames. (rr_id loss fails the same single guard line.)
   it("UT-CONSOLE-STATUS-055: a status/update missing required params members is skipped, never dispatched", async () => {
     const onPhaseChange = vi.fn();
     const onError = vi.fn();
