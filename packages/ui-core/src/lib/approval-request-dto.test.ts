@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { toApprovalRequest } from "./approval-request-dto";
+import { toApprovalRequest, hasLiveDtoName } from "./approval-request-dto";
 import { asNullableString } from "./wire-string";
 
 // Control objectives: OWASP ASVS V5.1 — the
@@ -128,8 +128,11 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(mapped.decision).toBeUndefined();
     expect(mapped.decidedBy).toBeUndefined();
     // Valid strings pass verbatim; the "Pending" spelling survives (the
-    // consumer's pending branch keys on it).
-    const valid = toApprovalRequest({ reviewToken: "tok-1", decision: "Pending", decidedBy: "alice" }, "rar-1");
+    // consumer's pending branch keys on it). The DTO's canonical wire
+    // spelling is snake-only — one key per value (the owner's naming
+    // directive); the camel reads are
+    // GONE (their acceptance was re-baselined to UT-CONSOLE-473-017).
+    const valid = toApprovalRequest({ review_token: "tok-1", decision: "Pending", decided_by: "alice" }, "rar-1");
     expect(valid.reviewToken).toBe("tok-1");
     expect(valid.decision).toBe("Pending");
     expect(valid.decidedBy).toBe("alice");
@@ -138,6 +141,98 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(empty.reviewToken).toBeUndefined();
     expect(empty.decision).toBeUndefined();
     expect(empty.decidedBy).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-473-018 (the no-data guard's contract): hasLiveDtoName keys on the DTO's identity field at the mapper's own resolution levels", () => {
+    // Control objectives: ASVS V5.1 (the fabricated-stub refusal).
+    expect(hasLiveDtoName({ name: "rar-1" })).toBe(true);
+    // metadata-only name (the mapper's first level).
+    expect(hasLiveDtoName({ metadata: { name: "rar-meta" } })).toBe(true);
+    // spec-nested name (data = spec ?? parsed).
+    expect(hasLiveDtoName({ spec: { name: "rar-spec" } })).toBe(true);
+    // The no-data shapes: empty, near-miss keys, an empty spec record
+    // (spec wins the routing wholesale — its emptiness masks top-level
+    // fields), and malformed names.
+    expect(hasLiveDtoName({})).toBe(false);
+    expect(hasLiveDtoName({ foo: 1 })).toBe(false);
+    expect(hasLiveDtoName({ spec: {} })).toBe(false);
+    // The masking boundary: an empty spec record WINS the routing, so a
+    // top-level name is invisible — not live data (a wrong dtoNameLevels
+    // that falls back to parsed on an empty spec would pass a top-level
+    // name here and fail this probe).
+    expect(hasLiveDtoName({ name: "top", spec: {} })).toBe(false);
+    expect(hasLiveDtoName({ name: 42, metadata: { name: "" }, spec: { name: { evil: 1 } } })).toBe(false);
+    // The empty-string boundary at each mapped level (asNullableString's
+    // null floor — a present-but-empty name is not live identity).
+    expect(hasLiveDtoName({ name: "" })).toBe(false);
+    expect(hasLiveDtoName({ spec: { name: "" } })).toBe(false);
+    expect(hasLiveDtoName({ metadata: { name: "" }, name: "top" })).toBe(true);
+    // The mapper's precedence: a payload with BOTH metadata.name and a
+    // top-level name is live (the guard only asks whether ANY level has
+    // one — the mapper picks the winner).
+    expect(hasLiveDtoName({ name: "top", metadata: { name: "meta" } })).toBe(true);
+  });
+
+  it("UT-CONSOLE-473-016 (the round-identity boundary): rar_uid maps once at the boundary to camelCase rarUid — absent (omitempty) and malformed spellings abstain to undefined, never a wrong-state", () => {
+    // Control objectives: ASVS V5.1 (boundary normalization), AC-12/CC6.1
+    // (the round identity keys the decision guard).
+    // The DTO's snake spelling is the only key read THROUGH the mapper's
+    // data routing (data = spec ?? parsed — a spec-nested payload reads
+    // the spec-nested spelling, pinned below) — one key per value (the
+    // owner's naming directive).
+    expect(toApprovalRequest({ rar_uid: "uid-1" }, "rar-1").rarUid).toBe("uid-1");
+    // Absent (a current backend omits the key via omitempty for a uid-less
+    // RAR — and a backend predating the field never sends it): the
+    // name-only fallback.
+    expect(toApprovalRequest({ reason: "x" }, "rar-1").rarUid).toBeUndefined();
+    // Malformed shapes normalize away — the guard never keys on garbage.
+    expect(toApprovalRequest({ rar_uid: 123 }, "rar-1").rarUid).toBeUndefined();
+    expect(toApprovalRequest({ rar_uid: "" }, "rar-1").rarUid).toBeUndefined();
+    expect(toApprovalRequest({ rar_uid: { evil: 1 } }, "rar-1").rarUid).toBeUndefined();
+    // The explicit null spelling (a JSON literal null) abstains like absent
+    // — asNullableString's null floor, not just its type check.
+    expect(toApprovalRequest({ rar_uid: null }, "rar-1").rarUid).toBeUndefined();
+    // The camel spelling is NOT read (one key per value): a camel-only
+    // payload abstains.
+    expect(toApprovalRequest({ rarUid: "uid-camel" }, "rar-1").rarUid).toBeUndefined();
+    // The spec-nesting boundary the mapper itself introduces (data = spec
+    // ?? parsed): a spec-nested rar_uid maps like the flat spelling.
+    expect(toApprovalRequest({ spec: { rar_uid: "uid-spec" } }, "rar-1").rarUid).toBe("uid-spec");
+    expect(toApprovalRequest({ spec: { rar_uid: 42 } }, "rar-1").rarUid).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-473-017 (the round-identity boundary): review_token and decided_by read snake ONLY — the snake+camel dual read is collapsed; a camelCase-only payload abstains", () => {
+    // Control objectives: ASVS V5.1; AU-3 (decidedBy attribution comes
+    // from the server's record — the snake wire spelling).
+    const camelOnly = toApprovalRequest({ reviewToken: "tok-camel", decidedBy: "reviewer@acme.com" }, "rar-1");
+    expect(camelOnly.reviewToken).toBeUndefined();
+    expect(camelOnly.decidedBy).toBeUndefined();
+    // The snake spelling maps through to the camelCase output fields.
+    const snake = toApprovalRequest({ review_token: "tok-1", decided_by: "reviewer@acme.com" }, "rar-1");
+    expect(snake.reviewToken).toBe("tok-1");
+    expect(snake.decidedBy).toBe("reviewer@acme.com");
+    // The dual-read collapse has no fall-through: a MALFORMED or EMPTY
+    // snake value abstains even when a valid camel spelling sits beside it
+    // (the pre-collapse mapper fell through to it).
+    const mixed = toApprovalRequest({ review_token: { evil: 1 }, reviewToken: "tok-camel", decided_by: 42, decidedBy: "camel@acme.com" }, "rar-1");
+    expect(mixed.reviewToken).toBeUndefined();
+    expect(mixed.decidedBy).toBeUndefined();
+    const emptySnake = toApprovalRequest({ review_token: "", reviewToken: "tok-camel", decided_by: "", decidedBy: "camel@acme.com" }, "rar-1");
+    expect(emptySnake.reviewToken).toBeUndefined();
+    expect(emptySnake.decidedBy).toBeUndefined();
+    // The spec-nesting boundary applies to the whole trio (data = spec ??
+    // parsed — the mapper routes every field through it). PRECEDENCE: a
+    // payload carrying BOTH a spec record and top-level fields reads ONLY
+    // the spec-nested spelling (spec wins the routing wholesale).
+    const specNested = toApprovalRequest({ spec: { review_token: "tok-spec", decided_by: "spec@acme.com", rar_uid: "uid-spec" } }, "rar-1");
+    expect(specNested.reviewToken).toBe("tok-spec");
+    expect(specNested.decidedBy).toBe("spec@acme.com");
+    expect(specNested.rarUid).toBe("uid-spec");
+    const specWins = toApprovalRequest({ rar_uid: "top-level", review_token: "tok-top", spec: { rar_uid: "uid-spec" } }, "rar-1");
+    expect(specWins.rarUid).toBe("uid-spec");
+    expect(specWins.reviewToken).toBeUndefined();
+    const specNoField = toApprovalRequest({ rar_uid: "top-level", spec: { reason: "spec only" } }, "rar-1");
+    expect(specNoField.rarUid).toBeUndefined();
   });
 
   it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-finite or non-number confidence takes the 0 default; a non-string, empty, or unparseable requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {
