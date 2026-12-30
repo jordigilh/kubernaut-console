@@ -221,8 +221,10 @@ assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 # gates caller+phase): signal_patterns alone match ANY request whose accumulated
 # conversation carries the signal name, so an unscoped selector steals KA's
 # interactive discovery requests and serves a phase-illegal submit_result (#514).
-# Every signal-driven selector is scoped to the autonomous RCA moment and every
-# keyword-driven selector af-gated — either losing its gate can steal KA requests.
+# Every signal-driven selector is scoped to the autonomous RCA moment and
+# every keyword-driven selector carries its lane's caller gate — af for the
+# interactive/autonomous lanes, ka+workflow_discovery for the discovery
+# lane. Either losing its gate can steal or starve KA requests.
 # The sweep is property-keyed on signal_patterns/keywords, the discriminator
 # fields the current emitters set; a selector carrying NEITHER property is a
 # loud failure below (it would fall outside the caller/phase sweep).
@@ -248,19 +250,40 @@ for sel_name, sel in by.items():
             # (#519, live-traced). These selectors must carry the FIXTURE's
             # workflow and a gate-clearing RCA.
             assert sel["caller"] == "ka" and sel["phase"] == "workflow_discovery", sel_name
+            assert sel["match_last_only"] is False, (
+                f"{sel_name}: discovery-completion requests end on a catalog "
+                "tool result, so the keyword must match anywhere in the conversation"
+            )
             assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
             dargs = sel["tool_call"]["arguments"]
             assert dargs["workflow_id"] and dargs["root_cause_analysis"]["summary"] and dargs["root_cause_analysis"]["severity"], sel_name
             assert sel["root_cause"] and sel["severity"] and sel["workflow_id"], sel_name
 # Discovery twin parity (#519): each discovery selector must carry its own
 # fixture's registered workflow and namespace keyword — the twin's presented
-# option and the twin's keyword are the ground truth; a selector bound to a
-# sibling fixture's workflow would otherwise pass every truthiness check
-# (the #309 twin-parity class).
+# option and the twin's keyword/severity/root_cause are the ground truth; a
+# selector bound to a sibling fixture's fields would otherwise pass every
+# truthiness check (the #309 twin-parity class).
 for name in (n for n in by if n.endswith("_discovery")):
     twin = by[name.removesuffix("_discovery")]
     assert by[name]["tool_call"]["arguments"]["workflow_id"] == twin["next_tool_call"]["next_tool_call"]["arguments"]["options"][0]["workflow_id"], name
     assert by[name]["keywords"] == twin["keywords"], name
+    assert by[name]["workflow_id"] == by[name]["tool_call"]["arguments"]["workflow_id"], name
+    assert by[name]["severity"] == twin["severity"], name
+    assert by[name]["root_cause"] == twin["root_cause"], name
+    dra = by[name]["tool_call"]["arguments"]["root_cause_analysis"]
+    assert (dra["summary"], dra["severity"]) == (twin["root_cause"], twin["severity"]), name
+# The twinned set is a DELIBERATE boundary (plan §1 sibling examination):
+# the approval-gate family plus the mechanism-shared widened families. The
+# untwinned interactive fixtures (cancel, contract_*, full_remediation,
+# consent_gate, 339_*) are the receipted residual — this assert makes a new
+# untwinned interactive fixture a loud decision, not a silent gap.
+expected_twinned = {
+    "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approval_dismiss",
+    "console_e2e_approvals_review", "console_e2e_approvals_review_2",
+    "console_e2e_audit_lifecycle", "console_e2e_lifecycle", "console_e2e_lifecycle_oom",
+}
+actual_twinned = {n.removesuffix("_discovery") for n in by if n.endswith("_discovery")}
+assert actual_twinned == expected_twinned, actual_twinned ^ expected_twinned
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
@@ -311,6 +334,13 @@ assert sorted(cfg["scenarios"]) == [
     "console_e2e_signal_statefulset",
     "crashloop", "oomkilled",
 ], "scenario overrides"
+# Every override key must correspond to a generated selector: a misspelled
+# override attaches to nothing and the selector keeps confidence 0 — the
+# "Low confidence workflow, requires human review" failure the deploy
+# script's comment warns about (registry_default.go:181).
+assert set(cfg["scenarios"]) - {"crashloop", "oomkilled"} <= set(by), (
+    sorted(set(cfg["scenarios"]) - {"crashloop", "oomkilled"} - set(by))
+)
 for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s", "console_e2e_approval_discovery", "console_e2e_approval_decline_discovery", "console_e2e_approval_dismiss_discovery", "console_e2e_approvals_review_discovery", "console_e2e_approvals_review_2_discovery", "console_e2e_audit_lifecycle_discovery", "console_e2e_lifecycle_discovery", "console_e2e_lifecycle_oom_discovery"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "confidence override required (respondWithSubmitToolCall rebuilds signal submits from typed fields; interactive chat selectors need it for the AF-conversation match)"
 print("fleet manifest OK")
