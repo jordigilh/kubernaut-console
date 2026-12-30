@@ -2291,15 +2291,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   const requiredByFrozenRef = { value: undefined as string | undefined };
   // The DTO's rar_uid rides every read (uid-<readSeq>) — the round
   // identity the guards and the remount key consume. sameToken cells repeat
-  // the TOKEN but never the uid (a re-arm is a delete/recreate).
-  const pendingBindingRead = (token: string, rarUid?: string) => ({
+  // the TOKEN but never the uid (a re-arm is a delete/recreate). The
+  // per-read REASON gives the read-2 landing a rendered observable (the
+  // same-round cells gate on it instead of the mock's counter).
+  const pendingBindingRead = (token: string, rarUid?: string, reason?: string) => ({
     result: {
       content: [{ type: "text", text: JSON.stringify({
         name: "rar-binding",
         namespace: "kubernaut-system",
         review_token: token,
         ...(rarUid ? { rar_uid: rarUid } : {}),
-        reason: "Production approval required",
+        reason: reason ?? "Production approval required",
         confidence: 0.95,
         confidence_level: "High",
         required_by: (requiredByFrozenRef.value ??= new Date(Date.now() + 300_000).toISOString()),
@@ -2331,6 +2333,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // token): every cell resolves immediately after waitFor(readSeq())
     // settles, so the sequence is stable at resolve time.
     const readUid = () => options?.fixedUid ?? `uid-${readSeq}`;
+    const readReason = () => (readSeq === 1 ? "Production approval required" : "Re-armed round content");
     // Read holding: once armed, reads resolve only
     // via resolveHeldRead until one is released (single-shot — the arming
     // clears with it); for the deferred-window interleaving. A
@@ -2352,11 +2355,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
           if (heldResolve) {
             heldFault = new Error("a second read arrived while one is already held — the harness holds one read at a time");
             heldFaultRegistry.push(heldFault);
-            return Promise.resolve(pendingBindingRead(readToken(), readUid()));
+            return Promise.resolve(pendingBindingRead(readToken(), readUid(), readReason()));
           }
           return new Promise((resolve) => { heldResolve = resolve; });
         }
-        return Promise.resolve(pendingBindingRead(readToken(), readUid()));
+        return Promise.resolve(pendingBindingRead(readToken(), readUid(), readReason()));
       }
       if (toolName === "kubernaut_approve") {
         approveSeq += 1;
@@ -2399,7 +2402,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         holdingReads = false;
         const resolve = heldResolve;
         heldResolve = undefined;
-        resolve(pendingBindingRead(readToken(), readUid()));
+        resolve(pendingBindingRead(readToken(), readUid(), readReason()));
       },
       resolveRound1: (status: string) => {
         if (heldFault) throw heldFault;
@@ -2895,7 +2898,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // cleared at read 1 would stamp it through the name-only fallback.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-c", rarUid: "uid-0", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
-      await drainMicrotasks(2);
+      await drainMicrotasks(4);
     });
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
@@ -3101,7 +3104,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // DIFFERENT-uid resolution cannot stamp while it owns the marker.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-i", rarUid: "uid-9", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
-      await drainMicrotasks(2);
+      await drainMicrotasks(4);
     });
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
@@ -3336,6 +3339,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(2);
     });
 
+    // Anchor the negative: the marker EXISTS and is owned by this RAR
+    // before the abstention is asserted (a mint-path regression would
+    // otherwise make the negative pass for the wrong reason).
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-n"));
+
     // The stale success resolves: comparison (b) fails (current marker
     // uid-2 vs the dispatch-time uid-1) — no stamp, the latch releases,
     // the card stays decidable for the fresh round.
@@ -3434,12 +3442,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
       await Promise.resolve();
     });
-    await waitFor(() => expect(h.readSeq()).toBe(2));
     await act(async () => {
       h.resolveHeldRead();
       await drainMicrotasks(3);
     });
-    // Same uid → same key → the instance (and its typed reason) survives.
+    // Gate on the RENDERED read-2 content (a landing regression that
+    // suppressed the card write fails here), then the same-uid no-remount
+    // claim: the typed reason survives.
+    await waitFor(() => expect(screen.getByText(/Re-armed round content/i)).toBeInTheDocument());
     expect(screen.getByRole("textbox", { name: /reason/i })).toHaveValue("looks safe to me");
 
     // The uid-change arm: a genuine re-arm (new uid) on the IDENTICAL token
@@ -3870,7 +3880,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // SAME round (a retry read, not a re-arm) — the prior-slice residual ("the
   // client cannot distinguish them; the wire carries no instance identity")
   // is closed: the stamp lands and the card resolves for the recorded
-  // round. The re-arm variant (a NEW uid mid-request) is UT-CONSOLE-475-001.
+  // round. The re-arm variant (a NEW uid mid-request) is UT-CONSOLE-475-001;
+  // the uid-change abstention family (495-001/002) carries this cell's
+  // discriminating negative cross-cell — the positive stamp here would pass
+  // under name-only degradation, pinned as such in the DD's cell notes.
   it("UT-CONSOLE-475-009: a same-uid replacement read landing mid-request resolves the card for the recorded round (residual closed by the DTO identity)", async () => {
     // Control objectives: AC-12 (documented residual shape), SOC2 CC6.1.
     const h = wireRoundDiscriminatorHarness({ sameToken: true, fixedUid: "uid-1" });
