@@ -5,7 +5,7 @@ import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { ChatOwnerContext, ChatPresenter, PageLifetimeChatOwnerProvider, type PaneOwnerHandle } from "./ChatContainer";
 import type { ChatSurfacePresenterComponents } from "./chat-surface-presenter-seam";
 import { InvestigationChatHostProvider, useInvestigationChatHost } from "./InvestigationChatHost";
-import { AuthContext } from "../providers/auth";
+import { AuthContext, type AuthLifecycle } from "../providers/auth";
 import { makeChipAuth } from "./banner-chip-test-support";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
 
@@ -270,6 +270,60 @@ describe("GlobalIdentityChip — #403 banner sign-out (variant C1)", () => {
       </AuthContext.Provider>,
     );
     expect(localContainer.querySelector(".kn-console-identity-chip")!.textContent).toBe("sam.adams · Sign out");
+  });
+
+  it("UT-CONSOLE-403-012 [AC-12, SC-7; ASVS V3.3]: a storage-denied fallback sweep BLOCKS navigation — the failure signal reaches the chip and the app's retry surface owns the recovery", () => {
+    // Polarity probes (the undefined arm is SUCCESS by design: it arises
+    // only when no lifecycle exists — nothing to sweep; blocking would trap
+    // a verified user with no cleanup obligation):
+    // - invalidate returns true  → navigation proceeds
+    // - invalidate returns undefined (legacy double) → navigation proceeds
+    // - invalidate returns false (cleanup failed, isCurrent flipped)
+    //   → preventDefault + notify fired + the owner handle never dispatched
+    // Topology: UT-403-007's host-mounted/unpresented shape, so the
+    // "no owner dispatch" assertion is non-vacuous (the fallback only runs
+    // when signOut is null).
+    const ownerSignOut = vi.fn();
+    const owner = {
+      handleSignOut: ownerSignOut,
+      user: { name: "sre-user", email: "sre-user@kubernaut.ai", initials: "SR" },
+    };
+    const outcomes: Array<{ invalidateReturns: boolean | undefined; expectPrevented: boolean }> = [
+      { invalidateReturns: true, expectPrevented: false },
+      { invalidateReturns: undefined, expectPrevented: false },
+      { invalidateReturns: false, expectPrevented: true },
+    ];
+    for (const outcome of outcomes) {
+      vi.mocked(notifyAuthLifecycleChanged).mockClear();
+      let current = true;
+      const auth = {
+        ...makeChipAuth(),
+        lifecycle: {
+          generation: 1,
+          isCurrent: () => current,
+          // The cast carries the UNDEFINED arm through the boolean-typed
+          // seam — that arm simulates a legacy double that returns nothing
+          // (the polarity the cell exists to pin).
+          invalidate: (() => { current = false; return outcome.invalidateReturns; }) as AuthLifecycle["invalidate"],
+          observeBackendIncarnation: vi.fn(),
+        },
+      };
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      const { unmount } = render(
+        <AuthContext.Provider value={auth}>
+          <InvestigationChatHostProvider presenter={{ Presenter: () => null, OwnerHost: ({ children }) => <>{children}</> }}>
+            <ChatOwnerContext.Provider value={owner as unknown as Parameters<typeof ChatOwnerContext.Provider>[0]["value"]}>
+              <GlobalIdentityChip />
+            </ChatOwnerContext.Provider>
+          </InvestigationChatHostProvider>
+        </AuthContext.Provider>,
+      );
+      fireEvent(screen.getByRole("link", { name: /sign out as/i }), click);
+      expect(click.defaultPrevented, `invalidate -> ${String(outcome.invalidateReturns)}`).toBe(outcome.expectPrevented);
+      expect(vi.mocked(notifyAuthLifecycleChanged)).toHaveBeenCalledWith("signout-started");
+      expect(ownerSignOut).not.toHaveBeenCalled();
+      unmount();
+    }
   });
 
   it("UT-CONSOLE-403-011 [AC-12; WCAG 4.1.2]: a VERIFIED principal with NO usable identity (empty name AND email) still gets the sign-out affordance, honestly labeled", () => {

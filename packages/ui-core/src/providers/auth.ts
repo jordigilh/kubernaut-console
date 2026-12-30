@@ -54,8 +54,15 @@ export interface KubernautAuthProvider {
 export interface AuthLifecycle {
   generation: number;
   isCurrent(): boolean;
-  /** Invalidate this page generation before replacing backend/auth state. */
-  invalidate(reason?: string): void;
+  /**
+   * Invalidate this page generation before replacing backend/auth state.
+   * Returns false when THIS tab's local cleanup FAILED (the phase has
+   * moved to auth-error with the retry gate; a sign-out caller must
+   * preventDefault rather than navigate). Returns true when cleanup ran,
+   * nothing was left to clean, or the generation was already superseded
+   * (a successor transition owns that cleanup).
+   */
+  invalidate(reason?: string): boolean;
   /** Observe the sanitized AF process-incarnation signal. */
   observeBackendIncarnation?(incarnation: string | null): void;
 }

@@ -2334,8 +2334,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // #340: fence THIS tab's lifecycle too. The broadcast never echoes to
       // the signing-out tab, so without this the abandonment-cancellation
       // unload handler would still see isCurrent()=true while the page
-      // tears down — a stale sid must never dispatch (AC-12, M-7).
-      lifecycle?.invalidate("signout-started");
+      // tears down — a stale sid must never dispatch (AC-12, M-7). A FALSE
+      // return means the invalidation's OWN sweep failed after ours
+      // succeeded (quota cliff between the two) — block navigation; the
+      // app's auth-error retry surface owns recovery.
+      const cleared = lifecycle?.invalidate("signout-started");
+      if (cleared === false) {
+        event.preventDefault();
+        setError("Unable to clear conversation history from this browser. Retry sign out.");
+      }
     } catch {
       event.preventDefault();
       setError("Unable to clear conversation history from this browser. Retry sign out.");

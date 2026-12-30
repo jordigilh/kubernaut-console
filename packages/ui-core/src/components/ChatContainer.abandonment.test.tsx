@@ -323,7 +323,7 @@ describe("ChatContainer abandonment cancellation (#340 / kubernaut#2370)", () =>
     const lifecycle = {
       generation: 1,
       isCurrent: () => current,
-      invalidate: () => { current = false; },
+      invalidate: () => { current = false; return true; },
       observeBackendIncarnation: vi.fn(),
     };
     render(

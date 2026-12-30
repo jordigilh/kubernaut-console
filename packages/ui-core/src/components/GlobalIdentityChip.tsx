@@ -50,10 +50,18 @@ export function GlobalIdentityChip() {
     // this tab's identity-loss sweep — mode-all + session fences over the
     // ACTIVE scope's drawers (isIdentityLossSweepReason, pinned in
     // chat-history-store.test.ts) — and peers fence through the broadcast
-    // (AC-12). A minimized pane's drawer is swept by that invalidate; its
-    // in-flight stream is not cancelled by this click.
+    // (AC-12; the broadcast never echoes to this tab). A minimized pane's
+    // drawer is swept by that invalidate; its in-flight stream is not
+    // cancelled by this click. A FALSE return means THIS tab's cleanup
+    // FAILED (storage denial): block navigation — the app has already
+    // moved to the auth-error phase whose retry surface owns recovery.
+    // Undefined (no lifecycle / legacy double) is SUCCESS: nothing to
+    // sweep, and blocking would trap a verified user.
     notifyAuthLifecycleChanged("signout-started");
-    auth?.lifecycle?.invalidate("signout-started");
+    const cleared = auth?.lifecycle?.invalidate("signout-started");
+    if (cleared === false) {
+      event.preventDefault();
+    }
   };
   // The visible prefix: an empty name or an @-BEARING name renders the
   // canonical placeholder. The @-rule is the whole containment boundary —

@@ -4,6 +4,46 @@ Slice: promote the session sign-out control from the Chat surface to the
 global console banner, wiring the SAME chat history sweep + tombstone +
 boundary semantics regardless of the active screen.
 
+**Amendment 1 (gate rounds + PR-508 CodeRabbit pass; posted on the issue).
+** Design deltas from the ratified baseline, each traced to its round:
+
+- The chat-surface HOST fully owns the chip's sign-out routing: a mounted
+  host means `host.signOut` decides (presented-session handle), else the
+  chip's auth-lifecycle fallback — the scoped owner's `handleSignOut`
+  carries the click only in the page topology (no host). Rationale: a
+  mounted host with a fenced/unpresented surface must never fall through
+  to an owner sweep.
+- The host's `signOut` projection follows the abandon-ref discipline: the
+  dispatch lives in a ref written on every handle report (latest closure,
+  never dedupe-pinned, pinned including the dedupe path) and projects
+  NULL until the presented pane has a REPORTED visual handle; the
+  dispatcher refuses navigation in the close commit gap (RED-observed).
+- Identity is the VERIFIED auth principal only; the owner's never-null
+  default projection is not one. The visible prefix masks @-bearing names
+  (any address shape, probe-verified across five forms; a bare local part
+  renders as the name) and empty names to the canonical `Unknown user`
+  placeholder; the email stays in the accessible name (PII posture). A
+  verified principal with NO usable identity still gets the affordance
+  (owner ruling), honestly labeled.
+- `AuthLifecycle.invalidate` returns a boolean: false = this tab's local
+  cleanup FAILED (phase moved to auth-error with the retry gate) — both
+  sign-out paths preventDefault on false rather than navigate away with
+  history intact (the PR-508 CodeRabbit Major). Undefined/no-lifecycle is
+  success by polarity.
+- Test fixtures use the `makeChipAuth()` factory (fresh lifecycle per
+  cell; module-level use only where no cell asserts the shared seams).
+- The owner-hook's `userIdentity` field was retired with the avatar.
+- Cells added beyond §3: UT-CONSOLE-403-007 (host-owns-routing boundary),
+  -008 (unverified renders nothing), -009 (empty-name placeholder),
+  -010 (@-rule PII masking + local-part negative control),
+  -011 (no-identity verified principal placeholder),
+  -012 (storage-denied fallback blocks navigation — the failure-parity
+  row §3's UT-CONSOLE-403-005 contract promised; restored per the PR-508
+  CodeRabbit Major);
+  IT-CONSOLE-SURFACE-403-001/002/003/004 (presented projection:
+  isolation, latest closure, fence-null, pre-report window, commit-gap
+  guard).
+
 ## 1. Preflight receipts (origin/main @ d8eebe96)
 
 - Chat-local control: `packages/ui-core/src/components/ChatContainer.tsx:2781-2789`
