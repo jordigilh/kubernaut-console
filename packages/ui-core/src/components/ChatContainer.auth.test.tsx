@@ -1,9 +1,9 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { makeChipAuth } from "./banner-chip-test-support";
-import { deriveChatHistoryScopeKeys, isSessionFenceKey, sweepScopedChatHistory } from "../lib/chat-history-store";
+import { deriveChatHistoryScopeKeys, isSessionFenceKey, sessionFenceKeyOf, sweepScopedChatHistory } from "../lib/chat-history-store";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 
@@ -108,6 +108,15 @@ describe("Chat presentation authentication control", () => {
     const textarea = (await screen.findByLabelText("Type your message")) as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "secret-kept-draft" } });
   };
+  // Two macrotask turns settle the rekey's promise chain (the successor save
+  // fires from the resolved deriveChatHistoryKeys promise) without a fixed
+  // real-time sleep; discriminating power receipted against the reverted fix.
+  const settleRekeyWindow = async (): Promise<void> => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
   it("IT-CONSOLE-AUTH-007 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when the invalidation's own cleanup failed (blocked arm)", async () => {
     // The #403 receipted quota-cliff arm: invalidate returns false — its
     // sweep and sentinel never land. Pre-fix (RED), the async rekey save and
@@ -129,7 +138,7 @@ describe("Chat presentation authentication control", () => {
     fireEvent(link, click);
     expect(click.defaultPrevented).toBe(true);
     // Post-handler window: the async rekey save resolves here.
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    await settleRekeyWindow();
     fireEvent(window, new Event("pagehide"));
     const drawers = await drawerKeysUnderOutgoingPrefix(scope);
     expect(drawers.join("\n")).not.toContain("secret-kept-draft");
@@ -157,7 +166,7 @@ describe("Chat presentation authentication control", () => {
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     fireEvent(link, click);
     expect(click.defaultPrevented).toBe(false);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    await settleRekeyWindow();
     fireEvent(window, new Event("pagehide"));
     const drawers = await drawerKeysUnderOutgoingPrefix(scope);
     expect(drawers.join("\n")).not.toContain("secret-kept-draft");
@@ -179,14 +188,20 @@ describe("Chat presentation authentication control", () => {
     // Empty transcript: "New conversation" clears directly (no modal —
     // handleClearHistory's messages.length === 0 branch).
     fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    // The rekey save is the POSITIVE condition — the repo's waitFor-on-
+    // storage convention (ChatOwner.history.test.tsx:347).
+    await waitFor(async () => {
+      const drawers = await drawerKeysUnderOutgoingPrefix(scope);
+      expect(drawers.join("\n")).toContain("secret-kept-draft");
+    });
     fireEvent(window, new Event("pagehide"));
     const drawers = await drawerKeysUnderOutgoingPrefix(scope);
     expect(drawers.join("\n")).toContain("secret-kept-draft");
     const scopeKeys = await deriveChatHistoryScopeKeys(scope);
-    expect(localStorage.getItem(scopeKeys!.drawerPrefix.slice(0, -1))).toBeNull();
+    expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys!.drawerPrefix))).toBeNull();
   });
-  it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {    const { container } = render(
+  it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
+    const { container } = render(
       <AuthContext.Provider value={makeChipAuth()}>
         <ChatPageLifetimeFixture />
       </AuthContext.Provider>,
