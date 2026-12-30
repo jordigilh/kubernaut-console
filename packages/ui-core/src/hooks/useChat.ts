@@ -119,8 +119,9 @@ export interface WorkflowOption {
 }
 
 // The wire option shape both options mappings read — unknown-typed so
-// the idealized #90 interface and the decision branch's JSON.parse
-// result both feed the SAME normalizer (the two sites cannot drift).
+// the idealized investigation-summary interface and the decision
+// branch's JSON.parse result both feed the SAME normalizer (the two
+// sites cannot drift).
 type WireWorkflowOption = {
   workflow_id?: unknown;
   workflowId?: unknown;

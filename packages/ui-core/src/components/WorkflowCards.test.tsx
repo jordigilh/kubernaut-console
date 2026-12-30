@@ -493,4 +493,68 @@ describe("WorkflowCards", () => {
     fireEvent.keyDown(reasonInput, { key: "Enter" });
     expect(onEscalate).not.toHaveBeenCalled();
   });
+
+  // --- Abstain spellings: wire fields abstain to undefined on malformed
+  // values. These fixtures pin the render surface: no crash, no "undefined"
+  // text, no duplicate React keys, and a disabled Execute for an abstained id.
+
+  describe("#503 abstain render fixtures", () => {
+    it("UT-CONSOLE-503-001: recommended card with workflowId undefined renders without 'undefined' text and Execute stays disabled", () => {
+      const opts: WorkflowOption[] = [
+        { name: "nameless-recommended", description: "d", recommended: true },
+      ];
+      const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
+      // Renders without throwing (reaching the assertions proves it).
+      expect(screen.getByText("nameless-recommended")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /execute/i })).toBeDisabled();
+      expect(container.textContent).not.toContain("undefined");
+    });
+
+    it("UT-CONSOLE-503-002: two ruled-out options with workflowId undefined render with distinct keys and no React duplicate-key warnings", () => {
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const opts: WorkflowOption[] = [
+        { name: "ruled-a", ruledOutReason: "reason a", recommended: false },
+        { name: "ruled-b", ruledOutReason: "reason b", recommended: false },
+      ];
+      const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
+      expect(screen.getByText("ruled-a")).toBeInTheDocument();
+      expect(screen.getByText("ruled-b")).toBeInTheDocument();
+      expect(container.textContent).not.toContain("undefined");
+      // Duplicate-key warnings surface through console.error.
+      const keyWarnings = spy.mock.calls.filter((c) =>
+        String(c[0]).includes("Encountered two children with the same key"),
+      );
+      expect(keyWarnings).toHaveLength(0);
+      spy.mockRestore();
+    });
+
+    it("UT-CONSOLE-503-003: ruled-out option with name and ruledOutReason undefined renders without 'undefined' text", () => {
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const opts: WorkflowOption[] = [
+        { workflowId: "wf-x", description: "the description", recommended: false },
+      ];
+      const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
+      expect(container.textContent).not.toContain("undefined");
+      // Confirm path renders the fallback reason (also without "undefined").
+      fireEvent.click(screen.getByRole("button", { name: /ruled out/i }));
+      expect(
+        screen.getByText("Not recommended by the Agent for this scenario"),
+      ).toBeInTheDocument();
+      expect(container.textContent).not.toContain("undefined");
+      spy.mockRestore();
+    });
+
+    it("UT-CONSOLE-503-004: recommended option with a valid parameters record renders the params line", () => {
+      const opts: WorkflowOption[] = [
+        {
+          workflowId: "wf-params",
+          name: "with-params",
+          recommended: true,
+          parameters: { TARGET_RESOURCE_NAME: "app-config" },
+        },
+      ];
+      render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
+      expect(screen.getByText(/TARGET_RESOURCE_NAME=app-config/)).toBeInTheDocument();
+    });
+  });
 });
