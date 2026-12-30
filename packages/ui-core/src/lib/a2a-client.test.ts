@@ -814,7 +814,7 @@ describe("streamA2A error-detail wire string (#497)", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it("UT-CONSOLE-497-005b: a truthy non-string data.error abstains — the envelope message still drives the fence", async () => {
+  it("UT-CONSOLE-497-005b: a truthy non-string data.error abstains — the msg-driven fence still fires, no coercion joins the probe", async () => {
     const onAuthenticationRequired = vi.fn();
     const onError = vi.fn();
     const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
