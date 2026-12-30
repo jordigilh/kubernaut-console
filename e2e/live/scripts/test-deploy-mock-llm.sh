@@ -321,7 +321,9 @@ for name, sel in by.items():
         "crashloop-rollback-v1": "RollbackDeployment",
     }
     twin_wf = twin["next_tool_call"]["next_tool_call"]["arguments"]["options"][0]["name"]
-    assert sel["action_type"] == wf_action_type[twin_wf], name
+    expected_at = wf_action_type.get(twin_wf)
+    assert expected_at is not None, f"{name}: unknown workflow {twin_wf!r} in the action-type map"
+    assert sel["action_type"] == expected_at, (name, sel["action_type"], twin_wf)
     dra = sel["tool_call"]["arguments"]["root_cause_analysis"]
     assert (dra["summary"], dra["severity"]) == (twin["root_cause"], twin["severity"]), name
 # The twinned set is a DELIBERATE boundary (plan §1 sibling examination):
@@ -368,8 +370,16 @@ assert sorted(cfg["scenarios"]) == [
 assert set(cfg["scenarios"]) - {"crashloop", "oomkilled"} <= set(by), (
     sorted(set(cfg["scenarios"]) - {"crashloop", "oomkilled"} - set(by))
 )
-for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s", "console_e2e_approval_discovery", "console_e2e_approval_decline_discovery", "console_e2e_approval_dismiss_discovery", "console_e2e_approvals_review_discovery", "console_e2e_approvals_review_2_discovery", "console_e2e_audit_lifecycle_discovery", "console_e2e_lifecycle_discovery", "console_e2e_lifecycle_oom_discovery"):
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "confidence override required (respondWithSubmitToolCall rebuilds signal submits from typed fields; interactive chat selectors need it for the AF-conversation match)"
+# The discovery lane's override coverage is property-keyed below (no
+# hand-listed names) — that loop also documents the KNOWN pre-existing
+# asymmetry: the interactive twins approval_dismiss and lifecycle_oom
+# predate this diff WITHOUT the override their discovery twins carry
+# (as do cancel, contract_*, consent_gate). The loop message above
+# describes the override's purpose where present, not a census; the
+# asymmetry is the #519 live-validation watch-item (e), recorded in the
+# plan, deliberately not negatively pinned.
 # Discovery-lane override coverage is property-keyed: a ninth discovery
 # selector added without its deploy-side override would ship at confidence 0
 # ("Low confidence workflow, requires human review").
@@ -378,12 +388,6 @@ for name, sel in by.items():
         assert cfg["scenarios"].get(name, {}).get("confidence") == 0.95, (
             f"{name}: every discovery-lane selector needs the confidence override"
         )
-# Known override asymmetry (#519 live-validation watch-item): the
-# interactive twins approval_dismiss and lifecycle_oom predate this diff
-# without the 0.95 confidence override their discovery twins carry.
-# Not negatively pinned, so resolving the asymmetry does not require
-# editing this test; several other interactive selectors (cancel,
-# contract_*, consent_gate) share the pre-existing gap.
 print("fleet manifest OK")
 PY
 
