@@ -496,7 +496,7 @@ describe("WorkflowCards", () => {
 
   // --- Abstain spellings: wire fields abstain to undefined on malformed
   // values. These fixtures pin the render surface: no crash, no "undefined"
-  // text, no duplicate React keys, and a disabled Execute for an abstained id.
+  // text or accessible names, and no duplicate React keys.
 
   describe("#503 abstain render fixtures", () => {
     afterEach(() => {

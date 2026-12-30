@@ -149,6 +149,39 @@ function toWorkflowOption(o: unknown): WorkflowOption | undefined {
   };
 }
 
+// Shared RCAData construction for the artifact and decision ingestion
+// paths (the toWorkflowOption precedent): the stamp fields normalize
+// once so the two branches cannot drift; severity/confidence stay raw
+// behind the plausibility design (the DD's receipted residual), and
+// the counter fields keep their standing ?? 0 spellings.
+function toRcaData(
+  raw: {
+    severity: string;
+    confidence: number;
+    causal_chain?: string[];
+    tool_calls_count?: number;
+    llm_turns?: number;
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+    target?: unknown;
+  } | undefined,
+  normalized: Pick<RCAData, "summary" | "rrId" | "signalName" | "namespace" | "clusterId" | "tokenMetricsAvailable" | "metricsPending">,
+): RCAData {
+  return {
+    severity: raw?.severity ?? "",
+    confidence: raw?.confidence ?? 0,
+    causalChain: raw?.causal_chain ?? [],
+    toolCallsCount: raw?.tool_calls_count ?? 0,
+    llmTurns: raw?.llm_turns ?? 0,
+    promptTokens: raw?.prompt_tokens ?? 0,
+    completionTokens: raw?.completion_tokens ?? 0,
+    totalTokens: raw?.total_tokens ?? 0,
+    target: asNullableString(raw?.target) ?? undefined,
+    ...normalized,
+  };
+}
+
 export interface ApprovalRequest {
   name: string;
   namespace?: string;
@@ -1731,24 +1764,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               || (payload.rca.tool_calls_count === 0 && payload.rca.llm_turns === 0
                 && (payload.options === undefined || observedToolCallsRef.current > 0));
 
-            updates.rca = {
-              severity: payload.rca.severity,
-              confidence: payload.rca.confidence,
-              causalChain: payload.rca.causal_chain ?? [],
-              toolCallsCount: payload.rca.tool_calls_count ?? 0,
-              llmTurns: payload.rca.llm_turns ?? 0,
-              promptTokens: payload.rca.prompt_tokens ?? 0,
-              completionTokens: payload.rca.completion_tokens ?? 0,
-              totalTokens: payload.rca.total_tokens ?? 0,
-              tokenMetricsAvailable,
-              metricsPending,
+            updates.rca = toRcaData(payload.rca, {
               summary: asNullableString(payload.summary) ?? textFallback,
               rrId: payloadRrId,
               signalName: payloadSignalName,
               namespace: parsedNamespace,
               clusterId: payloadClusterId,
-              target: asNullableString(payload.rca.target) ?? undefined,
-            };
+              tokenMetricsAvailable,
+              metricsPending,
+            });
             recordLiveRrId(payloadRrId);
           }
 
@@ -2220,23 +2244,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
             const parsedRrId = asNullableString(parsed.rr_id) ?? undefined;
             const parsedSignalName = asNullableString(parsed.signal_name) ?? undefined;
-            updates.rca = {
-              severity: parsed.rca.severity,
-              confidence: parsed.rca.confidence,
-              causalChain: parsed.rca.causal_chain ?? [],
-              toolCallsCount: parsed.rca.tool_calls_count ?? 0,
-              llmTurns: parsed.rca.llm_turns ?? 0,
-              promptTokens: parsed.rca.prompt_tokens ?? 0,
-              completionTokens: parsed.rca.completion_tokens ?? 0,
-              totalTokens: parsed.rca.total_tokens ?? 0,
-              tokenMetricsAvailable,
-              metricsPending,
+            updates.rca = toRcaData(parsed.rca, {
               summary: asNullableString(parsed.summary) ?? "",
+              rrId: parsedRrId,
               signalName: parsedSignalName,
               namespace: parsedNamespace,
-              rrId: parsedRrId,
-              target: asNullableString(parsed.rca.target) ?? undefined,
-            };
+              tokenMetricsAvailable,
+              metricsPending,
+            });
             recordLiveRrId(parsedRrId);
             if (parsedRrId) {
               updates.rrId = parsedRrId;
@@ -2248,8 +2263,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             if (parsedNamespace) {
               updates.namespace = parsedNamespace;
             }
-            if (parsed.rca.target) {
-              updates.resource = asNullableString(parsed.rca.target) ?? undefined;
+            const parsedTarget = asNullableString(parsed.rca.target);
+            if (parsedTarget) {
+              updates.resource = parsedTarget;
             }
           }
 

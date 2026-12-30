@@ -179,10 +179,7 @@ describe("RCACard", () => {
   });
 
   it("UT-CONSOLE-503-001: an abstained target omits the Target segment — the metadata starts at Confidence", () => {
-    const { ...rest } = rca;
-    const targetless = { ...rest } as Partial<typeof rca>;
-    delete targetless.target;
-    render(<RCACard rca={targetless as typeof rca} />);
+    render(<RCACard rca={{ ...rca, target: undefined }} />);
     const meta = screen.getByTestId("rca-metadata");
     expect(meta).toHaveTextContent(/^Confidence:/);
     expect(meta).not.toHaveTextContent(/Target:/);
