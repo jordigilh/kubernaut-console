@@ -872,9 +872,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (approvalData.reviewToken) {
         approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
         // The token binds the content the reviewer saw at THIS read — and
-        // the SAME read's DTO uid (the denial-branch invalidation keys on
-        // it; R5: the read-bound primary, never the marker's later uid).
-        approvalTokenRoundUidRef.current[approvalData.name] = approvalData.rarUid;
+        // the SAME read's DTO uid. ABSTAINS on a uid-less read, same rule
+        // as the latest-read ref: binding a new token to an ERASED
+        // identity would fail comparison (a) forever — the last-known
+        // identity stands until a uid-ful read supersedes it.
+        if (approvalData.rarUid !== undefined) approvalTokenRoundUidRef.current[approvalData.name] = approvalData.rarUid;
       } else {
         // A token-less replacement read invalidates the cached binding — a
         // later decision must take the missing-binding refresh path, never
@@ -1663,8 +1665,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // receives the card's name, which is the name this read returned.
       approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
       // The token binds the content THIS refresh read — and the SAME
-      // read's DTO uid (the read-bound primary).
-      approvalTokenRoundUidRef.current[approvalData.name] = approvalData.rarUid;
+      // read's DTO uid. ABSTAINS on a uid-less read, same rule as the
+      // latest-read ref and the status path (an erased identity would
+      // fail comparison (a) forever).
+      if (approvalData.rarUid !== undefined) approvalTokenRoundUidRef.current[approvalData.name] = approvalData.rarUid;
       return true;
     },
     [setSideCardApproval, setApprovalAccessRevoked, setApprovalDenied, setSideCardStale, setMessages, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution, sideCardApproval, statusMetadata],
@@ -1795,7 +1799,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // token would leave dispatchedUid undefined against a defined
         // latest-read uid — comparison (a) would then fail every round and
         // a legitimate current-round response would never stamp).
-        approvalTokenRoundUidRef.current[rarName] = card.rarUid;
+        // ABSTAINS on a uid-less card, same rule as every other uid write
+        // (an erased identity must not replace the last-known one).
+        if (card.rarUid !== undefined) approvalTokenRoundUidRef.current[rarName] = card.rarUid;
       }
       const reviewToken = approvalReviewTokensRef.current[rarName];
       if (!reviewToken?.trim()) {
@@ -1808,9 +1814,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // stays decidable (return false). Note the refresh READ still
         // re-keyed the transcript's marker (its uid/resolution stamp is a
         // read-landing fact, not a dispatch fact) — false remains the
-        // right tristate: the BINDING was not obtained, the card content
-        // was not replaced, and a `true` here would promise a re-read card
-        // the operator never saw.
+        // right tristate: the BINDING was not obtained, and a `true` here
+        // would promise a re-read card the operator can decide on — the
+        // unbound landing replaced the card CONTENT but gave it no
+        // binding; the notice directs the retry that obtains one.
         if (!stillSameInvestigation()) return false;
         // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
         // R2, re-keyed): see refreshBaselineUid — the shared rule keeps the
@@ -2159,7 +2166,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       if (roundCurrent) clearRecoveredApprovalNotice(rarName, out.sameInvestigation);
       // The ACCEPTANCE signal is round-guarded too — `false` releases the
       // card's `submitted` latch on a stale round's success. The remount
-      // key already makes this defense-in-depth: a round bump REMOUNTS the
+      // key already makes this defense-in-depth: a uid change REMOUNTS the
       // card (the old instance unmounts with its latch), so the false
       // release lands on a dead instance as a no-op — but the signal stays
       // truthful (a stale success must not read as "recorded for the
