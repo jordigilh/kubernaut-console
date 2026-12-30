@@ -819,4 +819,82 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError.mock.calls[0][0]).toBeInstanceOf(Error);
   });
+
+  // #509 work item 3: an unset overallPhase is server-reachable (the backend
+  // passes string(rr.Status.OverallPhase) through with no omitempty on the
+  // SSE wire type; a brand-new RR pre-first-reconcile emits phase:"" and the
+  // OAS deliberately declined minLength). The frame is skipped — never a
+  // false-fatal on subscribe-to-brand-new-RR.
+  it("UT-CONSOLE-STATUS-051: a status/update with phase:\"\" is skipped and the stream continues", async () => {
+    const phases: string[] = [];
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "", timestamp: "t1", final: false, metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Analyzing", timestamp: "t2", final: false, metadata: {} } }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: (p) => phases.push(p), onError, maxRetries: 0 });
+
+    expect(phases).toEqual(["Analyzing"]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  // Ordering pin (#509 decision 3): the empty-phase skip runs BEFORE the
+  // final/terminal check — phase:"" with final:true is contradictory server
+  // output (the backend derives final from IsTerminalPhase, false for "")
+  // and is skipped whole, never dispatched as a terminal.
+  it("UT-CONSOLE-STATUS-052: a status/update with phase:\"\" AND final:true is skipped whole, never terminal", async () => {
+    const onPhaseChange = vi.fn();
+    const onTerminal = vi.fn();
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "", timestamp: "t1", final: true, metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, onTerminal, maxRetries: 0 });
+
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onTerminal).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  // Closing-lane narrowing (#509 decision 3): a malformed close is never a
+  // trusted reconnect signal — non-boolean reconnect fails narrowing, the
+  // frame is skipped, and no resubscription fires on its account.
+  it("UT-CONSOLE-STATUS-053: a status/closing with malformed params is skipped without retrying", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "token_expiry", reconnect: "yes" } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ])
+    );
+    const onClosing = vi.fn();
+    const onReconnecting = vi.fn();
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError: vi.fn(), onClosing, onReconnecting, maxRetries: 3 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onClosing).toHaveBeenCalledTimes(1);
+    expect(onClosing).toHaveBeenCalledWith("done");
+    expect(onReconnecting).not.toHaveBeenCalled();
+  });
+
+  // #509 work item 1: the builder is typed against the generated
+  // StatusSubscribeRequest (compile-truth rides tsc -b); the behavioral half
+  // pins the ratified envelope bytes.
+  it("UT-CONSOLE-STATUS-054: buildStatusSubscribeRequest emits the ratified StatusSubscribeRequest envelope", async () => {
+    const req = buildStatusSubscribeRequest("rr-abc-123");
+    expect(req).toEqual({
+      jsonrpc: "2.0",
+      id: expect.any(String),
+      method: "status/subscribe",
+      params: { rr_id: "rr-abc-123" },
+    });
+  });
 });
