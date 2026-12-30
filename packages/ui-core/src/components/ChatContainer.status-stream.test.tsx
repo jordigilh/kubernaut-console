@@ -3348,9 +3348,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     // From here the refresh's re-read REJECTS (transport failure): the
     // refresh returns plain false — nothing landed, no writes. Scoped to
-    // the READ tool only: an erroneous kubernaut_approve dispatch hits
-    // THIS override's loud unexpected-tool throw (the harness's own
-    // diagnostic was replaced), pinning zero dispatches.
+    // the READ tool; an erroneous kubernaut_approve dispatch would be
+    // swallowed by the component's catch, so the ZERO-DISPATCH assertion
+    // below is the loud pin.
     mockCallMcpTool.mockImplementation(async (toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") throw new Error(`transport failure: ${toolName}`);
       throw new Error(`unexpected tool dispatch in the transport-failure cell: ${toolName}`);
