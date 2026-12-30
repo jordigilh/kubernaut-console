@@ -1559,6 +1559,8 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     // The saved transcript (the most recent saved conversation referencing the case).
     expect(await screen.findByText(/investigate the crashloop/)).toBeVisible();
     expect(screen.getByText(/summary for rr-1/)).toBeVisible();
+    // A marker-less restore renders NO incomplete note (CC6.1: no false note).
+    expect(screen.queryByText(/Recorded progress incomplete/)).toBeNull();
     // The read-only composer: DISABLED, DISTINCTLY labeled (never colliding
     // with the live composer's "Type your message").
     const composer = screen.getByLabelText("Conversation history — read-only");
@@ -1569,6 +1571,36 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     expect(screen.queryByRole("button", { name: /open investigation in panel/i })).toBeNull();
     // The transcript region is NOT a second role="log" (rule 7).
     expect(document.querySelectorAll('[role="log"]').length).toBe(0);
+  });
+
+  it("a restored transcript carrying the honesty marker renders the standing incomplete note (AU-2/AU-3/CC6.1)", async () => {
+    // The drawer's stored marker (a save-time or read-time keyed eviction,
+    // or a resync gap) must reach the read-only pane — the restored
+    // transcript never renders evicted keyed content as complete history.
+    const conversationId = "99999999-9999-4999-8999-999999999999";
+    const derived = await deriveChatHistoryKeys(HISTORY_SCOPE, conversationId);
+    localStorage.setItem(derived!.snapshot, JSON.stringify({
+      version: 1,
+      conversationId,
+      savedAt: Date.now() - 1000,
+      messages: [
+        { id: "m1", role: "user", text: "investigate the crashloop", timestamp: 1 },
+        { id: "m-0", role: "agent", text: "summary for rr-1", timestamp: 2, rrId: "rr-1" },
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+      historyIncomplete: true,
+    }));
+    render(
+      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
+        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+        </InvestigationChatHostProvider>
+      </ChatSurfaceContext.Provider>,
+    );
+    expect(await screen.findByText(/investigate the crashloop/)).toBeVisible();
+    // The standing note — the same honesty contract the chat surface renders.
+    expect(await screen.findByText(/Recorded progress incomplete/)).toBeVisible();
+    expect(screen.getByText(/some earlier progress since this conversation was last viewed is not shown/)).toBeVisible();
   });
 
   it("a terminal case with NO saved history renders the honest no-history note (CC6.1)", async () => {
