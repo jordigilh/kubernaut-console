@@ -936,6 +936,9 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("test"); });
 
+    // The dispatch survived (a TypeError would have surfaced the
+    // error banner) — the abstain alone dropped the update.
+    expect(result.current.error).toBeNull();
     expect(lastAgent(result)?.verificationSteps).toBeUndefined();
 
     mockStream(({ onEvent, onComplete }) => {
@@ -947,6 +950,7 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     const { result: result2 } = renderHook(() => useTestChat());
     await act(async () => { await result2.current.sendMessage("test"); });
 
+    expect(result2.current.error).toBeNull();
     expect(lastAgent(result2)?.verificationSteps).toBeUndefined();
 
     mockStream(({ onEvent, onComplete }) => {
@@ -958,6 +962,7 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     const { result: result3 } = renderHook(() => useTestChat());
     await act(async () => { await result3.current.sendMessage("test"); });
 
+    expect(result3.current.error).toBeNull();
     expect(lastAgent(result3)?.verificationSteps).toBeUndefined();
 
     // An inherited-key near-miss: "toString" resolves on the prototype
@@ -971,6 +976,7 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     const { result: result3b } = renderHook(() => useTestChat());
     await act(async () => { await result3b.current.sendMessage("test"); });
 
+    expect(result3b.current.error).toBeNull();
     expect(lastAgent(result3b)?.verificationSteps).toBeUndefined();
 
     mockStream(({ onEvent, onComplete }) => {
@@ -982,6 +988,7 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     const { result: result4 } = renderHook(() => useTestChat());
     await act(async () => { await result4.current.sendMessage("test"); });
 
+    expect(result4.current.error).toBeNull();
     const steps = lastAgent(result4)?.verificationSteps ?? [];
     expect(steps[0]?.step).toBe("alert_check");
     expect(steps[0]?.status).toBe("in_progress");
