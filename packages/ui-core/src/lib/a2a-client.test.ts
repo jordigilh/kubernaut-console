@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { streamA2A, buildStreamRequest, isJsonRpcResponse } from "./a2a-client";
+import { WIRE_ERROR_FALLBACK } from "./wire-string";
 import type { A2AEvent } from "./a2a-types";
 
 describe("isJsonRpcResponse", () => {
@@ -788,5 +789,191 @@ describe("streamA2A", () => {
     expect(onAuthenticationRequired).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
     expect(onComplete).not.toHaveBeenCalled();
+  });
+});
+
+// Contract: the error detail feeds the auth/transient probes — a
+// non-string abstains to "", a valid string passes verbatim (ASVS V5.1).
+describe("streamA2A error-detail wire string (#497)", () => {
+  // No vi.spyOn/vi.mock in this block — fetchFn is injected per test, so
+  // no restore hooks are needed (nothing is monkey-patched).
+
+  it("UT-CONSOLE-497-005a: a valid-string data.error detail drives the auth fence when the envelope message is empty", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "", data: { error: "authentication required" } },
+    })]));
+    await streamA2A(buildStreamRequest("gate"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-497-005b: a truthy non-string data.error abstains — the msg-driven fence still fires, no coercion joins the probe", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "unauthorized", data: { error: { bad: 1 } } },
+    })]));
+    await streamA2A(buildStreamRequest("gate"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-497-005c: a non-string detail with non-auth vocabulary stays fatal without the fence", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const onComplete = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "quota exceeded", data: { error: { bad: 1 } } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-quota"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-497-005d: a truthy non-string detail whose coercion WOULD match the transient probe abstains (classified fatal, never interrupted)", async () => {
+    // Discriminating vs the pre-fix coercing cast: an ARRAY detail
+    // template-coerces to "execution in progress", which matched the
+    // transient regex pre-fix; the abstain spelling keeps the frame
+    // fatal (streamA2A hard-locks maxRetries = 0 — a transient verdict
+    // fires onStreamInterrupted and returns, never a retry loop).
+    const onStreamInterrupted = vi.fn();
+    const onError = vi.fn();
+    const onComplete = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "task", data: { error: ["execution in progress"] } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-transient"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onStreamInterrupted,
+    });
+    expect(onStreamInterrupted).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("UT-CONSOLE-497-005h: an empty-string data.error detail abstains like a non-string (the boundary arm)", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const onComplete = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "quota exceeded", data: { error: "" } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-empty-detail"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("UT-CONSOLE-497-005i: a present-but-non-record data field abstains the detail (the isRecord rejected shape)", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const onComplete = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "quota exceeded", data: "oops" },
+    })]));
+    await streamA2A(buildStreamRequest("gate-data-nonrecord"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("UT-CONSOLE-497-005f: a VALID string detail matching the transient probe still classifies transient (pass-through control)", async () => {
+    // The abstain must not over-reach: a genuine string detail keeps
+    // feeding the probe verbatim — onStreamInterrupted fires (maxRetries
+    // is hard-locked to 0, so a transient verdict interrupts, never loops).
+    const onStreamInterrupted = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "task", data: { error: "execution in progress" } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-transient-valid"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onStreamInterrupted,
+    });
+    expect(onStreamInterrupted).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-497-005j: a valid non-empty envelope message passes through to the surfaced Error verbatim", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const onComplete = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "the workflow failed mid-flight" },
+    })]));
+    await streamA2A(buildStreamRequest("gate-msg-passthrough"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toBe("the workflow failed mid-flight");
+  });
+
+  it("UT-CONSOLE-497-005k: a split-phrase transient classification is pinned (separator parity with the auth probe)", async () => {
+    // The transient probe reads `${msg} ${detail}` — the SAME separator
+    // spelling the auth probe has always used. A server splitting
+    // 'execution in progress' across the two envelope fields classifies
+    // transient; the pin prevents silent drift back to concat.
+    const onStreamInterrupted = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "executionin", data: { error: "progress" } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-split-phrase"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onStreamInterrupted,
+    });
+    expect(onStreamInterrupted).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-497-005e: a truthy non-string error message abstains — the fatal Error carries the standing fallback, no fence", async () => {
+    // Pre-fix the message object template-coerced into the probe strings;
+    // the abstain spelling surfaces the wire error fallback (the
+    // malformed-envelope path surfaces its own distinct message).
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: { bad: 1 } },
+    })]));
+    await streamA2A(buildStreamRequest("gate-msg"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete: vi.fn(), onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toBe(WIRE_ERROR_FALLBACK);
+  });
+
+  it("UT-CONSOLE-497-005g: an empty-string message abstains to the same fallback (the boundary arm of 005e)", async () => {
+    const onAuthenticationRequired = vi.fn();
+    const onError = vi.fn();
+    const onComplete = vi.fn();
+    const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: -32001, message: "" },
+    })]));
+    await streamA2A(buildStreamRequest("gate-msg-empty"), {
+      fetchFn, onEvent: vi.fn(), onError, onComplete, onAuthenticationRequired,
+    });
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toBe(WIRE_ERROR_FALLBACK);
   });
 });
