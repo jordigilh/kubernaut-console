@@ -372,7 +372,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                           type="button"
                           className="kn-btn kn-btn--warning kn-btn--block"
                           onClick={() => {
-                            if (selectBlockedRef.current) return;
+                            // Confirm-state invariant: the button renders only while the
+                            // confirm state matches this card — the guard keeps the narrowing
+                            // explicit for the dispatch below.
+                            if (selectBlockedRef.current || !confirmingId) return;
                             setRuledOutCountdown(null);
                             setExecuted(true);
                             onExecuteRef.current?.(confirmingId);
