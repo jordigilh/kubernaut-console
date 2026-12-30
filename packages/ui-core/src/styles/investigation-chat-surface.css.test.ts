@@ -52,4 +52,13 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
     expect(css).toMatch(/prefers-reduced-motion: reduce\)[\s\S]*?transition: none/);
   });
+
+  it("pads the #510 incomplete-history note and restores its body's UA defaults under the transcript region", () => {
+    // The pane carries its own scoped copy of the chat root's ResyncNote
+    // padding (the .kn-chat-scoped rule never matches here), and the p
+    // override undoes the transcript's margin-0/pre-wrap capture so the
+    // note body renders with the same UA defaults the chat surface gets.
+    expect(css).toMatch(/\.kn-inv-history-transcript \.kn-restored-notice \{\s*padding: 0\.5rem 1rem;\s*\}/);
+    expect(css).toMatch(/\.kn-inv-history-transcript \.kn-restored-notice p \{\s*margin: 1em 0;\s*white-space: normal;\s*word-break: normal;\s*\}/);
+  });
 });

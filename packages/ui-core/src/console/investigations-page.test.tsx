@@ -23,7 +23,7 @@ import { InvestigationChatHostProvider, useInvestigationChatHost } from "../comp
 import { chatContainerPresenter } from "../components/chat-surface-chat-container-wiring";
 import { InvestigationRouteBridgeProvider, useInvestigationRouteBridgeState, type InvestigationRouteBridge, type PendingWorkspaceOpen } from "../components/chat-surface-route-bridge";
 import { consoleScreenRenderers } from "./screen-renderers";
-import { deriveChatHistoryKeys, deriveChatHistoryScopeKeys, writeSessionFenceStrict, type ChatHistoryScope } from "../lib/chat-history-store";
+import { CHAT_HISTORY_MAX_MESSAGES, deriveChatHistoryKeys, deriveChatHistoryScopeKeys, writeSessionFenceStrict, type ChatHistoryScope } from "../lib/chat-history-store";
 import type { ChatConversationIdentity, ChatSurfacePhase, ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "../components/chat-surface";
 
 const listRoute: ConsoleRoute = { screenId: "investigations.list", params: {}, query: {} };
@@ -1519,6 +1519,11 @@ describe("UT-CONSOLE-389-02: the workspace read settles the pending intent (plan
 
 describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.4)", () => {
   const HISTORY_SCOPE: ChatHistoryScope = { source: "https://af", principal: "issuer|subject", session: "session-1" };
+  // The owner partition's scope (standalone backendUrl "" — a DIFFERENT
+  // partition because key derivation hashes the literal source).
+  const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
+  const OLDER_CONV = "66666666-6666-4666-8666-666666666666";
+  const NEWER_CONV = "55555555-5555-4555-8555-555555555555";
 
   const seedHistoryDrawer = async (rrIds: string[], extra: Record<string, unknown> = {}) => {
     const conversationId = "99999999-9999-4999-8999-999999999999";
@@ -1614,9 +1619,8 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     // winner — an owner-partition-always, first-partition, or
     // OR-across-candidates implementation would surface the older
     // drawer's note over the winner's honest marker-less restore.
-    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
-    await seedDrawerFor(OWNER_SCOPE, "66666666-6666-4666-8666-666666666666", 2_000, "older marked summary for rr-1", true);
-    await seedDrawerFor(HISTORY_SCOPE, "55555555-5555-4555-8555-555555555555", 1_000, "newer clean summary for rr-1", false);
+    await seedDrawerFor(OWNER_SCOPE, OLDER_CONV, 2_000, "older marked summary for rr-1", true);
+    await seedDrawerFor(HISTORY_SCOPE, NEWER_CONV, 1_000, "newer clean summary for rr-1", false);
     renderTerminalHistory({ ...surfaceValue("ready"), historyScope: OWNER_SCOPE });
     expect(await screen.findByText(/newer clean summary for rr-1/)).toBeVisible();
     expect(screen.queryByText(/older marked summary for rr-1/)).toBeNull();
@@ -1624,13 +1628,38 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
   });
 
   it("the reverse cross-partition rank: a newer marked drawer wins and its note renders (AU-2/AU-3)", async () => {
-    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
-    await seedDrawerFor(OWNER_SCOPE, "66666666-6666-4666-8666-666666666666", 1_000, "newer marked summary for rr-1", true);
-    await seedDrawerFor(HISTORY_SCOPE, "55555555-5555-4555-8555-555555555555", 2_000, "older clean summary for rr-1", false);
+    await seedDrawerFor(OWNER_SCOPE, NEWER_CONV, 1_000, "newer marked summary for rr-1", true);
+    await seedDrawerFor(HISTORY_SCOPE, OLDER_CONV, 2_000, "older clean summary for rr-1", false);
     renderTerminalHistory({ ...surfaceValue("ready"), historyScope: OWNER_SCOPE });
     expect(await screen.findByText(/newer marked summary for rr-1/)).toBeVisible();
     expect(screen.queryByText(/older clean summary for rr-1/)).toBeNull();
     expect(await screen.findByText(/Recorded progress incomplete/)).toBeVisible(); // the winner's own marker reaches the pane
+  });
+
+  it("a READ-SIDE keyed loss marks the pane too — the projected marker (stored OR trim loss), never the stored bytes alone (AU-2/AU-3)", async () => {
+    // The over-cap legacy shape (save() can never write it): the
+    // projection's capTrimKeyedLoss sets restored.historyIncomplete while
+    // the raw bytes carry NO stored marker — a pane reading
+    // storedHistoryIncomplete instead of the projected marker would render
+    // no note. The rrId rides a RETAINED message so the discovery match
+    // survives the trim.
+    const conv = "77777777-7777-4777-8777-777777777777";
+    const derived = await deriveChatHistoryKeys(HISTORY_SCOPE, conv);
+    localStorage.setItem(derived!.snapshot, JSON.stringify({
+      version: 1, conversationId: conv, savedAt: Date.now() - 1_000,
+      messages: [
+        { id: "ro", role: "agent", text: "t", timestamp: 1, serverMessageId: "mid-ro", serverTime: "2026-12-21T09:00:00Z" },
+        { id: "ra", role: "agent", text: "t", timestamp: 2, serverMessageId: "mid-ra", serverTime: "2026-12-21T11:00:00Z" },
+        ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 1 }, (_, i) => ({ id: `rk-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i, ...(i === CHAT_HISTORY_MAX_MESSAGES - 2 ? { rrId: "rr-1", text: "retained summary for rr-1" } : {}) })),
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
+      stitchingProvenance: "bridge",
+    }));
+    renderTerminalHistory();
+    expect(await screen.findByText(/retained summary for rr-1/)).toBeVisible();
+    expect(await screen.findByText(/Recorded progress incomplete/)).toBeVisible(); // the read-side loss reaches the pane
+    // The evicted keyed pair is absent from the rendered window.
+    expect(screen.queryByText(/mid-ro/)).toBeNull();
   });
 
   it("a terminal case with NO saved history renders the honest no-history note (CC6.1)", async () => {
