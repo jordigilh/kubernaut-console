@@ -868,7 +868,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // flushes carry the successor drawer's state — while the rekey's
   // successor initialization save still passes the reset values
   // explicitly: the successor never inherits predecessor protection.
-  const historyIncompleteSeedRef = useRef<boolean>(restored?.historyIncomplete === true);
+  // #510: the marker seed reads the STORE's persisted gap state — the
+  // carry's own source — not the projected view: a read-side count-trim
+  // keyed loss (restored true over marker-less legacy bytes) is then dirty
+  // at mount and the first save persists it, mirroring the fresh-owner
+  // rule; when stored and restored agree the seed equals the old value and
+  // the omit-carry semantics are unchanged.
+  const historyIncompleteSeedRef = useRef<boolean>(restored ? history!.store.readPersistedGapState().historyIncomplete : false);
   const cappedGapFloorSeedRef = useRef<string | null>(restored?.cappedGapFloor ?? null);
   // The recoverable-gap checkpoint: the earliest time among the tail events
   // the eviction guard's cap withheld. The ref is the synchronous authority

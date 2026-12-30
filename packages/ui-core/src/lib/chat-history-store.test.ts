@@ -4081,6 +4081,100 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
 
+  // ─── #510: the READ-side count-cap trims (legacy/foreign/tampered
+  // snapshots only — save() pre-trims, so the only honest construction is a
+  // raw seeded snapshot; AU-2/AU-3: the restored view never claims
+  // completeness it lost; CC6.1: the incomplete note is the honest
+  // rendering). ──
+
+  /** Seeds a legacy oversized snapshot straight into storage — the shape
+   * save() can never write (#493 pre-trims), so every #510 cell reaches the
+   * read-side trim through the same raw-bytes path a legacy/foreign/tampered
+   * store would present. The bridge stamp rides along whenever the shape
+   * carries keyed messages (the #402 cross-check rejects keyed-but-
+   * unstamped as tampered). */
+  const seedLegacySnapshot = (messages: ChatMessage[], extra: Record<string, unknown> = {}) => {
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_TRIM, savedAt: now,
+      messages, draft: "", phase: null, interruptedAtSave: false,
+      ...(messages.some((m) => m.serverMessageId !== undefined) ? { stitchingProvenance: "bridge" as const } : {}),
+      ...extra,
+    }));
+  };
+
+  it("UT-CONSOLE-510-001: a read-side count-cap keyed drop marks the restored view and writes nothing", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 201 messages with TWO complete pairs (ascending serverTime): excess=1
+    // and the keyed-first sweep drops the OLDEST pair — keyed content buried
+    // below the surviving floor anchor, rendered until now as complete
+    // history (the AU-2/AU-3 gap #493 closed at the save side).
+    const keyedOldest = message({ id: "rc-oldest", timestamp: 1, serverMessageId: "mid-rc-oldest", serverTime: "2026-12-21T09:00:00Z" });
+    const keyedAnchor = message({ id: "rc-anchor", timestamp: 2, serverMessageId: "mid-rc-anchor", serverTime: "2026-12-21T11:00:00Z" });
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `rc-k-${i}`, timestamp: 10 + i }));
+    seedLegacySnapshot([keyedOldest, keyedAnchor, ...keyless]);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true);
+    expect(restored!.messages.some((m) => m.id === "rc-oldest")).toBe(false);
+    expect(restored!.messages.some((m) => m.id === "rc-anchor")).toBe(true);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    // Presentation-only: load() wrote nothing — the legacy bytes keep their
+    // (absent) marker; persistence is the hook seed's job (UT-510-006).
+    expect(readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!).historyIncomplete).toBeUndefined();
+    expect(readRawSnapshot<{ messages: unknown[] }>(storage, keys!).messages.length).toBe(201);
+  });
+
+  it("UT-CONSOLE-510-002: a keyless-only read-side eviction never marks (the browser-only protection)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = Array.from({ length: 201 }, (_, i) => message({ id: `rc-kl-${i}`, timestamp: i + 1 }));
+    seedLegacySnapshot(keyless);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBeUndefined();
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-510-003: a stored marker survives a keyless-only read-side trim (the OR never loses the stored value)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = Array.from({ length: 201 }, (_, i) => message({ id: `rc-so-${i}`, timestamp: i + 1 }));
+    seedLegacySnapshot(keyless, { historyIncomplete: true });
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true);
+  });
+
+  it("UT-CONSOLE-510-004: the anchor exemption holds on the read side — a cap+1 whose only keyed pair is the floor anchor never marks", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 201 messages with ONE complete pair at the OLDEST position: the pair is
+    // the floor anchor, exempt from both sweeps — the trim drops keyless
+    // only, so no keyed loss, no marker (CC6.1: no false incomplete note).
+    const keyedAnchor = message({ id: "rc-a1", timestamp: 1, serverMessageId: "mid-rc-a1", serverTime: "2026-12-21T09:00:00Z" });
+    const keyless = Array.from({ length: 200 }, (_, i) => message({ id: `rc-ak-${i}`, timestamp: 10 + i }));
+    seedLegacySnapshot([keyedAnchor, ...keyless]);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBeUndefined();
+    expect(restored!.messages.some((m) => m.id === "rc-a1")).toBe(true);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-510-005: readChatHistoryDrawer projects the same marker — both restore paths mark identically, bytes intact", () => {
+    // The #389 non-destructive reader shares projectStoredSnapshot; the
+    // marker must not diverge between load() and the reader (the discovery
+    // restore path routes through this reader, not load()).
+    const keyedOldest = message({ id: "rc-r-oldest", timestamp: 1, serverMessageId: "mid-rc-r-oldest", serverTime: "2026-12-21T09:00:00Z" });
+    const keyedAnchor = message({ id: "rc-r-anchor", timestamp: 2, serverMessageId: "mid-rc-r-anchor", serverTime: "2026-12-21T11:00:00Z" });
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `rc-r-k-${i}`, timestamp: 10 + i }));
+    seedLegacySnapshot([keyedOldest, keyedAnchor, ...keyless]);
+    const result = readChatHistoryDrawer(storage, keys, now);
+    expect(result.outcome).toBe("restored");
+    if (result.outcome !== "restored") return;
+    expect(result.restored.historyIncomplete).toBe(true);
+    expect(result.restored.messages.some((m) => m.id === "rc-r-oldest")).toBe(false);
+    // Non-destructive: the raw bytes are untouched (no marker persisted).
+    expect(readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!).historyIncomplete).toBeUndefined();
+  });
+
   it("UT-CONSOLE-466-005: the capped-gap checkpoint round-trips — set, carry, explicit clear, wrong-typed sanitize", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const content = [message({})];

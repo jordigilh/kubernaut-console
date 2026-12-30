@@ -1396,6 +1396,7 @@ it("IT-CONSOLE-466-009: the capped-gap checkpoint — the finding's own shape: c
   if (!keys9) throw new Error("key derivation unavailable in test environment");
   const stamped = JSON.parse(String(localStorage.getItem(keys9.snapshot))) as { messages: Array<Record<string, unknown>> };
   stamped.messages.push({ id: "m-live-11", role: "agent", text: "live stamped turn", timestamp: 999, serverMessageId: "mid-live-11", serverTime: "2026-12-21T11:00:00Z" });
+  stamped.messages.shift(); // stay at cap: an over-cap hand-push trips the #510 read-side trim marker and would mask this cell's convert discriminator
   localStorage.setItem(keys9.snapshot, JSON.stringify(stamped));
   fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
@@ -1426,6 +1427,7 @@ it("IT-CONSOLE-466-009b: a stamp between the OLD FLOOR and the fetched boundary 
   if (!keys9b) throw new Error("key derivation unavailable in test environment");
   const stamped = JSON.parse(String(localStorage.getItem(keys9b.snapshot))) as { messages: Array<Record<string, unknown>> };
   stamped.messages.push({ id: "m-live-0930", role: "agent", text: "inside the gap stamp", timestamp: 998, serverMessageId: "mid-live-0930", serverTime: "2026-12-21T09:30:00Z" });
+  stamped.messages.shift(); // stay at cap: an over-cap hand-push trips the #510 read-side trim marker and would mask this cell's convert discriminator
   localStorage.setItem(keys9b.snapshot, JSON.stringify(stamped));
   fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
@@ -1462,6 +1464,7 @@ it("IT-CONSOLE-466-009e: a COMPLETED walk's capped exit keeps the EXACT fetched 
   if (!keys9e) throw new Error("key derivation unavailable in test environment");
   const stamped = JSON.parse(String(localStorage.getItem(keys9e.snapshot))) as { messages: Array<Record<string, unknown>> };
   stamped.messages.push({ id: "m-exact-0930", role: "agent", text: "exact inside stamp", timestamp: 998, serverMessageId: "mid-exact-0930", serverTime: "2026-12-21T09:30:00Z" });
+  stamped.messages.shift(); // stay at cap: an over-cap hand-push trips the #510 read-side trim marker and would mask this cell's convert discriminator
   localStorage.setItem(keys9e.snapshot, JSON.stringify(stamped));
   fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
@@ -1477,6 +1480,7 @@ it("IT-CONSOLE-466-009e: a COMPLETED walk's capped exit keeps the EXACT fetched 
   second.unmount();
   const stampedLate = JSON.parse(String(localStorage.getItem(keys9e.snapshot))) as { messages: Array<Record<string, unknown>> };
   stampedLate.messages.push({ id: "m-exact-1100", role: "agent", text: "late live stamp", timestamp: 1000, serverMessageId: "mid-exact-1100", serverTime: "2026-12-21T11:00:00Z" });
+  stampedLate.messages.shift(); // stay at cap: an over-cap hand-push trips the #510 read-side trim marker and would mask this cell's convert discriminator
   localStorage.setItem(keys9e.snapshot, JSON.stringify(stampedLate));
   fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));
@@ -1698,6 +1702,7 @@ it("IT-CONSOLE-466-009d: a stamp strictly INSIDE the withheld span converts — 
   if (!keys9d) throw new Error("key derivation unavailable in test environment");
   const stamped = JSON.parse(String(localStorage.getItem(keys9d.snapshot))) as { messages: Array<Record<string, unknown>> };
   stamped.messages.push({ id: "m-inspan", role: "agent", text: "inside the span stamp", timestamp: 999, serverMessageId: "mid-inspan", serverTime: "2026-12-21T10:00:10Z" });
+  stamped.messages.shift(); // stay at cap: an over-cap hand-push trips the #510 read-side trim marker and would mask this cell's convert discriminator
   localStorage.setItem(keys9d.snapshot, JSON.stringify(stamped));
   fetchMock.mockClear();
   fetchMock.mockImplementation(transcriptRouteStub(() => jsonResponse(apiPage({ state: "empty", completeness: "complete", events: [] }))));

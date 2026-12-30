@@ -326,9 +326,12 @@ export interface RestoredChatHistory {
    * Set when recorded progress was permanently lost: a truncated resync
    * that left a gap the floor can no longer reach, a save-time eviction of
    * a COMPLETE bridge pair (byte-trim or count-cap trim — store-atomic
-   * persist), or a capped gap a later floor passed (the checkpoint
-   * convert). The incomplete-history note renders from this across
-   * remounts, independent of the latest read's completeness.
+   * persist), a read-side count-cap trim of a legacy/foreign/tampered
+   * snapshot that evicted a COMPLETE pair (projection-derived — the stored
+   * bytes keep their own marker state; persistence rides the hook's
+   * seed-diff into the next save), or a capped gap a later floor passed
+   * (the checkpoint convert). The incomplete-history note renders from
+   * this across remounts, independent of the latest read's completeness.
    */
   historyIncomplete?: true;
   /**
@@ -1663,12 +1666,15 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     if (!projectRestoredMessage(message)) return null;
   }
   let restoredMessages = snapshot.messages;
+  let capTrimKeyedLoss = false;
   if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
-    // Same replayability preference as the save-side count trim. Read-side
-    // trims are marker-exempt BY INVARIANT — save() never writes
-    // >CHAT_HISTORY_MAX_MESSAGES, so this fires only on legacy/foreign/
-    // tampered snapshots.
-    restoredMessages = trimToCountCap(restoredMessages);
+    // Reachable only on legacy/foreign/tampered snapshots — save() never
+    // writes over the cap. #510: a keyed drop here is the same permanent
+    // burial the save-side count trim marks (#493) — pair-count the trim
+    // and OR the loss into the projected marker below.
+    const countTrimmed = trimToCountCap(restoredMessages);
+    capTrimKeyedLoss = countTrimmed !== restoredMessages && completePairCount(countTrimmed) < completePairCount(restoredMessages);
+    restoredMessages = countTrimmed;
   }
   const projected: HistorySnapshotMessage[] = [];
   for (const message of restoredMessages) {
@@ -1704,8 +1710,10 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
     // Presentation-only — a wrong-typed stored value drops the field
     // rather than rejecting the snapshot (unlike the stitching stamp, it
-    // decides no mode).
-    historyIncomplete: snapshot.historyIncomplete === true ? true : undefined,
+    // decides no mode). #510: ORs the read-side count-trim keyed loss
+    // (capTrimKeyedLoss above) with the stored marker — the restored view
+    // never claims completeness the trim removed.
+    historyIncomplete: snapshot.historyIncomplete === true || capTrimKeyedLoss ? true : undefined,
     cappedGapFloor: typeof snapshot.cappedGapFloor === "string" && (isValidRFC3339Timestamp(snapshot.cappedGapFloor) || snapshot.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED) ? snapshot.cappedGapFloor : undefined,
   };
 }
