@@ -104,9 +104,8 @@ export interface RCAData {
 
 export interface WorkflowOption {
   workflowId: string;
-  // Optional per the abstain contract (#503): a malformed or absent
-  // wire value abstains to undefined — the progressive schema never
-  // guaranteed these on every message.
+  // A malformed or absent wire value abstains to undefined — the
+  // progressive schema never guaranteed these on every message.
   name?: string;
   description?: string;
   risk?: string;
@@ -239,8 +238,8 @@ export type VerificationStepStatus = "in_progress" | "completed" | "failed";
 
 // The AF emitter's step vocabulary (pkg/apifrontend/tools/
 // verification_step.go + BR-KA-OBSERVABILITY-002; the A2A
-// status-update metadata is absent from the OAS — kubernaut#2971 —
-// so the emitter is the source of truth). Own-property membership
+// status-update metadata is absent from the AF OAS today, so
+// the emitter is the source of truth). Own-property membership
 // gate: a near-miss key never resolves an inherited value.
 const VERIFICATION_STEP_NAMES: Record<VerificationStepName, true> = {
   stabilization_elapsed: true,
@@ -465,7 +464,7 @@ export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try agai
 
 function parseDuration(value: unknown): number {
   // A truthy non-duration abstains to 0 (the standing invalid
-  // spelling) — value.match would throw on an object (#503).
+  // spelling) — value.match would throw on an object.
   if (typeof value !== "string" && typeof value !== "number") return 0;
   if (typeof value === "number") return value;
   const match = value.match(/^(\d+)(s|m|h)?$/);
@@ -1733,9 +1732,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           }
 
           if (Array.isArray(payload.options)) {
-            // Runtime normalization on top of the idealized #90 type:
-            // the wire is progressive, so every field still abstains
-            // on a malformed value.
+            // The wire is progressive: every field abstains on a
+            // malformed value even where the idealized type says
+            // otherwise.
             updates.workflowOptions = payload.options.map((o) => ({
               workflowId: o.workflow_id,
               name: asNullableString(o.name) ?? undefined,
@@ -1745,7 +1744,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               ruledOutReason: asNullableString(o.ruled_out_reason) ?? undefined,
               // Record-shape gate only (arrays excluded, the
               // a2a-status-client precedent); value typing is
-              // receipted as the DD's residual.
+              // unvalidated by design — render-only consumers.
               parameters: isRecord(o.parameters) && !Array.isArray(o.parameters)
                 ? (o.parameters as Record<string, string>)
                 : undefined,
@@ -1890,7 +1889,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         // Contract: every STRING field this block stamps is
         // asNullableString-normalized — typed ChatMessage fields never
         // carry an unvalidated value; stabilization_window abstains
-        // inside parseDuration (#503).
+        // inside parseDuration.
         const metaAlertName = asNullableString(event.metadata.alert_name);
         if (metaAlertName) rrUpdate.alertName = metaAlertName;
         const metaNamespace = asNullableString(event.metadata.namespace);
@@ -2235,7 +2234,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               ruledOutReason: asNullableString(o.ruled_out_reason) ?? undefined,
               // Record-shape gate only (arrays excluded, the
               // a2a-status-client precedent); value typing is
-              // receipted as the DD's residual.
+              // unvalidated by design — render-only consumers.
               parameters: isRecord(o.parameters) && !Array.isArray(o.parameters)
                 ? (o.parameters as Record<string, string>)
                 : undefined,

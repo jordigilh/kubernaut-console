@@ -78,8 +78,8 @@ describe("useChat", () => {
         kind: "status-update", taskId: "t1", contextId: "ctx",
         status: { state: "working" },
         metadata: {
-          // The emitter spells decay retries in_progress with retry_count
-          // (#1427 contract; "retrying" was a stale fixture value).
+          // The emitter spells decay retries in_progress with
+          // retry_count (the wire contract).
           type: "verification_step", step: "alert_check", step_status: "in_progress",
           detail: "alert manager slow to respond", elapsed_s: 12, retry_count: 2,
         },

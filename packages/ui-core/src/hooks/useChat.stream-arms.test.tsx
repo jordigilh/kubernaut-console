@@ -729,9 +729,9 @@ describe("useChat stream-event untrusted-metadata casts (#497)", () => {
   });
 });
 
-// Contract: the #497-deferred sibling casts abstain on malformed wire
-// payloads — typed ChatMessage/VerificationStep fields only ever carry
-// validated values, and parseDuration never throws on a truthy
+// Contract: malformed wire payload fields abstain — typed
+// ChatMessage/VerificationStep fields only ever carry validated
+// values, and parseDuration never throws on a truthy
 // non-duration (ASVS V5.1; the TypeError class kills the dispatch).
 describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
   beforeEach(() => {
@@ -968,7 +968,8 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
 
     expect(result.current.error).toBeNull();
     // parameters: 42 is genuinely non-record — abstains; a record with
-    // non-string VALUES passes the gate (the DD's receipted residual).
+    // non-string VALUES passes the gate (value typing is unvalidated
+    // by design — render-only consumers).
     const opt = lastAgent(result)?.workflowOptions?.[0];
     expect(opt?.name).toBeUndefined();
     expect(opt?.description).toBeUndefined();
