@@ -195,8 +195,8 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     policyEvaluation: asPolicyEvaluation(data.policyEvaluation) ?? asPolicyEvaluation(data.policy_evaluation),
     requiredBy: asDeadline(data.requiredBy) ?? asDeadline(data.required_by)
       ?? new Date(Date.now() + 300_000).toISOString(),
-    // #495 R2: the DTO's canonical wire spelling only (crd_tools.go json
-    // tags) — one key per value (owner naming directive); the camel reads
+    // The DTO's canonical wire spelling only (the backend DTO's json tags)
+    // — one key per value (the owner's naming directive); the camel reads
     // are gone. Normalized to camelCase HERE, the single boundary.
     reviewToken: asNullableString(data.review_token) ?? undefined,
     // Empty string is the CRD's stored "no decision" value; normalize THAT
@@ -205,9 +205,9 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     // VERBATIM: the consumer's pending branch keys on it (F1/F2 re-open).
     decision: asNullableString(data.decision) ?? undefined,
     decidedBy: asNullableString(data.decided_by) ?? undefined,
-    // #495 R1: the RAR instance UID — the approval-round identity, mapped
-    // once at this boundary from the DTO's snake spelling (crd_tools.go:337,
-    // omitempty — absent means the name-only fallback, never a wrong-state).
+    // The RAR instance UID — the approval-round identity, mapped
+    // once at this boundary from the DTO's snake spelling (omitempty —
+    // absent means the name-only fallback, never a wrong-state).
     rarUid: asNullableString(data.rar_uid) ?? undefined,
   };
 }

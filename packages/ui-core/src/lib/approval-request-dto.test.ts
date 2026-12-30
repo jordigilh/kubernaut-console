@@ -128,8 +128,9 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(mapped.decision).toBeUndefined();
     expect(mapped.decidedBy).toBeUndefined();
     // Valid strings pass verbatim; the "Pending" spelling survives (the
-    // consumer's pending branch keys on it). #495 R2: the DTO's canonical
-    // wire spelling is snake-only — one key per value; the camel reads are
+    // consumer's pending branch keys on it). The DTO's canonical wire
+    // spelling is snake-only — one key per value (the owner's naming
+    // directive); the camel reads are
     // GONE (their acceptance was re-baselined to UT-CONSOLE-495-002).
     const valid = toApprovalRequest({ review_token: "tok-1", decision: "Pending", decided_by: "alice" }, "rar-1");
     expect(valid.reviewToken).toBe("tok-1");
@@ -145,11 +146,12 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
   it("UT-CONSOLE-495-001 (RED, #495 R1): rar_uid maps once at the boundary to camelCase rarUid — absent (omitempty) and malformed spellings abstain to undefined, never a wrong-state", () => {
     // Control objectives: ASVS V5.1 (boundary normalization), AC-12/CC6.1
     // (the round identity keys the decision guard).
-    // The DTO's top-level snake spelling (crd_tools.go:337) is the ONLY
-    // key read — one key per value (owner naming directive, #495).
+    // The DTO's top-level snake spelling (the backend DTO's json tag) is the
+    // ONLY key read — one key per value (the owner's naming directive).
     expect(toApprovalRequest({ rar_uid: "uid-1" }, "rar-1").rarUid).toBe("uid-1");
     // Absent (a current backend omits the key via omitempty for a uid-less
-    // RAR — and a pre-#2955 backend never sends it): the name-only fallback.
+    // RAR — and a backend predating the field never sends it): the
+    // name-only fallback.
     expect(toApprovalRequest({ reason: "x" }, "rar-1").rarUid).toBeUndefined();
     // Malformed shapes normalize away — the guard never keys on garbage.
     expect(toApprovalRequest({ rar_uid: 123 }, "rar-1").rarUid).toBeUndefined();
