@@ -4046,6 +4046,25 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
 
+  it("UT-CONSOLE-493-005: an exactly-at-cap save never signals (the boundary the trim hinges on)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed: trimToCountCap returns
+    // the input unchanged (the `<=` early return) — no eviction, no
+    // signal, no marker. Pins the boundary an off-by-one (`>=`) trim or a
+    // keyed-count-only signal would cross (CC6.1: no false incomplete note).
+    const pairs = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => message({
+      id: `cc-b-${i}`,
+      timestamp: i + 1,
+      serverMessageId: `mid-cc-b-${i}`,
+      serverTime: `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
+    }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: pairs, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    const raw = readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!);
+    expect(raw.historyIncomplete).toBeUndefined();
+    expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
   it("UT-CONSOLE-466-005: the capped-gap checkpoint round-trips — set, carry, explicit clear, wrong-typed sanitize", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const content = [message({})];

@@ -1655,7 +1655,10 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
   }
   let restoredMessages = snapshot.messages;
   if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
-    // Same replayability preference as the save-side count trim.
+    // Same replayability preference as the save-side count trim. #493:
+    // read-side trims are marker-exempt BY INVARIANT — save() never writes
+    // >CHAT_HISTORY_MAX_MESSAGES, so this fires only on legacy/foreign/
+    // tampered snapshots; the load-side marker behavior is tracked in #510.
     restoredMessages = trimToCountCap(restoredMessages);
   }
   const projected: HistorySnapshotMessage[] = [];
@@ -2356,7 +2359,7 @@ export function createChatHistoryStore(options: {
     // class as the byte-trim evictions below — pair-count the trim so the
     // signal and the marker fire identically (store-atomic).
     const countTrimmed = trimToCountCap(input.messages);
-    const capTrimKeyedLoss = countTrimmed.filter(isCompleteBridgePair).length < input.messages.filter(isCompleteBridgePair).length;
+    const capTrimKeyedLoss = input.messages.length > CHAT_HISTORY_MAX_MESSAGES && countTrimmed.filter(isCompleteBridgePair).length < input.messages.filter(isCompleteBridgePair).length;
     let messages = countTrimmed.map(toSnapshotMessage);
     let draft = input.draft;
     // #340 M-6 (CodeRabbit final pass): the #167 automatic saves
