@@ -1,6 +1,6 @@
 // Business-level wiring tests for the #381 audit-reconstructed
 // execution-history dimension on the executions screens (kubernaut#2833 at
-// delivered at pin 008641737, now at pin 44c62c813).
+// delivered at pin 008641737, now at pin 51e97aaf).
 //
 // Control objectives: the two dimensions render separately qualified and
 // never merged (distinct headings, distinct evidence, distinct row action

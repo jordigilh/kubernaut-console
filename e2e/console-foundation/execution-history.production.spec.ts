@@ -1,7 +1,7 @@
 import { expect, test, type Route } from "@playwright/test";
 
 // Cross-stack validation for kubernaut-console #381 (kubernaut #2833 / PR
-// #2837, delivered at pin 008641737, now at pin 44c62c813): the real standalone app (production entrypoint,
+// #2837, delivered at pin 008641737, now at pin 51e97aaf): the real standalone app (production entrypoint,
 // real ConsoleApp routing, the ExecutionsPage live block AND the distinctly
 // qualified Reconstructed history section, the ExecutionHistoryDetailPage
 // route and the createExecutionHistoryRead wiring) against contract-shaped

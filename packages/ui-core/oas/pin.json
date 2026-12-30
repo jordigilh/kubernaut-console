@@ -1,10 +1,10 @@
 {
   "repo": "jordigilh/kubernaut",
   "path": "api/apifrontend/openapi/apifrontend-v1.yaml",
-  "commit": "44c62c8133cda105f92f476aa8fc0e8eb91a6df7",
-  "branch": "main (merge of PR #2879 — docs(oas): execution-history wording, Fixes kubernaut#2874 — on top of #2842's executionId-keyed query + row-qualified effectiveness scores, which landed after the #2837 pin)",
-  "upstream": "kubernaut PR #2879 merged 2026-12-18; description-only delta vs the previous pin (008641737): 77 lines inside description blocks — the execution-history list/detail route descriptions, the detail 200 response, ConsoleExecutionHistoryVerification, ConsoleExecutionHistoryDetail and the shared ConsoleExecutionEffectiveness now state that observed_at rides the envelope and that the effectiveness dimension carries the #2842 row-qualified score riding the DS reconstruction row (per-case missing_fields marker when absent); no schema, example, or response-shape changes (4135 -> 4152 lines).",
-  "fetched": "2026-12-19",
-  "spec_sha256": "1010643ef01139c8af043b231484e08b6510c4b5f33c232985302e4e00afb4a5",
+  "commit": "51e97aafed751ac48f76a1c5a9f0a6172e9f64f9",
+  "branch": "main (merge of PR #2974 — feat(AF): ratify the status/subscribe SSE frame contract in the OAS, closes kubernaut#2971 — the #509 ratification pin)",
+  "upstream": "kubernaut PR #2974 merged 2026-12-30; delta vs the previous pin (44c62c813): (1) the /a2a/status contract ratified — requestBody refs StatusSubscribeRequest (was JsonRpcRequest), the 200 text/event-stream media type is oneOf[StatusUpdateFrame, StatusClosingFrame] (was bare type: string), the 400 description names the four HTTP-level failure codes, and six new Status* schemas mirror the Go wire types; (2) carried deltas from other upstream merges between the pins — the message/send fresh-start/session-attachment descriptions (BR-SESS-020/026, kubernaut#2884), the new /api/v1/console/sessions/{sessionID}/events route with the SessionEvent*/SessionTranscriptPage/TranscriptCursor schemas, and prose de-referencing of issue numbers (4152 -> 4729 lines).",
+  "fetched": "2026-12-30",
+  "spec_sha256": "a600e37da1019019a134920ca0c36766152840c40a106af019475a7719389dd6",
   "openapi-typescript": "7.13.0"
 }

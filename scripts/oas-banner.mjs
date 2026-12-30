@@ -17,14 +17,14 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * known type-safety over-statements of openapi-typescript 7.13 are documented
  * here so no consumer trusts the generated type where the schema is looser:
  *
- * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 2871-2872): the
+ * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 3448-3449): the
  *    schema's \`not: { required: [workspace] }\` forbids a workspace record on
  *    withheld (unverified/missing) outcomes; openapi-typescript does not
  *    support the JSON-Schema \`not\` keyword, so the generated type still
  *    permits the combination. Runtime enforcement lives in
  *    investigations-read.ts: a withheld outcome carrying workspace data
  *    fails closed as unavailable (AC-6).
- * 2. BackendIncarnationConditional429 (yaml lines 1777-1779): the schema
+ * 2. BackendIncarnationConditional429 (yaml lines 2036-2038): the schema
  *    marks X-Kubernaut-Backend-Incarnation \`required: false\` (a
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
@@ -47,6 +47,17 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * semantics); no schema, example, or response-shape change, so the two
  * records above remain the complete list; their line citations were
  * re-anchored once more.
+ * Re-audit note (issue #509, pin 51e97aaf, 2026-12-30): the delta vs the
+ * previous pin adds the six Status* schemas (the ratified /a2a/status SSE
+ * frame contract, kubernaut#2974), the SessionEvent*/SessionTranscriptPage/
+ * TranscriptCursor schemas and the /api/v1/console/sessions/{sessionID}/events
+ * route, plus fresh-start description prose. All were audited against
+ * openapi-typescript 7.13 and introduce NO new over-statement — they use
+ * only constructs the existing contract already exercises (const — emitted
+ * as literal types; oneOf — emitted as unions, e.g. StatusSubscribeRequest's
+ * \`id?: string | number\`; additionalProperties open records; format). The
+ * two records above remain the complete list; their yaml line citations
+ * were re-anchored once more (3448-3449, 2036-2038).
  * Reassessment of both records is AUTOMATED (issue #317): oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift

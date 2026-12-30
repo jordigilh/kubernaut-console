@@ -31,8 +31,8 @@ const repoRoot = join(here, "../../../../../");
 const CURRENT_PIN = {
   repo: "jordigilh/kubernaut",
   path: "api/apifrontend/openapi/apifrontend-v1.yaml",
-  commit: "44c62c8133cda105f92f476aa8fc0e8eb91a6df7",
-  spec_sha256: "1010643ef01139c8af043b231484e08b6510c4b5f33c232985302e4e00afb4a5",
+  commit: "51e97aafed751ac48f76a1c5a9f0a6172e9f64f9",
+  spec_sha256: "a600e37da1019019a134920ca0c36766152840c40a106af019475a7719389dd6",
   "openapi-typescript": "7.13.0",
 };
 

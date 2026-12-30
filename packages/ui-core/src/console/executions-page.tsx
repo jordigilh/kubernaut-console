@@ -596,7 +596,7 @@ function Field({ label, value }: { label: string; value?: string }) {
 
 // ---------------------------------------------------------------------------
 // #381: the audit-reconstructed execution-history dimension (kubernaut#2833
-// delivered at pin 008641737, now at pin 44c62c813). A deliberately separate
+// delivered at pin 008641737, now at pin 51e97aaf). A deliberately separate
 // state machine from the live reads above: its own request identity,
 // epoch/generation, retry nonce and
 // not-live-ready gate, while sharing the module-wide signout fence so a
