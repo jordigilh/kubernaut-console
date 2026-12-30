@@ -3524,6 +3524,52 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
   });
 
+  // The mixed-emission abstain: a uid-LESS read landing between the
+  // token read and the response must NOT erase the last-known round
+  // identity (the ref write abstains, mirroring the marker stamp) — the
+  // current-round response still stamps. Pre-fix, the unconditional ref
+  // overwrite failed comparison (a) forever (a legitimate response never
+  // stamped).
+  it("UT-CONSOLE-495-006: a uid-less read between dispatch and response does not erase the round identity — the response still stamps", async () => {
+    const h = wireDtoUidHarness({
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : undefined),
+      holdApproveSuccess: true,
+      artifactsByTurn: { 1: [{ name: "rar-n", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Token round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The dispatch is HELD in flight (token-read uid-1).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // A UID-LESS read of the SAME round lands mid-flight (the mixed-
+    // emission window): the ref write abstains — the last-known identity
+    // (uid-1) stands.
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+
+    // The current-round response resolves: comparison (a) passes (the
+    // last-known uid, not an erased one) and the resolution STAMPS.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
   // G6 — the field-less backend trade window: the DTO carries no uid, the
   // re-arm boundary advanced, and the fresh round's SSE artifact was LOST
   // in transit. The owner-branch abstention KEEPS the stale SSE-minted uid

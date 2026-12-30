@@ -1207,7 +1207,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
     });
-    await waitFor(() => expect(screen.getByText(/was re-read but carried no binding\. Review the current card and decide again/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request was re-read but carried no binding\. Review the current card and decide again/i)).toBeInTheDocument());
     expect(approveCalls).toHaveLength(0);
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBeGreaterThan(readsBeforeClick);
 

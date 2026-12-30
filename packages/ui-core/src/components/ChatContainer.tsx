@@ -818,8 +818,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // inherits another RAR's uid). The identity owner is the NEWEST
       // name-matched marker everywhere — never the rrId-preferred index (a
       // same-RR multi-RAR lineage can put another RAR's marker there).
-      // Full ordering contract: DD R3, docs/tests/495.
-      approvalRoundUidRef.current[approvalData.name] = approvalData.rarUid;
+      // Full ordering contract: DD R3, docs/tests/495. The ref write
+      // ABSTAINS on a uid-less read for the same reason the marker stamp
+      // does: erasing a previously-learned identity would fail comparison
+      // (a) against a defined token-read uid forever (a legitimate
+      // response never stamps) — the last-known identity stands until a
+      // uid-ful read supersedes it.
+      if (approvalData.rarUid !== undefined) approvalRoundUidRef.current[approvalData.name] = approvalData.rarUid;
       setMessages((prev) => {
         // Converge onto the same message the SSE artifact stream would
         // update in place — never append a second marker
@@ -1608,7 +1613,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // check — the SAME ordering as the status path (freeze first), so
       // the two landing sites cannot diverge as either grows.
       freezeReadObservedResolution(approvalData.name);
-      approvalRoundUidRef.current[approvalData.name] = approvalData.rarUid;
+      // The refresh's ref write ABSTAINS on a uid-less read, same rule as
+      // the marker stamp and the status path (a uid-less read learned
+      // nothing; erasing the last-known identity would fail comparison (a)
+      // forever).
+      if (approvalData.rarUid !== undefined) approvalRoundUidRef.current[approvalData.name] = approvalData.rarUid;
       setMessages((prev) =>
         // Owner branch via the shared read-landing stamp (reKeyOwnerMarker).
         // The refresh NEVER re-homes: it updates only markers already owned
@@ -1622,12 +1631,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // status path's token-less landing contract), clears the
       // access-revoked notice and the denial latch (CR #9: an authorized
       // read restores access; the latch must not outlive the recovery),
-      // and marks the card current.
+      // and marks the card current. The latch clear carries the SET's own
+      // scoping guard: this refresh may serve a RETAINED prior-RAR card
+      // while the current RAR's pickup is pending — a cross-RAR read must
+      // not re-arm the current RAR's watchdog (the silent-miss class).
       setSideCardApproval((prev) =>
         prev === null || matchesRarName(prev.name, approvalData.name) || matchesRarName(prev.name, rarName) ? approvalData : prev,
       );
       setApprovalAccessRevoked(null);
-      setApprovalDenied(false);
+      const currentName = asNullableString(statusMetadata?.approval_request_name);
+      if (currentName !== null && matchesRarName(rarName, currentName)) setApprovalDenied(false);
       setSideCardStale(false);
       if (!approvalData.reviewToken) {
         // A read that observed no binding must not leave a stale token (or

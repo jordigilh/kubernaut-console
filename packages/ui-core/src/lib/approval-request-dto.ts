@@ -201,8 +201,13 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
       ?? new Date(Date.now() + 300_000).toISOString(),
     // The round-identity fields (reviewToken, decidedBy, rarUid) read the
     // DTO's canonical wire spelling ONLY (the backend DTO's json tags) —
-    // one key per value (the owner's naming directive). The other mapped
-    // fields above keep their standing camel/snake fallbacks.
+    // one key per value (the owner's naming directive). The SSE artifact
+    // family is a DIFFERENT wire with its own spelling: its text-payload
+    // mappers (useChat) read camelCase (rarUid/decidedBy) per the backend
+    // event contract — the two producers spell the same logical fields
+    // differently, and each boundary maps its own producer's spelling.
+    // The other mapped fields above keep their standing camel/snake
+    // fallbacks.
     // Normalized to camelCase HERE, the single boundary.
     reviewToken: asNullableString(data.review_token) ?? undefined,
     // Empty string is the CRD's stored "no decision" value; normalize THAT

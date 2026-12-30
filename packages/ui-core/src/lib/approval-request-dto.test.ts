@@ -163,6 +163,10 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     // The camel spelling is NOT read (one key per value): a camel-only
     // payload abstains.
     expect(toApprovalRequest({ rarUid: "uid-camel" }, "rar-1").rarUid).toBeUndefined();
+    // The spec-nesting boundary the mapper itself introduces (data = spec
+    // ?? parsed): a spec-nested rar_uid maps like the flat spelling.
+    expect(toApprovalRequest({ spec: { rar_uid: "uid-spec" } }, "rar-1").rarUid).toBe("uid-spec");
+    expect(toApprovalRequest({ spec: { rar_uid: 42 } }, "rar-1").rarUid).toBeUndefined();
   });
 
   it("UT-CONSOLE-473-017 (RED, the round-identity boundary): review_token and decided_by read snake ONLY — the snake+camel dual read is collapsed; a camelCase-only payload abstains", () => {
