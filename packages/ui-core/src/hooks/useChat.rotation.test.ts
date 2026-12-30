@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { useChatWithSession, type ChatHistoryIntegration } from "./useChat";
 import {
@@ -1070,6 +1070,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     const store = createChatHistoryStore({ keys, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
     const restored = store.load();
     expect(restored!.historyIncomplete).toBe(true); // the projection marked the read-side loss
+    expect(restored!.storedHistoryIncomplete).toBe(false); // the premise: ref and seed DIFFER at mount
     expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     return { storage, keys, store, restored: restored! };
   }
@@ -1178,11 +1179,13 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect(raw.historyIncomplete).toBe(true); // the peer's marker survived
   });
 
-  it("UT-CONSOLE-CHAT-073 (#510): the EXPLICIT clear re-bases the mount-dirty marker — the fresh successor inherits no read-side loss", async () => {
+  it("UT-CONSOLE-CHAT-073 (#510): the EXPLICIT clear resets the mount-dirty marker — the fresh successor inherits no read-side loss", async () => {
     // The new mount state (ref true, seed false — a read-side projection
-    // loss) through the explicit clear: refs AND seeds re-base to the
-    // reset state, so the successor drawer starts clean and a later
-    // ordinary save does not resurrect the predecessor's loss.
+    // loss) through the explicit clear: the REF reset is pinned HERE (this
+    // fixture's seed is already false, so the seed re-base itself is a
+    // no-op — 069 owns the seed re-base with its stored-true shape); the
+    // successor drawer starts clean and a later ordinary save does not
+    // resurrect the loss.
     const { storage, store, restored } = await seedLegacyLossSnapshot("rx");
     const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "retained draft", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
@@ -1194,15 +1197,18 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect(rotatedId).not.toBe(CONVERSATION_A);
     const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
     if (!keysB) throw new Error("key derivation unavailable in test environment");
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    // Poll for the successor seed (the async derivation/rekey save), never
+    // a fixed wall-clock sleep — a loaded runner must flake nowhere.
+    await waitFor(() => { expect(readRaw(storage, keysB.snapshot).draft).toBe("retained draft"); });
     expect(readRaw(storage, keysB.snapshot).historyIncomplete).toBeUndefined(); // no read-side-loss inheritance
     // A later ordinary save from this mount stays clean — the re-based
     // ref does not resurrect the loss. The sent text proves the save RAN
     // (a vacuous pass reads the already-undefined field).
     act(() => { void result.current.sendMessage("post-clear work"); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
-    const successorFinal = readRaw(storage, keysB.snapshot) as { historyIncomplete?: boolean; messages: Array<{ text: string }> };
-    expect(successorFinal.messages.some((m) => m.text === "post-clear work")).toBe(true); // the save ran
-    expect(successorFinal.historyIncomplete).toBeUndefined();
+    await waitFor(() => {
+      const final = readRaw(storage, keysB.snapshot) as { messages?: Array<{ text: string }> };
+      expect(final.messages?.some((m) => m.text === "post-clear work")).toBe(true);
+    });
+    expect(readRaw(storage, keysB.snapshot).historyIncomplete).toBeUndefined();
   });
 });

@@ -59,29 +59,44 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     // padding (the .kn-chat-scoped rule never matches here); the p override
     // undoes the transcript's margin-0/pre-wrap capture so the note body
     // gets the same UA defaults the chat surface gets. Parity is pinned
-    // against the chat stylesheet itself: FULL declaration values, exact
-    // equality, extracted the same hardened way as
-    // investigations-page.css.test.ts (comments stripped first, exact
-    // property anchoring, LAST declared value wins — a prefix match or an
-    // earlier duplicate cannot pass).
-    const declarationOf = (block: string, property: string): string | undefined => {
-      const withoutComments = block.replace(/\/\*[\s\S]*?\*\//g, "");
-      const matches = [...withoutComments.matchAll(new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+);`, "g"))];
-      return matches.at(-1)?.[1]?.trim();
+    // against the chat stylesheet itself, extracting declarations the same
+    // hardened way as investigations-page.css.test.ts (comments stripped,
+    // split-on-;-exact property names, LAST declared value wins, trailing
+    // semicolon optional) and comparing the CASCADE WINNER — the LAST
+    // matching chat block, so a later theme/media override cannot go
+    // unnoticed. The extractor is self-tested below against the false-pass
+    // shapes the review rounds found.
+    const blockOf = (source: string, selector: string): string => {
+      const match = source.replace(/\/\*[\s\S]*?\*\//g, "").match(new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}"));
+      expect(match, selector).not.toBeNull();
+      return match![1];
     };
-    const chatBlock = /\.kn-chat \.kn-restored-notice \{([^}]*)\}/.exec(chatCss);
-    expect(chatBlock).not.toBeNull();
-    const chatPadding = declarationOf(chatBlock![1], "padding");
+    const lastBlockOf = (source: string, selector: string): string => {
+      const matches = [...source.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}", "g"))];
+      expect(matches.length, selector).toBeGreaterThan(0);
+      return matches.at(-1)![1];
+    };
+    const declarations = (block: string): Map<string, string> => {
+      const map = new Map<string, string>();
+      for (const declaration of block.split(";")) {
+        const parsed = declaration.match(/^\s*([a-z-]+)\s*:\s*(\S.*?)\s*$/);
+        if (parsed) map.set(parsed[1], parsed[2].toLowerCase());
+      }
+      return map;
+    };
+    // Self-tests (r5010064875's discipline): adjacent duplicates resolve to
+    // the LAST value, and a trailing declaration without its semicolon
+    // still parses.
+    expect(declarations("padding: 0.5rem 1rem; padding: 9px;").get("padding")).toBe("9px");
+    expect(declarations("padding: 0.5rem 1rem").get("padding")).toBe("0.5rem 1rem");
+    const chatPadding = declarations(lastBlockOf(chatCss, ".kn-chat .kn-restored-notice")).get("padding");
     expect(chatPadding).toBeDefined();
-    const paneBlock = /\.kn-inv-history-transcript \.kn-restored-notice \{([^}]*)\}/.exec(css);
-    expect(paneBlock).not.toBeNull();
-    expect(declarationOf(paneBlock![1], "padding")).toBe(chatPadding);
-    // The p override's declarations, each anchored by its terminating
-    // semicolon — the specificity argument is structural in the selector.
-    const override = /\.kn-inv-history-transcript \.kn-restored-notice p \{([^}]*)\}/.exec(css);
-    expect(override).not.toBeNull();
-    for (const [property, value] of [["margin", "1em 0"], ["white-space", "normal"], ["word-break", "normal"]] as const) {
-      expect(declarationOf(override![1], property)).toBe(value);
-    }
+    expect(declarations(blockOf(css, ".kn-inv-history-transcript .kn-restored-notice")).get("padding")).toBe(chatPadding);
+    // The p override's declarations — the specificity argument is
+    // structural in the selector itself.
+    const override = declarations(blockOf(css, ".kn-inv-history-transcript .kn-restored-notice p"));
+    expect(override.get("margin")).toBe("1em 0");
+    expect(override.get("white-space")).toBe("normal");
+    expect(override.get("word-break")).toBe("normal");
   });
 });
