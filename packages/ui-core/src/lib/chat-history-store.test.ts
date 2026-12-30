@@ -3975,7 +3975,7 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(storage.getItem(keys.snapshot)).toBeNull();
   });
 
-  // ─── #493: the count-cap trim's keyed drops (the byte-trim signal's
+  // ─── the count-cap trim's keyed drops (the byte-trim signal's
   // count-cap sibling — AU-2/AU-3: the evicted pairs must not render as
   // complete history; CC6.1: the incomplete note is the honest rendering). ──
 
