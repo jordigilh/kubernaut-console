@@ -1821,6 +1821,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const epData = dataPart.data;
           // A null/non-record data part abstains the whole update — the
           // dereference below must not throw on a placeholder artifact.
+          // Residual: an unverifiable artifact also skips the terminal
+          // flag; a later connection blip may then show "connection
+          // lost" for an execution that completed (pre-fix the same
+          // event threw and ALSO skipped the flag).
           if (!isRecord(epData)) return;
 
           const artifactPhase = asNullableString(epData.current_phase) ?? "";
@@ -2288,7 +2292,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         try {
           const msgText = (event.status.message?.parts ?? [])
             .filter((p) => p.kind === "text")
-            .map((p) => p.text)
+            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
             .join("") || "";
           if (msgText.length >= 512 && msgText.endsWith("...")) {
             console.warn("[a2a] Output payload truncated by backend (>512 chars). See kubernaut#1395.");
@@ -2339,7 +2343,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
         const text = (event.status.message?.parts ?? [])
           .filter((p) => p.kind === "text")
-          .map((p) => p.text)
+          .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
           .join("") || "";
 
         const phaseMatch = text.match(/(?:Progress|Remediation phase):\s*(Analyzing|Executing|Verifying|Completed|Failed)/i);

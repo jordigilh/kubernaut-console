@@ -85,7 +85,7 @@ export function VerificationTimer({ stabilizationWindow, startedAt, steps }: Pro
                 <span className="kn-row">
                   <StepIcon status={s.status} />
                   <small>
-                    {STEP_LABELS[s.step] ?? s.step}
+                    {STEP_LABELS[s.step]}
                   </small>
                   {s.retryCount && s.retryCount > 1 && (
                     <span className="kn-badge kn-badge--yellow">retry {s.retryCount}</span>
