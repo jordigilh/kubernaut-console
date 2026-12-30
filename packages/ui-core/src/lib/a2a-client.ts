@@ -204,9 +204,8 @@ async function attemptStream(
       }
       const rpc = parsed;
       if (rpc.error) {
-        // #497: the whole error frame is untrusted wire payload — the
-        // shared normalizeWireError spine abstains message/code/detail;
-        // this arm layers the transient probe and the fatal fallback.
+        // Contract: the error frame is untrusted — normalizeWireError
+        // abstains message/code/detail; this arm layers the probes.
         const { message: msg, detail } = normalizeWireError(rpc.error);
         if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
           return handleAuthenticationRejection(options, msg || detail || "Authentication required");

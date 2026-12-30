@@ -176,9 +176,8 @@ describe("PhaseIndicator", () => {
     expect(indicator).toHaveAttribute("aria-live", "polite");
   });
 
-  // #497: the EA-metadata blind casts. A truthy non-string previously
-  // template-coerced into the rendered sub-status ("[object Object] · …");
-  // the abstain spelling falls back to the elapsed timer (ASVS V5.1).
+  // Contract: a truthy non-string or empty-string EA field abstains —
+  // the elapsed fallback renders, never a coerced label.
   it("UT-CONSOLE-497-006: verifying metadata with truthy non-string EA fields falls back to the elapsed timer", () => {
     render(
       <PhaseIndicator

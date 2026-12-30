@@ -458,9 +458,8 @@ describe("subscribeRRStatus", () => {
   });
 
   it("UT-CONSOLE-STATUS-497-001: a truthy non-string error message abstains — the surfaced error carries the fallback, never the coerced object", async () => {
-    // #497: the error envelope is untrusted wire payload; pre-fix a
-    // non-string message template-coerced ("[object Object]") into the
-    // auth probe and the surfaced StatusStreamError.
+    // Contract: a non-string message never reaches the probe or the
+    // surfaced error.
     const onError = vi.fn();
     const onAuthenticationRequired = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -480,9 +479,7 @@ describe("subscribeRRStatus", () => {
   });
 
   it("UT-CONSOLE-STATUS-497-002: a non-numeric error code abstains to undefined — not_found never misroutes, no coerced code surfaces", async () => {
-    // #497: the whole envelope, not just the field a
-    // finding named. code: {bad:1} previously flowed into StatusStreamError
-    // unchecked; now it abstains.
+    // Contract: a malformed code never equals the not_found sentinel.
     const onError = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
@@ -504,8 +501,8 @@ describe("subscribeRRStatus", () => {
   });
 
   it("UT-CONSOLE-STATUS-497-003: a closing frame with a non-string reason and truthy-object reconnect abstains — empty reason, complete (never a bogus retry)", async () => {
-    // #497 round-5 hazard sweep: the closing params are the same untrusted
-    // payload family at the same choke point.
+    // Contract: closing params are untrusted — reason abstains to the
+    // string contract, reconnect to false (complete).
     const onClosing = vi.fn();
     const onReconnecting = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(

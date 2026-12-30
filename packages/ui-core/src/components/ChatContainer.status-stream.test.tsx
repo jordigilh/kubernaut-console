@@ -6057,11 +6057,8 @@ describe("parseApprovalToolResult", () => {
   });
 });
 
-// #497: the statusMetadata blind casts feeding the investigation-context
-// bar and the terminal deferred-context block. A truthy non-string
-// previously passed an `as string` cast into rendered fields (React-child
-// crash / namespace.replace TypeError) and template-coerced
-// "[object Object]" into the deferred context (ASVS V5.1).
+// Contract: malformed statusMetadata must abstain — never a rendered
+// coercion, never a crash (ASVS V5.1).
 describe("Chat presentation — statusMetadata wire strings (#497)", () => {
   beforeEach(() => {
     sessionStorage.clear();
@@ -6219,13 +6216,4 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     expect(indicator).toBeInTheDocument();
     expect(screen.getByTestId("phase-indicator").textContent).not.toContain("[object");
   });
-
-  // UT-CONSOLE-497-002 (disposition, no cell — DD R2a): the terminal
-  // deferred-context stash has NO live consumer post-#397 — the follow-up
-  // branch skips the pendingContext merge by design (useChat.ts:1327-1335),
-  // a remount mints a fresh in-memory page session (ChatContainer.tsx:2359),
-  // and clearHistory wipes the stash. The :882-884 casts are normalized for
-  // invariant uniformity per the ratified plan; no discriminating cell
-  // exists without pinning internal state. The dead stash is retained as an
-  // owner-visible finding on the PR.
 });

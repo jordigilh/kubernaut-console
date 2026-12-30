@@ -130,21 +130,18 @@ async function attemptSubscription(
     response.body!,
     (parsed) => {
       if (!(options.isCurrent?.() ?? true)) return "stale";
-      // A scalar/null JSON frame is not this contract — SKIP it silently,
-      // matching the unknown-frame default below (the status stream is a
-      // long-lived subscription; one bad frame never kills the
-      // connection). The streamA2A sibling FATALS on malformed envelopes
-      // — its single-response contract; this one deliberately differs.
+      // Contract: a scalar/null frame is skipped silently — one bad
+      // frame never kills a long-lived subscription (streamA2A's
+      // single-response fatal contract deliberately differs).
       if (!isRecord(parsed)) return "continue";
       if (parsed.error) {
-        // #497: the whole error envelope abstains through the shared
-        // normalizeWireError spine (message/code/detail); this arm layers
-        // the not_found routing and the StatusStreamError fallbacks.
+        // Contract: the error envelope is untrusted — normalizeWireError
+        // abstains message/code/detail; this arm routes not_found and
+        // the fallbacks.
         const { message: msg, code, detail } = normalizeWireError(parsed.error);
         if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
-          // The match can come from EITHER msg or the detail — mirror the
-          // streamA2A twin's fallback chain so the surfaced error is never
-          // empty.
+          // The match can come from EITHER msg or the detail — the
+          // fallback chain keeps the surfaced error non-empty.
           return handleAuthenticationRejection(
             options,
             new StatusStreamError(msg || detail || "Authentication required", code),
@@ -158,10 +155,9 @@ async function attemptSubscription(
       }
 
       if (parsed.method === "status/closing" && parsed.params) {
-        // #497 hazard sweep: the closing params are the same untrusted
-        // payload family — reason abstains to "" (the callback's string
-        // contract), a non-boolean reconnect abstains to false (complete,
-        // never a bogus retry).
+        // Contract: closing params are untrusted — reason abstains to ""
+        // (the callback's string contract), a non-boolean reconnect
+        // abstains to false (complete, never a bogus retry).
         const params = parsed.params as { reason: unknown; reconnect: unknown };
         options.onClosing?.(asNullableString(params.reason) ?? "");
         if (params.reconnect === true) return "retryable";
@@ -183,10 +179,9 @@ async function attemptSubscription(
           return "fatal";
         }
         const phase = params.phase as RRPhase;
-        // #497 hazard sweep completion: metadata is part of the same
-        // untrusted params envelope — a non-object (arrays included; the
-        // shared isRecord accepts them, and an array must not masquerade
-        // as the record every consumer reads) abstains to the empty record.
+        // Contract: metadata is untrusted — a non-object (arrays
+        // included; the shared isRecord accepts them) abstains to the
+        // empty record consumers expect.
         options.onPhaseChange(phase, isRecord(params.metadata) && !Array.isArray(params.metadata) ? params.metadata : {});
 
         if (params.final === true || TERMINAL_PHASES.has(phase)) {

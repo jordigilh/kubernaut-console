@@ -69,8 +69,8 @@ function parseDuration(deadline: string, startedAt: string | undefined, now: num
 
 function formatSubStatus(phase: string | undefined, metadata: Record<string, unknown> | undefined, elapsedStr: string | undefined): string | undefined {
   if (metadata && phase === "verifying") {
-    // #497: EA metadata is untrusted wire payload — a truthy non-string
-    // abstains (never renders "[object Object]" into the sub-status).
+    // Contract: EA metadata is untrusted — non-strings and empty strings
+    // abstain; the sub-status never renders a coerced value.
     const eaPhase = asNullableString(metadata.ea_phase) ?? undefined;
     if (eaPhase) {
       const deadline = asNullableString(metadata.stabilization_deadline) ?? undefined;

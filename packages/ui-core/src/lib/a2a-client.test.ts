@@ -792,10 +792,8 @@ describe("streamA2A", () => {
   });
 });
 
-// #497: the JSON-RPC error `data.error` detail cast. The detail feeds the
-// auth-rejection and transient probe strings; a truthy non-string must
-// abstain to "" (never template-coerce "[object Object]" into the probe),
-// and a valid string passes verbatim (ASVS V5.1).
+// Contract: the error detail feeds the auth/transient probes — a
+// non-string abstains to "", a valid string passes verbatim (ASVS V5.1).
 describe("streamA2A error-detail wire string (#497)", () => {
   // No vi.spyOn/vi.mock in this block — fetchFn is injected per test, so
   // no restore hooks are needed (nothing is monkey-patched).

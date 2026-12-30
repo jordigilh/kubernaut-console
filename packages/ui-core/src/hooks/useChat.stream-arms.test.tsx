@@ -592,11 +592,8 @@ describe("useChat stream-event residual arms (#199)", () => {
   });
 });
 
-// #497: the rr_update/decision metadata blind casts. A truthy non-string on
-// these untrusted fields previously passed an `as string` cast into typed
-// ChatMessage fields (rendered in the chat surface) — the #473 class. The
-// fix abstains them (asNullableString); these cells pin the abstain
-// spelling and the valid-string pass-through (ASVS V5.1).
+// Contract: malformed rr_update/decision metadata abstains — typed
+// ChatMessage fields only ever carry validated strings (ASVS V5.1).
 describe("useChat stream-event untrusted-metadata casts (#497)", () => {
   beforeEach(() => {
     sessionStorage.clear();

@@ -1849,18 +1849,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         recordLiveRrId(incomingRrId);
         setInvestigationStartTime((prev) => prev ?? Date.now());
         const rrUpdate: Partial<ChatMessage> = { rrId: event.metadata.rr_id };
-        // #497: event.metadata is untrusted wire payload — truthy
-        // non-strings and empty strings abstain (asNullableString) for the
-        // STRING fields this block stamps (alert/namespace/cluster/kind/
-        // target/phase/started_at), never blind-casting into typed
-        // ChatMessage fields. The ONE exception in this block is
-        // stabilization_window (a duration, not a string field): its
-        // parseDuration cast stays with follow-up #503 (owner-ratified
-        // carve-out), as do the out-of-block metadata casts — the
-        // artifact rr_id, the execution_progress payload, the
-        // verification_step step/status/detail fields, the parsed
-        // decision-body option fields (ruled_out_reason included), and
-        // the output-branch swRaw (all enumerated in issue #503).
+        // Contract: every STRING field this block stamps is
+        // asNullableString-normalized — typed ChatMessage fields never
+        // carry an unvalidated value. stabilization_window (a duration)
+        // and the out-of-block casts are carved out to the registered
+        // follow-up; see the slice's DD.
         const metaAlertName = asNullableString(event.metadata.alert_name);
         if (metaAlertName) rrUpdate.alertName = metaAlertName;
         const metaNamespace = asNullableString(event.metadata.namespace);
@@ -1897,9 +1890,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           rrUpdate.phase = (metaPhase && Object.hasOwn(phaseMap, metaPhase) ? phaseMap[metaPhase] : undefined) ?? "investigation";
           setCurrentPhase((prev) => maxChatPhase(prev, rrUpdate.phase) ?? rrUpdate.phase);
 
-          // #497: stabilization_window stays with follow-up #503 (the
-          // owner-ratified out-of-table sibling carve-out); every STRING
-          // field this block stamps is asNullableString-normalized above.
+          // Contract: stabilization_window stays unnormalized by the
+          // registered carve-out; every STRING field below is normalized.
           if (metaPhase === "Verifying" || metaPhase === "Executing") {
             const swRaw = event.metadata.stabilization_window;
             if (swRaw) {
@@ -1907,9 +1899,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               if (sw > 0) rrUpdate.stabilizationWindow = sw;
             }
             // The normalized value gates the parse — an abstained
-            // non-string never reaches Date at all (the inner check is
-            // the only guard; an outer raw-value truthiness check would
-            // be redundant).
+            // non-string never reaches Date.
             const startedAt = asNullableString(event.metadata.started_at);
             if (startedAt) {
               const ts = new Date(startedAt).getTime();

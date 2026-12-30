@@ -267,9 +267,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0);
   const interactiveShapeBlocksWatchdog = currentRrDecisionHasContent
     || (hasWorkflowOptions && lastDecisionMessage !== undefined && lastDecisionMessage.rrId === undefined);
-  // #497: statusMetadata is untrusted wire payload — truthy non-strings and
-  // empty strings abstain (asNullableString) instead of blind-casting into
-  // rendered display fields.
+  // Contract: statusMetadata is untrusted wire payload — truthy
+  // non-strings and empty strings abstain before any render.
   const alertName = messages.findLast(m => m.role === "agent" && m.alertName)?.alertName
     ?? lastRca?.signalName
     ?? asNullableString(statusMetadata?.alert_name)
@@ -948,8 +947,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (isTerminal && !neverConnectedNotFound && effectiveRrId && !sessionResetRef.current.has(effectiveRrId)) {
       sessionResetRef.current.add(effectiveRrId);
       const meta = statusMetadata ?? {};
-      // #497: same abstain convention as the display fallbacks above — the
-      // deferred context never carries a template-coerced "[object Object]".
+      // Contract: the deferred context never carries a coerced value.
       const metaKind = asNullableString(meta.kind);
       const metaTarget = asNullableString(meta.target);
       addPendingContext(buildDeferredContext(effectiveRrId, statusPhase ?? "unknown", {
