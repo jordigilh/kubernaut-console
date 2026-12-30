@@ -516,39 +516,44 @@ describe("subscribeRRStatus", () => {
     }));
   });
 
-  it("UT-CONSOLE-STATUS-497-003: a closing frame with a non-string reason and truthy-object reconnect abstains — empty reason, complete (never a bogus retry)", async () => {
-    // Contract: closing params are untrusted — reason abstains to the
-    // string contract, reconnect to false (complete).
+  it("UT-CONSOLE-STATUS-497-003: a closing frame with malformed params is skipped — never a bogus retry (#509 narrowing; supersedes the abstain-to-complete variant)", async () => {
+    // #509 decision 3 (owner-acknowledged through the gate rounds): a
+    // malformed close fails contract narrowing and is SKIPPED — never a
+    // trusted reconnect signal, never a bogus complete.
     const onClosing = vi.fn();
     const onReconnecting = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      createSSEResponse([sseFrame({
-        jsonrpc: "2.0", id: "1", method: "status/closing",
-        params: { reason: { bad: 1 }, reconnect: { bad: 1 } },
-      })])
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: { bad: 1 }, reconnect: { bad: 1 } } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ])
     );
 
     await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError: vi.fn(), onClosing, onReconnecting, maxRetries: 3 });
 
-    expect(onClosing).toHaveBeenCalledWith("");
+    // Only the legal close fires onClosing; the malformed one never
+    // reconnects (continuation proof via the once-with-done assert).
+    expect(onClosing).toHaveBeenCalledTimes(1);
+    expect(onClosing).toHaveBeenCalledWith("done");
     expect(onReconnecting).not.toHaveBeenCalled();
   });
 
-  it("UT-CONSOLE-STATUS-497-004: a truthy non-boolean final flag abstains — the frame is terminal only on a real boolean or a terminal phase", async () => {
+  it("UT-CONSOLE-STATUS-497-004: a wrong-typed final flag fails narrowing — the frame is skipped, never a forged terminal (#509)", async () => {
     const onTerminal = vi.fn();
     const onPhaseChange = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
-        jsonrpc: "2.0", id: "1", method: "status/update",
-        params: { phase: "Investigating", final: { bad: 1 }, metadata: {} },
+        jsonrpc: "2.0", method: "status/update",
+        params: { rr_id: "rr-1", phase: "Analyzing", timestamp: "t1", final: { bad: 1 }, metadata: {} },
       })])
     );
 
     await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), onTerminal, maxRetries: 0 });
 
-    // The frame is still PROCESSED (positive control) — only the forged
-    // terminal is refused.
-    expect(onPhaseChange).toHaveBeenCalledWith("Investigating", {});
+    // final is a REQUIRED member; a wrong-typed value fails the whole
+    // envelope (#509 receipted decision) — nothing dispatches, nothing
+    // forges a terminal.
+    expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onTerminal).not.toHaveBeenCalled();
   });
 
@@ -556,20 +561,21 @@ describe("subscribeRRStatus", () => {
     const onPhaseChange = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
-        jsonrpc: "2.0", id: "1", method: "status/update",
-        params: { phase: "Investigating", metadata: "not-an-object" },
+        jsonrpc: "2.0", method: "status/update",
+        params: { rr_id: "rr-1", phase: "Analyzing", timestamp: "t1", final: false, metadata: "not-an-object" },
       }), sseFrame({
-        jsonrpc: "2.0", id: "2", method: "status/update",
-        params: { phase: "Investigating", metadata: ["x"] },
+        jsonrpc: "2.0", method: "status/update",
+        params: { rr_id: "rr-1", phase: "Analyzing", timestamp: "t2", final: false, metadata: ["x"] },
       })])
     );
 
     await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), maxRetries: 0 });
 
     // Both malformed shapes abstain; the array must not masquerade as the
-    // record (the shared isRecord accepts arrays).
-    expect(onPhaseChange).toHaveBeenNthCalledWith(1, "Investigating", {});
-    expect(onPhaseChange).toHaveBeenNthCalledWith(2, "Investigating", {});
+    // record (the shared isRecord accepts arrays). An optional member's
+    // malformation never kills the frame.
+    expect(onPhaseChange).toHaveBeenNthCalledWith(1, "Analyzing", {});
+    expect(onPhaseChange).toHaveBeenNthCalledWith(2, "Analyzing", {});
   });
 
   it("UT-CONSOLE-STATUS-497-007: an empty-string message abstains to the standing fallback", async () => {
@@ -605,7 +611,7 @@ describe("subscribeRRStatus", () => {
         "data: null\n\n",
         sseFrame({
           jsonrpc: "2.0", id: "1", method: "status/update",
-          params: { phase: "Completed", metadata: {} },
+          params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", final: true, metadata: {} },
         }),
       ])
     );
@@ -1225,9 +1231,9 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
   // driven — each shape must skip the frame with NO dispatch and NO error
   // (complements 048 absent-params, 053 malformed reconnect, 055 required-
   // member loss, 056 string params, 057 null params, 059 empty rr_id).
+  // Non-record metadata is NOT here — it abstains to the empty record
+  // (main's #497 discipline, UT-CONSOLE-STATUS-497-005).
   it.each([
-    ["update: non-record metadata string", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: "opaque" } }],
-    ["update: array metadata", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: [] } }],
     ["update: wrong-typed final", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", final: "true", metadata: {} } }],
     ["update: absent rr_id", { jsonrpc: "2.0", method: "status/update", params: { phase: "Executing", timestamp: "t1", final: false, metadata: {} } }],
     ["update: non-string rr_id", { jsonrpc: "2.0", method: "status/update", params: { rr_id: 42, phase: "Executing", timestamp: "t1", final: false, metadata: {} } }],

@@ -83,13 +83,12 @@ function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpda
   // null metadata is the JSON-RPC absent idiom — normalized to absent (the
   // dispatch site's ?? {} already was); any OTHER non-record metadata is an
   // envelope failure (skip), never flowed raw to onPhaseChange.
-  let metadataRecord: Record<string, unknown> | undefined;
-  if (metadata !== undefined && metadata !== null) {
-    // The shared isRecord is array-tolerant; an array metadata is an
-    // envelope failure (skip), pinned by UT-CONSOLE-STATUS-060.
-    if (!isRecord(metadata) || Array.isArray(metadata)) return null;
-    metadataRecord = metadata;
-  }
+  // null and other non-record metadata (strings, arrays; the shared
+  // isRecord is array-tolerant) all ABSTAIN to absent — the dispatch
+  // site's ?? {} yields the empty record, so an optional member's
+  // malformation never strands a terminal frame (main's #497 discipline,
+  // kept through the merge; supersedes the round-4 skip receipt).
+  const metadataRecord = metadata !== undefined && metadata !== null && isRecord(metadata) && !Array.isArray(metadata) ? metadata : undefined;
   return { rr_id, phase, timestamp, final, ...(metadataRecord !== undefined ? { metadata: metadataRecord } : {}) };
 }
 
