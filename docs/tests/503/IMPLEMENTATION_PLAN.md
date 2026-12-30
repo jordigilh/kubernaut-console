@@ -159,15 +159,25 @@ triaged on their threads after the PR opens.
   execution_progress cast (`:1736`), zero reads repo-wide (pattern
   sweep); dead shape removed with the cast per line-level economy.
   EXECUTED as ratified.
-- The `parsed.rca.*` / `payload.rca.*` mappings (decision and
-  artifact branches) remain unvalidated any-flows feeding typed
-  fields — examined during the R6 sweep and NOT joined: the
-  artifact branch sits behind the #90 owner-precedented
+- The `parsed.rca.*` / `payload.rca.*` aggregate fields (severity,
+  confidence, target, causal_chain) remain unvalidated any-flows
+  feeding typed fields — examined during the R6 sweep and NOT
+  joined: the artifact branch sits behind the #90 owner-precedented
   plausibility gate, and tightening either is an ADD to the
   ratified validation design (owner-gated). Candidate follow-up.
+  (AMENDED after the fan-out census: the `rr_id`/`signal_name`/
+  `cluster_id` STRING fields of both branches DID join the batch —
+  the rr_id flow reached kubernaut_cancel via the live-set
+  reference; the aggregate rca fields alone remain the follow-up.)
 - `parsed.completed` truthiness on the output branch maps a truthy
   object to "complete" — comparison-only semantics, out of the
   cast class; examined, not joined.
+- `epData` (DataPart.data) is dereferenced before the abstain — a
+  null data part throws at the property access; pre-existing
+  behavior parity, examined, not joined.
+- Cell 006 is the empty-string boundary cell; the verbatim
+  pass-through controls are distributed across 001/002/003d/004b/
+  005 valid arms (DD wording amended to match the implementation).
 - `step_status` union: CONFIRMED CORRECT as declared (three values)
   against the AF emitter constants; the earlier `pending` claim came
   from superseded #1426/#1427 proposal prose — retracted.
