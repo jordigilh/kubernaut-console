@@ -6,7 +6,6 @@ import { createSessionTranscriptAdapter, TAIL_MIN, TAIL_DEFAULT as RESYNC_TAIL_D
 import { refusalText } from "../console/followup-transcript";
 import { compareRFC3339, compareTimeFractions, isValidRFC3339Timestamp, normalizeRFC3339 } from "../lib/rfc3339";
 import { nonEmptyString } from "../lib/non-empty-string";
-import { asNullableString } from "../lib/wire-string";
 import { CHAT_HISTORY_MAX_MESSAGES, CAPPED_GAP_FLOOR_UNBOUNDED } from "../lib/chat-history-store";
 import { AuthContext } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
