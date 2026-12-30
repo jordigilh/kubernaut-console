@@ -1983,7 +1983,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       vi.advanceTimersByTime(100);
     });
     // The scalar payload renders no usable card data; the decision path must
-    // still fail closed with the could-not-be-read message, not a rejection.
+    // still fail closed with the LANDED-unbound message (a literal-null DTO
+    // maps to a token-less read — refreshApprovalBinding's "unbound"
+    // return), not a rejection.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
@@ -3499,6 +3501,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // there passes vacuously.
     await act(async () => { await drainMicrotasks(8); });
     await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request was re-read but carried no binding/i)).toBeInTheDocument());
+    // The unbound landing replaced the card with the re-read content (the
+    // status path's token-less landing contract).
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
 
     // The STALE round's resolution abstains against the stamped uid-2 —

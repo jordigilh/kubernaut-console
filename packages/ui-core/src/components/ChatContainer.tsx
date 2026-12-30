@@ -1617,17 +1617,28 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // contract, which the refresh's caller (a dispatch for a RAR whose
         // marker the status path converged) presupposes.
         reKeyOwnerMarker(prev, approvalData.name, approvalData.rarUid) ?? prev);
+      // The read-landing sibling set, shared by BOTH landed outcomes: an
+      // authorized read — bound or not — replaces the card content (the
+      // status path's token-less landing contract), clears the
+      // access-revoked notice and the denial latch (CR #9: an authorized
+      // read restores access; the latch must not outlive the recovery),
+      // and marks the card current.
+      setSideCardApproval((prev) =>
+        prev === null || matchesRarName(prev.name, approvalData.name) || matchesRarName(prev.name, rarName) ? approvalData : prev,
+      );
+      setApprovalAccessRevoked(null);
+      setApprovalDenied(false);
+      setSideCardStale(false);
       if (!approvalData.reviewToken) {
-        // Mirror the status path's token-less invalidation: a read that
-        // observed no binding must not leave a stale token (or its uid
-        // association) cached under the read's canonical name — a name the
-        // caller's emptiness check may not have covered. The LANDED
-        // spelling distinguishes this from a transport failure or a
-        // superseded read (both plain false): the caller's notice
-        // baselines must absorb THIS dispatch's own ref write (the read
-        // landed; nothing superseded it) while still suppressing against a
-        // genuine superseding read. (The card itself needs no strip here:
-        // the missing-token caller reached this branch ONLY because the
+        // A read that observed no binding must not leave a stale token (or
+        // its uid association) cached under the read's canonical name — a
+        // name the caller's emptiness check may not have covered. The
+        // LANDED spelling distinguishes this from a transport failure or a
+        // superseded read (both plain false): the caller's notice baselines
+        // must absorb THIS dispatch's own ref write (the read landed;
+        // nothing superseded it) while still suppressing against a genuine
+        // superseding read. (The card itself needs no strip here: the
+        // missing-token caller reached this branch ONLY because the
         // dispatch-time cardToken restore found no card token, and the
         // binding-denial caller strips on every refreshed !== true — the
         // "unbound" spelling included.)
@@ -1641,19 +1652,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // The token binds the content THIS refresh read — and the SAME
       // read's DTO uid (the read-bound primary).
       approvalTokenRoundUidRef.current[approvalData.name] = approvalData.rarUid;
-      // The refresh replaces the SIDE CARD content (the reviewer must
-      // re-see current content before deciding); the transcript's marker is
-      // name-stable — its uid was stamped above.
-      setSideCardApproval((prev) =>
-        prev === null || matchesRarName(prev.name, approvalData.name) || matchesRarName(prev.name, rarName) ? approvalData : prev,
-      );
-      // CR #9: an authorized re-bind restores access — the notice goes.
-      setApprovalAccessRevoked(null);
-      // The refresh's card is current: it may disarm the watchdog.
-      setSideCardStale(false);
       return true;
     },
-    [setSideCardApproval, setMessages, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution, sideCardApproval, statusMetadata],
+    [setSideCardApproval, setApprovalAccessRevoked, setApprovalDenied, setSideCardStale, setMessages, mcpOptions, lifecycle, isConversationCurrent, freezeReadObservedResolution, sideCardApproval, statusMetadata],
   );
 
   // CodeRabbit 4981715923 (PR #385): a stale reviewed-content binding must
@@ -1812,7 +1813,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         } else if (refreshed === true) {
           setError("No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again.");
         } else if (refreshed === "unbound") {
-          setError("No decision was sent: the reviewed-content binding for this approval request was re-read but carried no binding. Re-read the request before deciding.");
+          setError("No decision was sent: the reviewed-content binding for this approval request was re-read but carried no binding. Review the current card and decide again.");
         } else {
           setError("No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
         }
@@ -1932,7 +1933,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           } else if (refreshed === true) {
             setError("No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again.");
           } else if (refreshed === "unbound") {
-            setError("No decision was recorded: the reviewed content changed since this request was read, and the re-read carried no reviewed-content binding. Re-read it before deciding again.");
+            setError("No decision was recorded: the reviewed content changed since this request was read, and the re-read carried no reviewed-content binding. Review the current card and decide again.");
           } else {
             setError("No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
           }
