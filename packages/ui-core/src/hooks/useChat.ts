@@ -1777,7 +1777,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               tokenMetricsAvailable,
               metricsPending,
             });
-            recordLiveRrId(payloadRrId);
           }
 
           if (payloadRrId) {
@@ -2249,7 +2248,6 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               tokenMetricsAvailable,
               metricsPending,
             });
-            recordLiveRrId(parsedRrId);
             if (parsedRrId) {
               updates.rrId = parsedRrId;
               recordLiveRrId(parsedRrId);

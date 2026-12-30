@@ -8,7 +8,12 @@ interface Props {
   steps?: VerificationStep[];
 }
 
-const STEP_LABELS: Record<VerificationStepName, string> = {
+// Keyed loosely ON PURPOSE: persisted history can predate the
+// ingestion-time membership gate, and restored legacy step names must
+// render (the raw-name fallback below) rather than blank — the total
+// Record<VerificationStepName, string> spelling made that fallback
+// type-dead while remaining runtime-load-bearing.
+const STEP_LABELS: Record<string, string> = {
   stabilization_elapsed: "Stabilization window",
   spec_hash_computed: "Spec hash verification",
   alert_check: "Alert decay check",
@@ -85,9 +90,6 @@ export function VerificationTimer({ stabilizationWindow, startedAt, steps }: Pro
                 <span className="kn-row">
                   <StepIcon status={s.status} />
                   <small>
-                    {/* Persisted history can predate the ingestion-time
-                        membership gate — restored legacy step names
-                        render raw rather than blank. */}
                     {STEP_LABELS[s.step] ?? s.step}
                   </small>
                   {s.retryCount && s.retryCount > 1 && (

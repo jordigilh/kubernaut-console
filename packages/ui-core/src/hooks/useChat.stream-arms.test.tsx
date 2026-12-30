@@ -755,6 +755,9 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     await act(async () => { await result.current.sendMessage("test"); });
 
     expect(result.current.error).toBeNull();
+    // The summary update LANDED — only its rr_id abstained (a
+    // whole-update drop would also leave rrId undefined).
+    expect(lastAgent(result)?.phase).toBe("decision");
     expect(lastAgent(result)?.rrId).toBeUndefined();
 
     mockStream(({ onEvent, onComplete }) => {
