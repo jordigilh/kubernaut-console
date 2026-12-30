@@ -62,19 +62,22 @@ docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 assert [d["kind"] for d in docs] == ["ConfigMap", "Deployment", "Service"], "manifest docs"
 cfg = yaml.safe_load(docs[0]["data"]["scenarios.yaml"])
 sels = cfg["scenario_selectors"]
-assert len(sels) == 24, f"expected 24 selectors, got {len(sels)}"
+assert len(sels) == 32, f"expected 32 selectors, got {len(sels)}"
 
 by = {s["name"]: s for s in sels}
 assert len(by) == len(sels), "duplicate selector names"
 
 # Keyword uniqueness and no boundary-collision (upstream matches keywords
 # with letter/digit/underscore boundaries, so a keyword must not be a
-# substring of another).
-kws = [s["keywords"][0] for s in sels if s.get("keywords")]
-assert len(kws) == len(set(kws)), "duplicate keywords"
+# substring of another). Uniqueness is keyed on (keyword, caller, phase):
+# a fixture's interactive (af) and discovery (ka) selectors share the
+# namespace keyword but are caller-gated apart — they can never both match
+# one request (#519).
+kws = [(s["keywords"][0], s["caller"], s.get("phase")) for s in sels if s.get("keywords")]
+assert len(kws) == len(set(kws)), "duplicate keyword/caller/phase lanes"
 for k in kws:
     for k2 in kws:
-        assert k == k2 or k not in k2, f"keyword collision: {k} in {k2}"
+        assert k[0] == k2[0] or k[0] not in k2[0], f"keyword collision: {k[0]} in {k2[0]}"
 
 # Interactive chain shape (ADR-009 §13).
 i = by["console_e2e_approval"]
@@ -233,11 +236,31 @@ for sel_name, sel in by.items():
         assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
         assert "keywords" not in sel, sel_name
     if "keywords" in sel:
-        assert sel["caller"] == "af", sel_name
-        assert "phase" not in sel, sel_name
+        if sel["caller"] == "af":
+            assert "phase" not in sel, sel_name
+        else:
+            # KA discovery selectors: post-#514, KA's workflow-discovery
+            # completion fell to the default registry, which cannot serve a
+            # fixture's registered workflow — the discovery loop idled, the
+            # watchdog expired, and no investigation_summary was produced
+            # (#519, live-traced). These selectors must carry the FIXTURE's
+            # workflow and a gate-clearing RCA.
+            assert sel["caller"] == "ka" and sel["phase"] == "workflow_discovery", sel_name
+            assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
+            dargs = sel["tool_call"]["arguments"]
+            assert dargs["workflow_id"] and dargs["root_cause_analysis"]["summary"] and dargs["root_cause_analysis"]["severity"], sel_name
+            assert sel["root_cause"] and sel["severity"], sel_name
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
+# #519 discovery pin — call-site parity: the approval discovery selector
+# must carry the SAME registered workflow as its interactive twin's
+# presented option (the default registry cannot know a fixture's uuid).
+d = by["console_e2e_approval_discovery"]
+assert d["keywords"] == ["console-e2e-approval-r999"], d["keywords"]
+assert d["tool_call"]["name"] == "submit_result_with_workflow", d
+assert d["tool_call"]["arguments"]["workflow_id"] == pd["options"][0]["workflow_id"], d["tool_call"]["arguments"]
+
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
@@ -273,13 +296,18 @@ assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 assert sorted(cfg["scenarios"]) == [
     "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s",
     "console_e2e_approval", "console_e2e_approval_decline",
+    "console_e2e_approval_decline_discovery", "console_e2e_approval_discovery",
+    "console_e2e_approval_dismiss_discovery",
     "console_e2e_approvals_review", "console_e2e_approvals_review_2",
-    "console_e2e_audit_lifecycle", "console_e2e_full_remediation",
-    "console_e2e_lifecycle", "console_e2e_signal_crashloop",
-    "console_e2e_signal_memory", "console_e2e_signal_statefulset",
+    "console_e2e_approvals_review_2_discovery", "console_e2e_approvals_review_discovery",
+    "console_e2e_audit_lifecycle", "console_e2e_audit_lifecycle_discovery",
+    "console_e2e_full_remediation", "console_e2e_lifecycle",
+    "console_e2e_lifecycle_discovery", "console_e2e_lifecycle_oom_discovery",
+    "console_e2e_signal_crashloop", "console_e2e_signal_memory",
+    "console_e2e_signal_statefulset",
     "crashloop", "oomkilled",
 ], "scenario overrides"
-for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s"):
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s", "console_e2e_approval_discovery", "console_e2e_approval_decline_discovery", "console_e2e_approval_dismiss_discovery", "console_e2e_approvals_review_discovery", "console_e2e_approvals_review_2_discovery", "console_e2e_audit_lifecycle_discovery", "console_e2e_lifecycle_discovery", "console_e2e_lifecycle_oom_discovery"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "confidence override required (respondWithSubmitToolCall rebuilds signal submits from typed fields; interactive chat selectors need it for the AF-conversation match)"
 print("fleet manifest OK")
 PY

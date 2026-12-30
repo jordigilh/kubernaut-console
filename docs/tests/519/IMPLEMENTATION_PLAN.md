@@ -63,23 +63,17 @@ cluster access); from its browser error-context and mock logs, classify the
 summary-render failure into mode (a)/(b)/(c) above. The classification is the
 Phase 1 receipt and gates Phase 2's design.
 
-**Phase 2 (fix, per mode):**
-- Mode (a): the fixture's conversation falls to a scenario whose RCA is not
-  routed through the AF interactive chain — a selector/config fix in
-  `deploy-mock-llm.sh` (the #301/#309 precedent: the namespace needs a
-  `console_e2e_*` interactive selector with a complete typed RCA).
-- Mode (b): the scripted selector payload must carry a non-empty causalChain /
-  toolCallsCount (the emitter's typed RCA fields, kubernaut#2732) — a selector
-  payload fix; the `hasRCAData` gate itself is deliberate and pinned by tests,
-  so changing IT requires the RCA to prove the arriving payload complete and
-  the gate wrong (owner escalation if so).
-- Mode (c): the payload shape fails `isInvestigationSummary` — fix at the
-  producer (selector payload) or the validator per the RCA; the validator is a
-  plausibility gate (`investigation-summary.ts:75-81`), so a tightening there
-  needs sibling sweeps over every producer.
+**Phase 1 outcome (live-traced on helios08, >90%, full trace on #519 issuecomment-8235791834):** the failure is a variant of mode (a) — the artifact is never PRODUCED. Neither render gate is reached: KA's lifecycle is RCA submitted (legal) → "discover_workflows: using stored RCA result from autonomous investigation" → catalog queries complete → NO further tool call (the discovery-completion request, caller ka / phase workflow_discovery, matches NO console selector — interactive selectors are af-gated, signal selectors are rca-gated since #514) → it falls to the default registry, which serves a workflow the fixture never registered (d2c84d90… vs the approval fixture's fix-statefulset-pvc-v1) → the discovery loop idles → the watchdog expires → session terminal-closed, AIAnalysis Failed / InvestigationInconclusive, no investigation_summary exists. #309 class-1 family, console-owned selector coverage gap.
 
-The fix lands at the faulty layer per the in-loop scope rule; no dual mode, no
-feature flag.
+**Phase 2 design (implemented, per the upstream 2496 pattern — test/services/mock-llm/scenarios/scenario_history_selection_2496.go:73-76):** new `emit_discovery_selector` — `caller: "ka"`, `phase: "workflow_discovery"`, `keywords: [fixture ns]` (the discriminator the default registry lacks), `tool_call: submit_result_with_workflow` with `arguments.workflow_id` (the fixture's registered uuid via `workflow_uuid`) + `root_cause_analysis{summary, severity}`; selector-level `root_cause`/`severity` mirror the interactive selectors (the #2732 lesson: RootCause is the gate-clearing field on the submit rebuild); the eight selectors join the confidence-0.95 override loop (the AA's human-review routing keys on cfg.Confidence).
+
+**Fixture scope (8 selectors — the complete fixture set of the confirmed-failing spec families):** approval, approval_decline, approval_dismiss (the approval-gate spec's 3/3 journeys), approvals_review, approvals_review_2, audit_lifecycle, lifecycle, lifecycle_oom. Each carries its own fixture's workflow (fix-statefulset-pvc-v1 / increase-memory-limits-v1 / crashloop-rollback-v1).
+
+**Sibling examination (receipted residual):** the remaining interactive fixtures (cancel, contract_sse/rr/summary, full_remediation, consent_gate, 339_a/b/p/q/r/s) run the same KA discovery and also fall to the default registry post-#514 — the same class, but no live evidence yet that their journeys reach the discovery stall (the fleet lane's 339 failure was the oauth2-401 session expiry; contract/cancel/consent journeys did not fail at summary-render in the observed runs). Extending coverage is one call-site line each once the live validation confirms the mechanism fix; not widened speculatively (addition budget).
+
+**Keyword-uniqueness re-keying:** the suite's uniqueness assert moves from keyword-only to (keyword, caller, phase) tuples — a fixture's interactive (af) and discovery (ka) selectors share the namespace keyword but are caller-gated apart; they can never both match one request.
+
+**Live validation (helios08, coordinated):** redeploy mock-llm from this branch per the helios session's environment recipe; success signal: AIAnalysis reaches a terminal phase WITH a summary (not InvestigationInconclusive) and the journeys pass the summary render.
 
 ## §2 Acceptance cells
 

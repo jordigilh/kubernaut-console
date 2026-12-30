@@ -92,7 +92,10 @@ done
 for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
   console_e2e_approval console_e2e_approval_decline console_e2e_approvals_review \
   console_e2e_approvals_review_2 console_e2e_full_remediation console_e2e_lifecycle \
-  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q console_e2e_339_r console_e2e_339_s; do
+  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q console_e2e_339_r console_e2e_339_s \
+  console_e2e_approval_discovery console_e2e_approval_decline_discovery console_e2e_approval_dismiss_discovery \
+  console_e2e_approvals_review_discovery console_e2e_approvals_review_2_discovery \
+  console_e2e_audit_lifecycle_discovery console_e2e_lifecycle_discovery console_e2e_lifecycle_oom_discovery; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
@@ -326,10 +329,50 @@ emit_signal_selector() {
 YAML
 }
 
+# emit_discovery_selector <selector-name> <ns> <workflow-name> <severity> <summary>
+# KA's internal workflow-discovery completion (caller ka, phase
+# workflow_discovery). The interactive journey's conversation carries the
+# fixture namespace, but the af-gated chat selectors cannot match a KA
+# request and the rca-phase signal selectors cannot either, so this request
+# fell to the default registry — which serves a workflow the fixture never
+# registered, the discovery loop idles, the watchdog expires, and no
+# investigation_summary artifact is ever produced (the #519 summary-render
+# stall, live-traced on the approval fixture). The selector carries the
+# FIXTURE's registered workflow id — exactly what the default registry
+# cannot know (upstream 2496 pattern,
+# test/services/mock-llm/scenarios/scenario_history_selection_2496.go:73-76).
+# Selector-level root_cause/severity mirror the interactive selectors: the
+# #2732 lesson — RootCause is the gate-clearing field on the submit rebuild.
+emit_discovery_selector() {
+  local sel_name="$1" ns="$2" workflow_name="$3" severity="$4" summary="$5"
+  local uuid
+  uuid="$(workflow_uuid "$workflow_name")" || exit 1
+  cat <<YAML
+      - name: "${sel_name}"
+        caller: "ka"
+        phase: "workflow_discovery"
+        keywords: ["${ns}"]
+        match_last_only: false
+        workflow_id: "${uuid}"
+        root_cause: "${summary}"
+        severity: "${severity}"
+        tool_call:
+          name: "submit_result_with_workflow"
+          arguments:
+            workflow_id: "${uuid}"
+            root_cause_analysis:
+              summary: "${summary}"
+              severity: "${severity}"
+YAML
+}
+
 selectors_yaml="scenario_selectors:"
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval \
   "$(fixture_ns console-e2e-approval)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approval_discovery \
+  "$(fixture_ns console-e2e-approval)" fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 # #214: the audit-lifecycle spec drives its own full remediation on the
 # dedicated statefulset-pvc fixture to seed a real correlation ID — the same
@@ -340,9 +383,15 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_audit_lifecycle \
   "$(fixture_ns console-e2e-audit-lifecycle)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_audit_lifecycle_discovery \
+  "$(fixture_ns console-e2e-audit-lifecycle)" fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_decline \
   "$(fixture_ns console-e2e-approval-2)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approval_decline_discovery \
+  "$(fixture_ns console-e2e-approval-2)" fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 # #225/#301 approvals-review: the independent second-operator RAR journeys
 # run on their own statefulset-pvc fixtures. Without selectors every
@@ -362,9 +411,18 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approvals_review_2
   "$(fixture_ns console-e2e-approvals-review-2)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approvals_review_discovery \
+  "$(fixture_ns console-e2e-approvals-review)" fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approvals_review_2_discovery \
+  "$(fixture_ns console-e2e-approvals-review-2)" fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_dismiss \
   "$(fixture_ns console-e2e-approval-3)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 warning \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approval_dismiss_discovery \
+  "$(fixture_ns console-e2e-approval-3)" increase-memory-limits-v1 warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_cancel \
   "$(fixture_ns console-e2e-cancel)" Deployment memory-eater apps/v1 \
@@ -393,9 +451,15 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle \
   crashloop-rollback-v1 high \
   "The worker Deployment is in CrashLoopBackOff after a bad release." \
   rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_lifecycle_discovery \
+  "$(fixture_ns console-e2e-lifecycle-3)" crashloop-rollback-v1 high \
+  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle_oom \
   "$(fixture_ns console-e2e-lifecycle-2)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 warning \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_lifecycle_oom_discovery \
+  "$(fixture_ns console-e2e-lifecycle-2)" increase-memory-limits-v1 warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_consent_gate \
   "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1 \
