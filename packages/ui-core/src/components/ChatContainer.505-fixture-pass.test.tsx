@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
@@ -88,15 +88,15 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     const link = await screen.findByRole("link", { name: /sign out as/i });
     await typeKeptDraft("secret-fp1-draft");
     // Positive control FIRST (non-vacuity): the visibilitychange listener is
-    // registered and its flush WRITES while the store is unfenced — this cell
-    // proves the flush path is live before proving it is later refused.
+    // registered and its flush WRITES synchronously while the store is
+    // unfenced. The assertion runs IMMEDIATELY after the single dispatch —
+    // the 250ms draft debounce cannot have fired yet (typed <250ms ago), so
+    // only the listener's flush can have written the drawer.
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     try {
       fireEvent(document, new Event("visibilitychange"));
-      await waitFor(async () => {
-        const drawers = await drawerKeysUnderPrefix(scope);
-        expect(drawers.join("\n")).toContain("secret-fp1-draft");
-      });
+      const flushed = await drawerKeysUnderPrefix(scope);
+      expect(flushed.join("\n")).toContain("secret-fp1-draft");
     } finally {
       delete (document as { visibilityState?: string }).visibilityState;
     }
@@ -135,9 +135,9 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     );
     const link = await screen.findByRole("link", { name: /sign out as/i });
     await typeKeptDraft("secret-fp2-draft");
-    // localStorage is file-scoped (shared storage); the baseline of
-    // pre-existing sentinels from earlier cells is captured so this cell
-    // asserts the sign-out wrote NO NEW sentinel.
+    // Storage is cleared per cell (beforeEach); the baseline capture is
+    // belt-and-braces — the sign-out must write NO NEW sentinel even if a
+    // future edit reintroduces cross-cell leakage.
     const fenceKeysBefore = new Set<string>();
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i)!;
