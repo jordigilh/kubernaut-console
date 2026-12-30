@@ -46,6 +46,8 @@ deploy:
 	kubectl rollout status deployment/kubernaut-console -n $(NAMESPACE) --timeout=120s
 	@echo ""
 	@echo "Console deployed. Access via: http://localhost:4180"
+	@echo "NOTE: run 'make copy-dist' to load the UI (a fresh pod serves an empty"
+	@echo "SPA volume until the dist copy lands)."
 	@echo "NOTE: Add http://localhost:4180/oauth2/callback to Dex redirectURIs"
 
 copy-dist: build

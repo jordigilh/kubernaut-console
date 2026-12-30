@@ -210,13 +210,22 @@ async function fetchJson(
         credentials: "same-origin" as RequestCredentials,
         signal: controller.signal,
       };
-      response = await (deadline ? Promise.race([send(options), deadline]) : send(options));
+      // The losing promise gets a noop catch so a late rejection after the
+      // deadline wins can never surface as unhandled (#424 sibling sweep —
+      // the canonical form is family-wide, not site-scoped). In the
+      // no-deadline branch the same promise is awaited directly (handled).
+      const sendPromise = send(options);
+      sendPromise.catch(() => undefined);
+      response = await (deadline ? Promise.race([sendPromise, deadline]) : sendPromise);
     } catch {
       return { ok: false, status: 0, timedOut };
     }
     if (!response.ok) return { ok: false, status: response.status };
     try {
-      const body = await (deadline ? Promise.race([response.json(), deadline]) : response.json());
+      // The losing promise gets a noop catch (#424 sibling sweep).
+      const jsonPromise = response.json();
+      jsonPromise.catch(() => undefined);
+      const body = await (deadline ? Promise.race([jsonPromise, deadline]) : jsonPromise);
       return { ok: true, body };
     } catch {
       if (timedOut) return { ok: false, status: response.status, timedOut };
@@ -391,7 +400,10 @@ export function createWorkflowsRead({ getToken, fetchImpl = globalThis.fetch.bin
       if (getToken) {
         let acquired: string | null;
         try {
-          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+          // The losing promise gets a noop catch (#424 sibling sweep).
+          const tokenPromise = Promise.resolve(getToken());
+          tokenPromise.catch(() => undefined);
+          acquired = await Promise.race([tokenPromise, deadline]);
         } catch {
           // Token acquisition sits inside the fail-closed boundary: a
           // rejecting provider never escapes the read as an unhandled

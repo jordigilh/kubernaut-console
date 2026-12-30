@@ -162,12 +162,14 @@ function execKube(args: string[], options: { input?: string } = {}): string {
 const readerGroup = process.env.LIVE_E2E_WORKFLOW_READER_GROUP ?? "sre";
 /** The granted persona's username for the impersonated SAR probe. */
 const sarProbeUser = process.env.LIVE_E2E_KEYCLOAK_USERNAME ?? "sre-user";
-/** The deny persona: reader-user holds only the remediation-case reader grants. */
+/** The deny persona: reader-user holds only the remediation-case reader
+ * grants. Persona independence (#444): the deny password never falls
+ * back to the sre OWNER persona's LIVE_E2E_KEYCLOAK_PASSWORD — a drifted
+ * LIVE_E2E_DENY_PASSWORD must fail loud at token mint (reader-user + the
+ * owner's password → 401), never silently borrow the owner persona's
+ * credential (AC-6). */
 const denyUsername = process.env.LIVE_E2E_DENY_USERNAME ?? "reader-user";
-const denyPassword =
-  process.env.LIVE_E2E_DENY_PASSWORD ??
-  process.env.LIVE_E2E_KEYCLOAK_PASSWORD ??
-  "password";
+const denyPassword = process.env.LIVE_E2E_DENY_PASSWORD ?? "password";
 
 /** Read states settle within the adapter's own 10s deadline; the poll budget
  * only covers slow login redirects (deny persona) and the first read after

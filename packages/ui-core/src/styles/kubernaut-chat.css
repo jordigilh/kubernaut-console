@@ -539,22 +539,6 @@
 .kn-header-cancel-btn:hover { color: #fff; background: rgba(220,38,38,0.5); }
 .kn-header-cancel-btn svg { width: 1.125rem; height: 1.125rem; }
 
-.kn-header-avatar {
-  display: flex;
-  height: 2rem;
-  width: 2rem;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9999px;
-  background: rgba(0,0,0,0.25);
-  color: #fff;
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-decoration: none;
-  transition: background 0.15s;
-}
-.kn-header-avatar:hover { background: rgba(0,0,0,0.35); }
-
 /* Messages area */
 .kn-messages {
   flex: 1;
@@ -1334,6 +1318,68 @@
   box-shadow: inset 2px 0 0 var(--kn-chat-accent-strong);
 }
 
+/* The permission-gated approval SIDE CARD — the action surface,
+   rendered by the presenter OUTSIDE the transcript (below the messages
+   region), fed solely by the verified
+   kubernaut_get_approval_request read. RAR-08/NAV-04: a denied read never
+   renders it. The ApprovalCard inside reuses the kn-card primitives
+   above. */
+.kn-chat .kn-approval-side-card {
+  margin: 0.5rem 0;
+  padding: 0 0.75rem;
+  /* CR #2: the card sits outside the transcript's scroll region; without
+     its own bound, long approval content (summaries + evidence) clipped
+     below the height-constrained parent. Bounded + scrolling per the
+     file's fixed-px convention (kn-thinking-body); overflow-y:auto makes
+     the flex automatic min-size 0, so the card yields space to the
+     transcript and composer before clipping its own content. */
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+/* CR #9 + owner ruling: the neutral access-changed notice rendered where
+   the cleared side card was. Session state only — no approval data; the
+   muted styling mirrors the restored-read-only notice idiom. */
+.kn-chat .kn-approval-access-note {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--kn-border);
+  border-left: 3px solid var(--kn-border);
+  border-radius: 6px;
+  background: var(--kn-surface);
+  color: var(--kn-text-muted, inherit);
+  font-size: 0.875rem;
+}
+
+/* The transcript's ONLY approval surface — a durable lightweight
+   REFERENCE MARKER. Inert by construction: no actions, no links; the
+   candidate ref is verified against the authoritative approvals read
+   before any action surface (the side card) appears. Scoped under .kn-chat
+   like its sibling rules; no margin-top — .kn-agent-content > * + * already
+   supplies it (stacking here would double it). */
+.kn-chat .kn-approval-ref-marker {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--kn-border);
+  border-left: 3px solid var(--kn-chat-accent-strong, var(--kn-border));
+  border-radius: 6px;
+  background: var(--kn-surface);
+  font-size: 0.875rem;
+}
+
+.kn-chat .kn-approval-ref-marker p {
+  margin: 0.25rem 0 0;
+}
+
+.kn-chat .kn-approval-ref-marker code {
+  font-family: inherit;
+  font-size: 0.8125rem;
+  word-break: break-all;
+}
+
+.kn-chat .kn-approval-ref-resolution {
+  color: var(--kn-text-muted, inherit);
+}
+
 /* #271 review: the ruled-out card's toggle — a real button for keyboard
    operability (WCAG 2.1.1); the card chrome stays on the wrapping div so
    the selected outline spans the whole card. The wrapping div itself is
@@ -1722,4 +1768,27 @@
 
 .kn-chat .kn-icon--inline {
   flex: none;
+}
+
+/* #402 (D7): the resync honest notes and the seam marker — scoped under the
+ * chat root like every rule in this stylesheet. The notice class is the
+ * single padding source: the pre-#402 hand-rolled blocks were folded onto
+ * the shared ResyncNote surface (gate rounds), so no inline padding
+ * remains anywhere. */
+.kn-chat .kn-restored-notice {
+  padding: 0.5rem 1rem;
+}
+
+.kn-chat .kn-resync-marker {
+  padding: 0.25rem 1rem;
+}
+
+/* The marker's reset is DELIBERATELY sibling-asymmetric (gate round): the
+ * marker renders a BARE <p> as its direct child (the UA default margin
+ * would break its tight one-line layout), while the notice's <p> sits
+ * inside the pre-existing .kn-approval-denied-card whose own layout owns
+ * its margins — resetting it here would silently alter the card's
+ * rendering. */
+.kn-chat .kn-resync-marker > p {
+  margin: 0;
 }

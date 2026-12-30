@@ -50,7 +50,7 @@ import {
  * structural ones ADR-014 Rev 1 ratifies (single presenter surfaces,
  * rule-10 live-count projection, transcript isolation on the presented
  * surface) and the page-scoped identity anchor (#309/#325 — the proxy's
- * /oauth2/userinfo, never the mount-hidden `.kn-header-avatar`).
+ * /oauth2/userinfo, never the mount-hidden sign-out chip; the .kn-header-avatar is retired).
  *
  * Terminal state is asserted via RR terminal phase ONLY (§5.2). Terminal
  * follow-up Q&A is excluded from this journey entirely (per the

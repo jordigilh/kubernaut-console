@@ -63,6 +63,17 @@ describe("VerificationTimer", () => {
     expect(screen.getByText("Alert decay check")).toBeInTheDocument();
   });
 
+  it("UT-CONSOLE-503-001: the two new contract step names render their labels", () => {
+    const steps: VerificationStep[] = [
+      { step: "metrics_check", status: "completed", elapsedSeconds: 42, updatedAt: Date.now() },
+      { step: "phase_transition", status: "failed", detail: "EA phase: Failed", updatedAt: Date.now() },
+    ];
+    render(<VerificationTimer stabilizationWindow={120} steps={steps} />);
+    expect(screen.getByText("Metrics comparison")).toBeInTheDocument();
+    expect(screen.getByText("Assessment phase")).toBeInTheDocument();
+    expect(screen.getByText("EA phase: Failed")).toBeInTheDocument();
+  });
+
   it("UT-CONSOLE-VERIFY-009: displays elapsed time for each step", () => {
     const steps: VerificationStep[] = [
       { step: "stabilization_elapsed", status: "completed", elapsedSeconds: 45, updatedAt: Date.now() },

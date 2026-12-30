@@ -90,6 +90,24 @@ beforeEach(async () => {
   otherKeys = other;
 });
 
+/** Gate round: the raw-snapshot probe pattern was repeated per cell — ONE
+ * generic reader plus ONE named view shape. The storage param is
+ * STRUCTURAL (the suites' MemoryStorage double does not implement the
+ * full Storage interface — the minimum getItem surface is all the reader
+ * needs); the named view carries every field the 007 cells read (draft
+ * included), and cells needing STILL more keep their own wider inline
+ * shapes. */
+type RawSnapshotView = { messages: Array<Record<string, unknown>>; draft?: string; stitchingProvenance?: string };
+
+function readRawSnapshot<T>(storage: { getItem(key: string): string | null }, keys: { snapshot: string }): T {
+  const raw = storage.getItem(keys.snapshot);
+  // Descriptive failure (gate round: the non-null assertion crashed with
+  // an opaque JSON.parse(null) when a save silently failed — this names
+  // the real cause: the snapshot was never written).
+  if (raw === null) throw new Error(`raw snapshot absent under ${keys.snapshot} — the save never landed`);
+  return JSON.parse(raw) as T;
+}
+
 describe("deriveChatHistoryKeys (ADR-014 §2 conversation-keyed drawers)", () => {
   it("derives distinct drawers per conversation and per session, sharing the session's drawer segment", async () => {
     const rotated = await deriveChatHistoryKeys({ ...SCOPE, session: "sess-2" }, CONVERSATION_A);
@@ -458,13 +476,16 @@ describe("createChatHistoryStore", () => {
           thinking: [{ id: "t1", type: "reasoning", text: "secret reasoning" }],
           thinkingLabel: "label",
           workflowOptions: [{ workflowId: "wf", name: "n", description: "d", parameters: { evil: "1" } }],
-          approvalRequest: { name: "rar", confidence: 1, confidenceLevel: "High", reason: "r", requiredBy: "x" },
           approvalResolution: { name: "rar", decision: "Approved" },
           alignmentVerdict: { result: "r", summary: "s", findings: [], flagged: 0, total: 0, circuit_breaker_activated: false },
           verificationSteps: [{ step: "alert_check", status: "completed", updatedAt: 1 }],
           targetDivergence: {} as never,
           verifyingStartedAt: 99,
           stabilizationWindow: 60,
+          // The durable lightweight approval reference marker is the
+          // transcript's only approval surface — it is PERSISTED (inert,
+          // candidate-only), unlike the actionable content above.
+          approvalRef: { ref: "rar-1", source: "live-rar" },
         }),
       ],
       draft: "",
@@ -472,9 +493,15 @@ describe("createChatHistoryStore", () => {
     });
     const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: unknown[]; interruptedAtSave: boolean };
     const saved = persisted.messages[0] as Record<string, unknown>;
-    for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalRequest", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
+    // approvalRequest is absent by TYPE (ChatMessage no longer carries it)
+    // — a fixture cannot set it, so a strip assertion for it would be
+    // permanently vacuous; it is removed rather than kept untestable.
+    for (const stripped of ["thinking", "thinkingLabel", "workflowOptions", "approvalResolution", "alignmentVerdict", "verificationSteps", "targetDivergence", "verifyingStartedAt", "stabilizationWindow", "isStreaming"]) {
       expect(saved[stripped]).toBeUndefined();
     }
+    // The marker persists (durable lightweight reference) while the
+    // actionable approval content above never does.
+    expect(saved.approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
     expect(persisted.interruptedAtSave).toBe(true);
   });
 
@@ -795,6 +822,81 @@ describe("restore-side projection (D7)", () => {
     }
   });
 
+  // The approval reference marker is DURABLE transcript content —
+  // it survives save/restore (validated), while a MALFORMED marker a
+  // tampered snapshot might carry rejects fail-closed like every other
+  // unvalidatable field. A restored marker is inert candidate-only text:
+  // it backs no link or action without live verification against the
+  // authoritative approvals read.
+  it("UT-CONSOLE-406-020: persists and restores the approval reference marker (both sources)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [
+        message({ approvalRef: { ref: "rar-1", source: "live-rar" } }),
+        message({ id: "m2", approvalRef: { ref: "rr-2", source: "session-approval-ref" } }),
+      ],
+      draft: "", phase: undefined,
+    });
+    const restored = store.load();
+    expect(restored!.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    expect(restored!.messages[1].approvalRef).toEqual({ ref: "rr-2", source: "session-approval-ref" });
+  });
+
+  it("UT-CONSOLE-406-021: a malformed marker in a tampered snapshot rejects the snapshot (fail-closed, no fabricated candidate)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const id = "33333333-3333-4333-8333-333333333333";
+    for (const bad of [null, 5, "rar-1", { ref: "", source: "live-rar" }, { ref: "rar-1", source: "unknown" }, { ref: "rar-1" }, { source: "live-rar" }]) {
+      storage.setItem(keys.snapshot, JSON.stringify({
+        version: CHAT_HISTORY_VERSION, conversationId: id, savedAt: now,
+        messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, approvalRef: bad }],
+        draft: "", phase: null, interruptedAtSave: false,
+      }));
+      expect(store.load()).toBeNull();
+    }
+  });
+
+  it("UT-CONSOLE-406-021b: extra keys on the marker never reach rest or restore (D7 projection keeps only {ref, source})", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Save side: a runtime message whose marker carries extra keys.
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [message({ approvalRef: { ref: "rar-1", source: "live-rar", injected: { evil: 1 } } as unknown as ChatMessage["approvalRef"] })],
+      draft: "", phase: undefined,
+    });
+    const persisted = JSON.parse(String(storage.getItem(keys.snapshot))) as { messages: [{ approvalRef: unknown }] };
+    expect(persisted.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+    // Restore side: a tampered snapshot marker with extra keys restores the
+    // validated pair only (isApprovalRefMarker accepts the core; the
+    // projection drops the rest).
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: "33333333-3333-4333-8333-333333333333", savedAt: now,
+      messages: [{ id: "x", role: "agent", text: "t", timestamp: 1, approvalRef: { ref: "rar-1", source: "live-rar", evil: 1 } }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const restored = store.load();
+    expect(restored!.messages[0].approvalRef).toEqual({ ref: "rar-1", source: "live-rar" });
+  });
+
+  it("UT-CONSOLE-406-046: the save-side projection drops a malformed approvalRef — the snapshot loads with the marker absent, never rejects the whole transcript", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // A runtime message whose marker fails isApprovalRefMarker (no ref) —
+    // the save side must drop the MARKER, never persist an unvalidatable one.
+    store.save({
+      conversationId: "33333333-3333-4333-8333-333333333333",
+      messages: [
+        message({ id: "m-kept", text: "kept" }),
+        message({ id: "m-bad", approvalRef: { source: "live-rar" } as unknown as ChatMessage["approvalRef"] }),
+      ],
+      draft: "", phase: undefined,
+    });
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages).toHaveLength(2);
+    expect(restored!.messages.find(m => m.id === "m-kept")!.text).toBe("kept");
+    expect(restored!.messages.find(m => m.id === "m-bad")!.approvalRef).toBeUndefined();
+  });
+
   it("truncates a single oversized message instead of dropping the save", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const huge = message({ text: "y".repeat(CHAT_HISTORY_MAX_BYTES) });
@@ -854,7 +956,7 @@ describe("CodeRabbit review: fence-first sweeps and limits", () => {
     expect(hasChatHistoryTombstone(storage, keys.snapshot)).toBe(true);
   });
 
-  it("load rejects oversized payloads and trims over-count snapshots to the newest window", () => {
+  it("load rejects oversized payloads and trims over-count snapshots to the cap", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     // Valid JSON with a MULTIBYTE draft: the payload is under the byte cap
     // in UTF-16 code units but over it in UTF-8 bytes, proving the check is
@@ -2912,5 +3014,1151 @@ describe("CodeRabbit #391 round-2: denial-vs-fence honesty, retained-window matc
     // load() refuses the same scope (the parity anchor).
     const store = createChatHistoryStore({ keys, storage, now: clock });
     expect(store.load()).toBeNull();
+  });
+});
+
+describe("UT-CONSOLE-402-005..007: #402 bridge fields and the stitching-provenance stamp (D3/D4/D5/D6 — the allowlist extension)", () => {
+  // Control objectives: AC-6 (fail-closed), SI-10 (input validation). The
+  // named line-level defect (round-1 finding 2): the store's exhaustive
+  // allowlist strips unknown message fields — without this extension
+  // serverMessageId/serverTime never reach rest and D3's floor strategy
+  // silently breaks.
+  //
+  // The raw storage.getItem/setItem writes in this block are DELIBERATE:
+  // they simulate tampered snapshots (wrong-typed, empty, unpaired, wrongly
+  // stamped) that a real save path could never produce — the only way to
+  // probe the LOAD-side validation is to write bytes the saver would refuse.
+  // The save-side probes at the end of 007 use the store's own save() for
+  // the symmetric path (gate finding).
+
+  /** The canonical valid RFC3339 serverTime (gate round: the literal was
+   * repeated ~20 times across these cells — one constant, no drift). */
+  const VALID_TIME = "2026-12-21T10:00:00Z";
+
+  it("UT-CONSOLE-402-005: serverMessageId, serverTime and resyncMarker survive save → load (the round-trip cell)", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({
+      conversationId: CONVERSATION_A,
+      messages: [
+        message({ serverMessageId: "mid-1", serverTime: VALID_TIME }),
+        message({ resyncMarker: true, text: "Recorded content below this point." }),
+      ],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages[0]!.serverMessageId).toBe("mid-1");
+    expect(restored!.messages[0]!.serverTime).toBe(VALID_TIME);
+    expect(restored!.messages[1]!.resyncMarker).toBe(true);
+  });
+
+  it("UT-CONSOLE-402-006: the stamping invariant — provenance is stamped ONLY when the save carries ≥1 bridge id", async () => {
+    const stamped = createChatHistoryStore({ keys, storage, now: clock });
+    // The save SUCCEEDED before the raw parse (gate round: a silently
+    // failed save left getItem null and JSON.parse(null) parsing "null").
+    expect(stamped.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-1", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const persisted = readRawSnapshot<{ stitchingProvenance?: string }>(storage, keys!);
+    expect(persisted.stitchingProvenance).toBe("bridge");
+
+    // A bridge-era save of pre-bridge content is UNSTAMPED — it stays
+    // pre-change mode (D5, round-2 N1: exact mode without a floor is the
+    // duplicate-transcript path, unreachable by construction).
+    const conversationB = await deriveChatHistoryKeys(SCOPE, CONVERSATION_B);
+    const unstamped = createChatHistoryStore({ keys: conversationB!, storage, now: clock });
+    // The save SUCCEEDED before the raw parse (gate round — same discipline
+    // as the stamped probe above).
+    expect(unstamped.save({
+      conversationId: CONVERSATION_B,
+      messages: [message({}), message({ resyncMarker: true })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const persistedB = readRawSnapshot<{ stitchingProvenance?: string }>(storage, conversationB!);
+    expect(persistedB.stitchingProvenance).toBeUndefined();
+  });
+
+  /** Bulk agent messages for the trim cells (gate round: three
+   * near-identical inline builders — one helper). */
+  const bulkMessages = (prefix: string, length: number): ChatMessage[] =>
+    Array.from({ length }, (_, i) => ({ id: `${prefix}-${i}`, role: "agent" as const, text: `${prefix} ${i}`, timestamp: i }));
+
+  // Shared UT-007 fixtures (gate round: the bundle was split into a–d
+  // cells; the write/base/msg helpers are hoisted here so every cell sees
+  // the SAME shapes).
+  const write007 = (value: unknown) => storage.setItem(keys.snapshot, JSON.stringify(value));
+  const base007 = (messages: unknown[], extra: Record<string, unknown> = {}) => ({
+    version: CHAT_HISTORY_VERSION,
+    conversationId: CONVERSATION_A,
+    savedAt: now,
+    messages,
+    draft: "",
+    phase: null,
+    interruptedAtSave: false,
+    ...extra,
+  });
+  const msg007 = (extra: Record<string, unknown>) => ({
+    id: "m-1", role: "agent", text: "hello", timestamp: 1234, ...extra,
+  });
+
+  it("UT-CONSOLE-402-007a: the load-side type matrix and the stamp enum (pre-#402 snapshots stay loadable)", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+
+    // A pre-#402 snapshot (no provenance, no bridge fields) loads unchanged —
+    // the RESTORED value is asserted, not just non-nullity (gate round).
+    write007(base007([msg007({})]));
+    const preSnapshot = store.load();
+    expect(preSnapshot).not.toBeNull();
+    expect(preSnapshot!.stitchingProvenance).toBeUndefined();
+    expect(preSnapshot!.messages).toHaveLength(1);
+
+    // Wrong-typed serverMessageId rejects the message and the snapshot.
+    write007(base007([msg007({ serverMessageId: 42 })]));
+    expect(store.load()).toBeNull();
+
+    // Wrong-typed serverTime rejects.
+    write007(base007([msg007({ serverTime: 42 })]));
+    expect(store.load()).toBeNull();
+
+    // The resync marker is true-only.
+    write007(base007([msg007({ resyncMarker: false })]));
+    expect(store.load()).toBeNull();
+
+    // A wrong-valued provenance stamp rejects the whole snapshot (it decides
+    // the stitching mode — not presentation-only).
+    write007(base007([msg007({})], { stitchingProvenance: "pre-change" }));
+    expect(store.load()).toBeNull();
+    // The enum boundary: the only legal values are undefined and "bridge";
+    // any other STRING is as invalid as the wrong-valued stamp above, and a
+    // WRONG-TYPED value likewise (gate round: the string near-misses were
+    // probed, the type near-miss was not).
+    write007(base007([msg007({})], { stitchingProvenance: "BRIDGE" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({})], { stitchingProvenance: "" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({})], { stitchingProvenance: 42 }));
+    expect(store.load()).toBeNull();
+
+    // The one legal stamp value loads — with the pair and the stamp BOTH
+    // visible on the restored value (gate round: non-nullity alone passes
+    // for any loadable shape).
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: VALID_TIME })], { stitchingProvenance: "bridge" }));
+    const legalRestored = store.load();
+    expect(legalRestored).not.toBeNull();
+    expect(legalRestored!.stitchingProvenance).toBe("bridge");
+    expect(legalRestored!.messages).toHaveLength(1);
+    expect(legalRestored!.messages[0]!.serverMessageId).toBe("mid-1");
+
+    // SAVE-side positive probe (gate finding: the symmetry probes asserted
+    // only negative properties): a GOOD pair persists and stamps.
+    const positiveStore = createChatHistoryStore({ keys, storage, now: clock });
+    // The save SUCCEEDED before the raw parse (gate round — the same
+    // discipline as the stamped probe above).
+    expect(positiveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-good", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const positiveRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(positiveRaw.messages[0]!.serverMessageId).toBe("mid-good");
+    expect(positiveRaw.messages[0]!.serverTime).toBe(VALID_TIME);
+    expect(positiveRaw.stitchingProvenance).toBe("bridge");
+    const restoredPositive = createChatHistoryStore({ keys, storage, now: clock }).load();
+    expect(restoredPositive?.stitchingProvenance).toBe("bridge");
+    expect(restoredPositive?.messages[0]!.serverMessageId).toBe("mid-good");
+  });
+  it("UT-CONSOLE-402-007b: the stamping invariant and the bidirectional cross-checks", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // The stamping-invariant boundary (gate round-3): an id WITHOUT a usable
+    // serverTime is not a complete bridge pair — the stamped form REJECTS
+    // (exact mode requires the floor), and the unstamped form with a lone id
+    // also rejects (the pair cross-check is bidirectional).
+    write007(base007([msg007({ serverMessageId: "mid-1" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverMessageId: "mid-1" })]));
+    expect(store.load()).toBeNull();
+
+    // The load-side stamping cross-check (store-review finding 4): a "bridge"
+    // stamp with zero bridge ids is the tampered invariant violation — it
+    // fails closed rather than running exact mode against no floor.
+    write007(base007([msg007({})], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+
+    // Wrong-TYPED resyncMarker rejects (the id/time type probes at the top
+    // of this cell already cover 42-as-id and 42-as-time; this completes
+    // the type matrix — both the string and the number near-misses —
+    // without duplicating them).
+    write007(base007([msg007({ resyncMarker: "yes" })]));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ resyncMarker: 42 })]));
+    expect(store.load()).toBeNull();
+
+    // Empty-string bridge fields are rejected (store-review finding 3): a
+    // tampered empty key must not enter the dedupe set or stamp the snapshot.
+    write007(base007([msg007({ serverMessageId: "" })]));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverTime: "" })]));
+    expect(store.load()).toBeNull();
+
+    // RFC3339 near-miss probes (gate round): shapes Date.parse ACCEPTS but
+    // the canonical pattern REJECTS — date-only, year-only, no timezone —
+    // must never become floor candidates. The space-separator and
+    // lowercase-z forms are ACCEPTED by the family pattern (probe the
+    // accepted boundary positively).
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026-12-21" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "2026-12-21T10:00:00" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    // The FAMILY CONTRACT's permissive forms, pinned as REQUIRED behavior
+    // (OCR round: not implementation detail — the family pattern
+    // (clusters-read.ts:46 and siblings) deliberately accepts these, so
+    // the upstream may emit them; rejecting would drop recorded content):
+    // the space separator and the lowercase z both form valid pairs.
+    write007(base007([msg007({ serverMessageId: "mid-acc", serverTime: "2026-12-21 10:00:00Z" })], { stitchingProvenance: "bridge" }));
+    const accSpace = store.load();
+    expect(accSpace).not.toBeNull();
+    expect(accSpace!.stitchingProvenance).toBe("bridge");
+    // The PAIR survives restoration too (gate round: the stamp alone
+    // passes for any loadable shape).
+    expect(accSpace!.messages[0]!.serverMessageId).toBe("mid-acc");
+    expect(accSpace!.messages[0]!.serverTime).toBe("2026-12-21 10:00:00Z");
+    write007(base007([msg007({ serverMessageId: "mid-acc2", serverTime: "2026-12-21T10:00:00z" })], { stitchingProvenance: "bridge" }));
+    const accLowerZ = store.load();
+    expect(accLowerZ).not.toBeNull();
+    expect(accLowerZ!.stitchingProvenance).toBe("bridge");
+    expect(accLowerZ!.messages[0]!.serverMessageId).toBe("mid-acc2");
+    expect(accLowerZ!.messages[0]!.serverTime).toBe("2026-12-21T10:00:00z");
+
+    // The unstamped-with-COMPLETE-pair rejection (gate round: the reverse
+    // cross-check direction had no probe — a pair present without the
+    // stamp is as tampered as a stamp without a pair).
+    write007(base007([msg007({ serverMessageId: "mid-unstamped", serverTime: VALID_TIME })]));
+    expect(store.load()).toBeNull();
+
+    // Pair-atomicity boundary probes (gate finding — BOTH halves): a LONE
+    // TIME is as tampered as a lone id — the LOAD-side message validator
+    // rejects a keyed half without its pair, and the SAVE-side
+    // all-or-nothing write (probed below at the save-symmetry section)
+    // never persists either half alone, in stamped OR unstamped snapshots.
+    write007(base007([msg007({ serverTime: VALID_TIME })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverTime: VALID_TIME })]));
+    expect(store.load()).toBeNull();
+    write007(base007([msg007({ serverMessageId: "mid-1", serverTime: "banana" })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    // The EVERY-clause boundary (gate round): a MIXED keyed set — one
+    // COMPLETE pair beside one keyed-but-incomplete entry — fails the
+    // load-side `keyed.every(isCompleteBridgePair)` cross-check even though
+    // a complete pair exists (the some() stamp and the every() check are
+    // DIFFERENT predicates; the mixed set is where they diverge).
+    write007(base007([
+      msg007({ serverMessageId: "mid-ok", serverTime: VALID_TIME }),
+      msg007({ serverMessageId: "mid-bad" }),
+    ], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    // The WHITESPACE-ONLY id (gate round): rejected by the message
+    // validator's TRIM gate (an unkeyable blank), not the cross-check's
+    // keyed-every clause — the comment previously misattributed it.
+    write007(base007([msg007({ serverMessageId: "   ", serverTime: VALID_TIME })], { stitchingProvenance: "bridge" }));
+    expect(store.load()).toBeNull();
+    // Both halves of the unstamped branch are covered by the probes in
+    // this cell: the lone-TIME rejection immediately above and the earlier
+    // lone-ID rejection — the cross-check rejects ANY keyed message in an
+    // unstamped snapshot, so an explicit id-without-time variant would
+    // duplicate the lone-ID case.
+
+    // SAVE-side symmetry probe (gate finding): an in-memory message carrying
+    // an empty or unparseable bridge value never persists EITHER half of the
+    // pair — the save-side all-or-neither predicate drops both fields, so
+    // the stored snapshot stays loadable and unstamped (gate round: assert
+    // BOTH halves — the lone time must not persist beside the dropped id).
+    const saveStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw.stitchingProvenance).toBeUndefined();
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-1", serverTime: "banana" })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw2 = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw2.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw2.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw2.stitchingProvenance).toBeUndefined();
+    // The LONE-ID half (gate round: the comment claims "never persists
+    // EITHER half alone" but only the lone-TIME direction was probed
+    // save-side): an id without a time drops BOTH fields.
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-lone" })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw3 = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw3.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw3.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw3.stitchingProvenance).toBeUndefined();
+    // WHITESPACE-ONLY id (gate round): the trim-gated predicate rejects it
+    // like the empty string — neither half persists.
+    expect(saveStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "   ", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const savedRaw4 = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(savedRaw4.messages[0]!.serverMessageId).toBeUndefined();
+    expect(savedRaw4.messages[0]!.serverTime).toBeUndefined();
+    expect(savedRaw4.stitchingProvenance).toBeUndefined();
+    // The snapshot the strict save wrote still loads.
+    expect(createChatHistoryStore({ keys, storage, now: clock }).load()).not.toBeNull();
+  });
+  it("UT-CONSOLE-402-007c: the restore-trim re-derivation and the trim boundaries", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // The RESTORE-TRIM re-derivation with the FLOOR ANCHOR (design
+    // amendment): a stamped snapshot whose ONLY keyed pair sits in the
+    // OLDEST region is that pair's anchor — the trim exempts it, evicts
+    // keyless entries instead, and the re-derived stamp HOLDS (the pair
+    // and its floor survive the restore).
+    const bulkTrimMessages: ChatMessage[] = bulkMessages("bulk", CHAT_HISTORY_MAX_MESSAGES + 5);
+    bulkTrimMessages[0] = { ...bulkTrimMessages[0]!, serverMessageId: "mid-trimmed", serverTime: VALID_TIME };
+    write007(base007(bulkTrimMessages, { stitchingProvenance: "bridge" }));
+    const trimmedRestored = store.load();
+    expect(trimmedRestored).not.toBeNull();
+    // The restored floor and the stamp describe the same retained bytes.
+    expect(trimmedRestored!.stitchingProvenance).toBe("bridge");
+    expect(trimmedRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(trimmedRestored!.messages.some((m) => m.serverMessageId === "mid-trimmed")).toBe(true);
+
+    // All-keyed: the trim evicts the OLDEST KEYED entries; the newest
+    // pairs survive with the stamp.
+    const edgeMessages: ChatMessage[] = bulkMessages("edge", CHAT_HISTORY_MAX_MESSAGES + 5).map((m, i) => ({ ...m, serverMessageId: `mid-edge-${i}`, serverTime: VALID_TIME }));
+    write007(base007(edgeMessages, { stitchingProvenance: "bridge" }));
+    const edgeRestored = store.load();
+    expect(edgeRestored).not.toBeNull();
+    expect(edgeRestored!.stitchingProvenance).toBe("bridge");
+    expect(edgeRestored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(edgeRestored!.messages.some((m) => m.serverMessageId === "mid-edge-4")).toBe(false);
+    expect(edgeRestored!.messages.some((m) => m.serverMessageId === `mid-edge-${CHAT_HISTORY_MAX_MESSAGES + 4}`)).toBe(true);
+
+    // A LONE pair anywhere in an over-cap snapshot is the FLOOR ANCHOR —
+    // it survives the trim and the stamp holds (design amendment).
+    const evictedEdgeMessages: ChatMessage[] = bulkMessages("evict-edge", CHAT_HISTORY_MAX_MESSAGES + 5);
+    evictedEdgeMessages[4] = { ...evictedEdgeMessages[4]!, serverMessageId: "mid-evict-edge", serverTime: VALID_TIME };
+    write007(base007(evictedEdgeMessages, { stitchingProvenance: "bridge" }));
+    const evictedEdgeRestored = store.load();
+    expect(evictedEdgeRestored).not.toBeNull();
+    expect(evictedEdgeRestored!.stitchingProvenance).toBe("bridge");
+    expect(evictedEdgeRestored!.messages.some((m) => m.serverMessageId === "mid-evict-edge")).toBe(true);
+
+    const retainedMessages: ChatMessage[] = bulkMessages("keep", CHAT_HISTORY_MAX_MESSAGES + 5);
+    retainedMessages[retainedMessages.length - 1] = { ...retainedMessages[retainedMessages.length - 1]!, serverMessageId: "mid-kept", serverTime: VALID_TIME };
+    write007(base007(retainedMessages, { stitchingProvenance: "bridge" }));
+    const retainedRestored = store.load();
+    expect(retainedRestored).not.toBeNull();
+    expect(retainedRestored!.stitchingProvenance).toBe("bridge");
+    expect(retainedRestored!.messages.some((m) => m.serverMessageId === "mid-kept")).toBe(true);
+  });
+  it("UT-CONSOLE-402-007d: the count-cap and byte-cap eviction stamping", async () => {
+    // The COUNT-CAP EVICTION boundary with the FLOOR ANCHOR (design
+    // amendment): a save whose only keyed pair would have been evicted by
+    // the message cap KEEPS it — the pair is the anchor, keyless fill goes
+    // instead, and the save lands STAMPED. The BYTE-cap path
+    // (draft-shrink, then message-trim, then text-truncate) re-serializes
+    // through the SAME stamping predicate — probed directly below.
+    const evictStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(evictStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [
+        message({ serverMessageId: "mid-evicted", serverTime: VALID_TIME }),
+        ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 5 }, (_, i) => message({ id: `fill-${i}`, text: `fill ${i}`, timestamp: i + 1 })),
+      ],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const evictRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(evictRaw.stitchingProvenance).toBe("bridge");
+    // The OBSERVABLE trim: the message count is capped at MAX while the
+    // anchor pair SURVIVES the cap.
+    expect(evictRaw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(evictRaw.messages.some((m) => m.serverMessageId === "mid-evicted")).toBe(true);
+    // The RESTORED VIEW agrees.
+    const evictRestored = evictStore.load();
+    expect(evictRestored).not.toBeNull();
+    expect(evictRestored!.stitchingProvenance).toBe("bridge");
+
+    // The BYTE-CAP STAMPING probe (gate round): an oversized DRAFT forces
+    // the byte-cap shrink loop (draft-first eviction preference) while the
+    // complete pair SURVIVES — the stamping predicate still runs and the
+    // snapshot lands STAMPED through the byte path.
+    const byteStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(byteStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-byte", serverTime: VALID_TIME })],
+      draft: "x".repeat(CHAT_HISTORY_MAX_BYTES * 2),
+      phase: undefined,
+    })).toBe(true);
+    const byteRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    // The shrink loop converged UNDER the cap (seeded at 2× the cap, so
+    // the halving loop cannot cross in a single step — gate round); the
+    // stamp held through the byte path. The loop's exit condition (the
+    // serialized total under the cap) is the observable; the iteration
+    // count is not directly asserted. The PAIR SURVIVED the byte path
+    // (gate round: the stamp alone doesn't prove it).
+    expect((byteRaw.draft ?? "").length).toBeLessThan(CHAT_HISTORY_MAX_BYTES);
+    expect((byteRaw.draft ?? "").length).toBeGreaterThan(0);
+    expect(byteRaw.stitchingProvenance).toBe("bridge");
+    expect((byteRaw.messages ?? []).some((m) => m.serverMessageId === "mid-byte" && m.serverTime === VALID_TIME)).toBe(true);
+    const byteRestored = byteStore.load();
+    expect(byteRestored).not.toBeNull();
+    expect(byteRestored!.stitchingProvenance).toBe("bridge");
+    expect(byteRestored!.messages.some((m) => m.serverMessageId === "mid-byte")).toBe(true);
+
+    // The bulk is KEYED so the distinct pair at the NEWEST end survives
+    // the replayability trim.
+    const trimStore = createChatHistoryStore({ keys, storage, now: clock });
+    const bulkyMessages = Array.from({ length: 60 }, (_, i) => message({ id: `bulk-${i}`, text: "y".repeat(8192), timestamp: i, serverMessageId: `mid-bulk-${i}`, serverTime: VALID_TIME }));
+    bulkyMessages.push(message({ id: "pair-newest", serverMessageId: "mid-trim-byte", serverTime: VALID_TIME, timestamp: 10_000 }));
+    expect(trimStore.save({
+      conversationId: CONVERSATION_A,
+      messages: bulkyMessages,
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const trimRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect((trimRaw.messages ?? []).length).toBeLessThan(bulkyMessages.length);
+    expect(trimRaw.stitchingProvenance).toBe("bridge");
+    expect((trimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-trim-byte")).toBe(true);
+
+    // The byte-path message-trim with the FLOOR ANCHOR (design amendment):
+    // the LONE pair at the OLDEST end is the anchor — the byte loop evicts
+    // keyless bulk instead, and the re-serialized snapshot lands STAMPED
+    // (the stamp derives from the final, trimmed array).
+    const evictTrimStore = createChatHistoryStore({ keys, storage, now: clock });
+    const evictBulk = Array.from({ length: 60 }, (_, i) => message({ id: `eb-${i}`, text: "w".repeat(8192), timestamp: i }));
+    evictBulk.unshift(message({ id: "pair-oldest", serverMessageId: "mid-evict-trim", serverTime: VALID_TIME, timestamp: -1 }));
+    expect(evictTrimStore.save({
+      conversationId: CONVERSATION_A,
+      messages: evictBulk,
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const evictTrimRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect(evictTrimRaw.stitchingProvenance).toBe("bridge");
+    expect((evictTrimRaw.messages ?? []).some((m) => m.serverMessageId === "mid-evict-trim")).toBe(true);
+
+    // The EXACT-CAP pass-through (gate round: the slice boundary — a save of
+    // EXACTLY MAX messages trims nothing; the pair inside stays and the
+    // stamp holds).
+    const exactStore = createChatHistoryStore({ keys, storage, now: clock });
+    const exactMessages: ChatMessage[] = bulkMessages("exact", CHAT_HISTORY_MAX_MESSAGES);
+    exactMessages[0] = { ...exactMessages[0]!, serverMessageId: "mid-exact", serverTime: VALID_TIME };
+    expect(exactStore.save({
+      conversationId: CONVERSATION_A,
+      messages: exactMessages,
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const exactRaw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    expect((exactRaw.messages ?? []).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(exactRaw.stitchingProvenance).toBe("bridge");
+
+    // The byte-path TEXT-TRUNCATION stage (gate round: the draft-shrink and
+    // message-trim stages were probed, this one only named): a SINGLE
+    // message whose text alone exceeds the cap cannot trim further — the
+    // halving loop truncates the TEXT with the explicit marker.
+    const truncateStore = createChatHistoryStore({ keys, storage, now: clock });
+    expect(truncateStore.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ id: "huge", text: "z".repeat(CHAT_HISTORY_MAX_BYTES * 2), timestamp: 1 })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    const truncateRaw = readRawSnapshot<{ messages?: Array<{ text?: string }>; stitchingProvenance?: string }>(storage, keys!);
+    expect(truncateRaw.messages).toHaveLength(1);
+    const truncatedText = truncateRaw.messages![0]!.text ?? "";
+    expect(truncatedText).toContain("[message truncated to fit browser storage limits]");
+    expect(truncatedText.length).toBeLessThan(CHAT_HISTORY_MAX_BYTES);
+    expect(truncatedText.length).toBeGreaterThan(0);
+    // The stamp is pinned too (gate round: this is the one byte-path stage
+    // whose #402 outcome went unasserted): the single truncated message
+    // carries NO pair, so the snapshot lands UNSTAMPED — the honest
+    // outcome, not an omission.
+    expect(truncateRaw.stitchingProvenance).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-425-002: save-side count-cap eviction prefers SERVER-KEYED messages — browser-only originals survive count pressure", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const originals = Array.from({ length: 40 }, (_, i) => message({ id: `c-orig-${i}`, text: `orig ${i}`, timestamp: i }));
+    const keyed = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 30 }, (_, i) => message({ id: `c-keyed-${i}`, text: `keyed ${i}`, timestamp: 100 + i, serverMessageId: `mid-c-${i}`, serverTime: VALID_TIME }));
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...originals, ...keyed], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const saved = raw.messages ?? [];
+    expect(saved.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    for (const original of originals) {
+      expect(saved.some((m) => m.id === original.id)).toBe(true);
+    }
+    expect(saved.some((m) => m.id === "c-keyed-0")).toBe(false);
+    expect(saved.some((m) => m.id === `c-keyed-${keyed.length - 1}`)).toBe(true);
+  });
+
+  it("UT-CONSOLE-425-003: restore-side count-cap eviction prefers SERVER-KEYED messages too — reader and drawer discovery share the trim window", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // The oldest keyless original carries an rrId: the discovery's shared
+    // trim must RETAIN it (pre-fix newest-N dropped the oldest originals,
+    // so the drawer lookup found no match).
+    const originals = Array.from({ length: 40 }, (_, i) => msg007({ id: `r-orig-${i}`, text: `r orig ${i}`, timestamp: i, ...(i === 0 ? { rrId: "rr-shared-window" } : {}) }));
+    const keyed = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 25 }, (_, i) => msg007({ id: `r-keyed-${i}`, text: `r keyed ${i}`, timestamp: 100 + i, serverMessageId: `mid-r-${i}`, serverTime: VALID_TIME }));
+    write007(base007([...originals, ...keyed], { stitchingProvenance: "bridge" }));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    const restoredIds = new Set(restored!.messages.map((m) => m.id));
+    for (const original of originals) {
+      expect(restoredIds.has(original.id)).toBe(true);
+    }
+    expect(restoredIds.has("r-keyed-0")).toBe(false);
+    expect(restoredIds.has(`r-keyed-${keyed.length - 1}`)).toBe(true);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.stitchingProvenance).toBe("bridge");
+    // The drawer discovery sees the SAME retained window: the rrId on the
+    // oldest surviving original matches.
+    expect(discoverDrawerByRrId(storage, keys, "rr-shared-window", now)).toEqual({ outcome: "drawer", drawer: { key: keys.snapshot, conversationId: CONVERSATION_A, savedAt: now } });
+  });
+
+  it("UT-CONSOLE-425-004: the byte loop's oversized-paste boundary — a keyless entry ALONE over the cap truncates in place; at or under the cap the preference keeps it intact", () => {
+    // Range (b): the paste's text alone exceeds the byte cap — eviction
+    // can never preserve it, so it is truncated in place FIRST and no
+    // keyed pair is sacrificed for it.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyed = Array.from({ length: 20 }, (_, i) => message({ id: `p-keyed-${i}`, text: "k".repeat(4 * 1024), timestamp: i, serverMessageId: `mid-p-${i}`, serverTime: VALID_TIME }));
+    const paste = message({ id: "p-paste", text: "z".repeat(300 * 1024), timestamp: 100 });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyed, paste], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const saved = raw.messages ?? [];
+    expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+    expect(raw.stitchingProvenance).toBe("bridge");
+    expect(saved.filter((m) => m.serverMessageId !== undefined).length).toBe(keyed.length);
+    const savedPaste = saved.find((m) => m.id === "p-paste") as { text?: string } | undefined;
+    expect(savedPaste).toBeDefined();
+    expect((savedPaste?.text ?? "").length).toBeLessThan(paste.text.length);
+    expect(savedPaste?.text).toContain("[message truncated to fit browser storage limits]");
+
+    // Range (a): the paste FITS beside the rest after keyed eviction —
+    // the preference applies (keyed sacrificed first, re-readable), and
+    // the paste survives INTACT.
+    const storeA = createChatHistoryStore({ keys, storage, now: clock });
+    const keyedA = Array.from({ length: 40 }, (_, i) => message({ id: `a-keyed-${i}`, text: "k".repeat(5 * 1024), timestamp: i, serverMessageId: `mid-a-${i}`, serverTime: VALID_TIME }));
+    const pasteA = message({ id: "a-paste", text: "z".repeat(100 * 1024), timestamp: 1000 });
+    expect(storeA.save({ conversationId: CONVERSATION_A, messages: [...keyedA, pasteA], draft: "", phase: undefined })).toBe(true);
+    const rawA = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const savedA = rawA.messages ?? [];
+    expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+    const savedPasteA = savedA.find((m) => m.id === "a-paste") as { text?: string } | undefined;
+    expect(savedPasteA).toBeDefined();
+    expect(savedPasteA?.text).toBe(pasteA.text);
+    expect(rawA.stitchingProvenance).toBe("bridge");
+    expect(savedA.filter((m) => m.serverMessageId !== undefined).length).toBeLessThan(keyedA.length);
+  });
+
+  it("UT-CONSOLE-425-011: the floor anchor — neither trim evicts the max-serverTime keyed entry, so a partial trim never orphans keyed events above the surviving floor (design amendment)", () => {
+    // Save-side: excess EQUALS the keyed count. Pre-amendment the count
+    // trim evicted EVERY keyed pair (oldest-first), destroying the
+    // serverTime read floor; the amendment pins the max-serverTime entry
+    // (the anchor) — the OLDER keyed pair and a keyless entry go instead,
+    // and the save lands STAMPED with the anchor intact.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = bulkMessages("anchor", CHAT_HISTORY_MAX_MESSAGES);
+    const olderKeyed = message({ id: "anchor-old-keyed", text: "older keyed", timestamp: 200, serverMessageId: "mid-anchor-old", serverTime: "2026-12-21T09:00:00Z" });
+    const anchor = message({ id: "anchor-new-keyed", text: "anchor keyed", timestamp: 201, serverMessageId: "mid-anchor-new", serverTime: VALID_TIME });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyless, olderKeyed, anchor], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const saved = raw.messages ?? [];
+    expect(saved).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(raw.stitchingProvenance).toBe("bridge");
+    expect(saved.some((m) => m.id === "anchor-new-keyed" && m.serverTime === VALID_TIME)).toBe(true);
+    expect(saved.some((m) => m.id === "anchor-old-keyed")).toBe(false);
+    expect(saved.some((m) => m.id === "anchor-0")).toBe(false);
+    // The RESTORED view agrees and exact mode stays armed.
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.stitchingProvenance).toBe("bridge");
+    expect(restored!.messages.some((m) => m.serverMessageId === "mid-anchor-new")).toBe(true);
+
+    // Restore-side: the SAME shape through the reader's shared trim — the
+    // anchor survives the load trim and the re-derived stamp holds.
+    const restoreStore = createChatHistoryStore({ keys, storage, now: clock });
+    const rKeyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => msg007({ id: `ra-${i}`, text: `ra ${i}`, timestamp: i }));
+    write007(base007([
+      ...rKeyless,
+      msg007({ id: "ra-old", serverMessageId: "mid-ra-old", serverTime: "2026-12-21T09:00:00Z", timestamp: 200 }),
+      msg007({ id: "ra-anchor", serverMessageId: "mid-ra-anchor", serverTime: VALID_TIME, timestamp: 201 }),
+    ], { stitchingProvenance: "bridge" }));
+    const rRestored = restoreStore.load();
+    expect(rRestored).not.toBeNull();
+    expect(rRestored!.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(rRestored!.stitchingProvenance).toBe("bridge");
+    expect(rRestored!.messages.some((m) => m.serverMessageId === "mid-ra-anchor")).toBe(true);
+    expect(rRestored!.messages.some((m) => m.serverMessageId === "mid-ra-old")).toBe(false);
+  });
+
+  it("UT-CONSOLE-488-001: the floor anchor is chronological — a fractional-seconds max survives the count-cap trim that raw string order evicts", () => {
+    // Control objectives: FedRAMP AU-2/AU-3 (record reconstructability —
+    // evicting the true max keyed pair orphans keyed events above the
+    // surviving floor, a partial loss the degrade ladder does not cover).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = bulkMessages("anchor-frac", CHAT_HISTORY_MAX_MESSAGES);
+    // Raw string order puts the PLAIN timestamp after the fraction
+    // ('.' < 'Z'), so the pre-fix anchor is the plain pair and the
+    // fraction pair — chronologically LATER — loses its exemption.
+    const olderKeyed = message({ id: "frac-old-keyed", text: "older keyed", timestamp: 200, serverMessageId: "mid-frac-old", serverTime: "2026-12-21T09:00:00Z" });
+    const anchor = message({ id: "frac-new-keyed", text: "anchor keyed", timestamp: 201, serverMessageId: "mid-frac-new", serverTime: "2026-12-21T09:00:00.5Z" });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyless, olderKeyed, anchor], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys);
+    const saved = raw.messages ?? [];
+    expect(saved).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(raw.stitchingProvenance).toBe("bridge");
+    expect(saved.some((m) => m.id === "frac-new-keyed" && m.serverTime === "2026-12-21T09:00:00.5Z")).toBe(true);
+    expect(saved.some((m) => m.id === "frac-old-keyed")).toBe(false);
+    expect(saved.some((m) => m.id === "anchor-frac-0")).toBe(false);
+  });
+
+  it("UT-CONSOLE-488-002: the load-side shared trim agrees — a numeric-offset entry's raw-string advantage no longer decides the anchor", () => {
+    // Control objectives: FedRAMP AU-2/AU-3 (the restore trim and the
+    // save trim share the anchor rule, so the retained windows cannot
+    // diverge).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const rKeyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => msg007({ id: `off-ra-${i}`, text: `ra ${i}`, timestamp: i }));
+    write007(base007([
+      ...rKeyless,
+      // 10:00+01:00 == 09:00Z: chronologically EARLIER than 09:30Z but
+      // raw-string GREATER ('1' > '0' at the hour digit).
+      msg007({ id: "off-decoy", serverMessageId: "mid-off-decoy", serverTime: "2026-12-21T10:00:00+01:00", timestamp: 200 }),
+      msg007({ id: "off-anchor", serverMessageId: "mid-off-anchor", serverTime: "2026-12-21T09:30:00Z", timestamp: 201 }),
+    ], { stitchingProvenance: "bridge" }));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.stitchingProvenance).toBe("bridge");
+    expect(restored!.messages.some((m) => m.serverMessageId === "mid-off-anchor")).toBe(true);
+    expect(restored!.messages.some((m) => m.serverMessageId === "mid-off-decoy")).toBe(false);
+  });
+
+  it("UT-CONSOLE-488-003: sub-millisecond fractions order the anchor — a collapsed-millisecond tie cannot evict the later pair", () => {
+    // Date.parse truncates fractions to whole milliseconds, so .0009 and
+    // .0001 tie at ms; the digit-wise fraction compare retains the .0009
+    // pair as the anchor. The .0009 pair PRECEDES its rival in array
+    // order deliberately: a collapsed-ms compare resolves ties to the
+    // array-LAST entry, so only this ordering makes that counterfactual
+    // genuinely evict the .0009 pair (the reverse ordering would pass
+    // under both implementations and prove nothing).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = bulkMessages("anchor-subms", CHAT_HISTORY_MAX_MESSAGES);
+    const anchor = message({ id: "subms-anchor", text: "anchor keyed", timestamp: 201, serverMessageId: "mid-subms-anchor", serverTime: "2026-12-21T09:00:00.0009Z" });
+    const rival = message({ id: "subms-rival", text: "rival keyed", timestamp: 200, serverMessageId: "mid-subms-rival", serverTime: "2026-12-21T09:00:00.0001Z" });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyless, anchor, rival], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys);
+    const saved = raw.messages ?? [];
+    expect(saved).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(saved.some((m) => m.id === "subms-anchor")).toBe(true);
+    expect(saved.some((m) => m.id === "subms-rival")).toBe(false);
+  });
+
+  it("UT-CONSOLE-425-005: an astral-character paste truncates on a code-point boundary — no lone surrogate survives the cut", () => {
+    // The cut lands on the paste's LOW surrogate (the trailing "x" makes
+    // the length odd, cut 69975 — a LOW index); the helper backs off one
+    // unit so the pair stays whole. Pre-fix the slice split the pair and
+    // left a lone high surrogate ahead of the marker.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyed = Array.from({ length: 10 }, (_, i) => message({ id: `s-keyed-${i}`, text: "k".repeat(4 * 1024), timestamp: i, serverMessageId: `mid-s-${i}`, serverTime: VALID_TIME }));
+    const paste = message({ id: "s-paste", text: "😀".repeat(70000) + "x", timestamp: 100 });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyed, paste], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const savedPaste = (raw.messages ?? []).find((m) => m.id === "s-paste") as { text?: string } | undefined;
+    expect(savedPaste).toBeDefined();
+    expect(savedPaste?.text).toContain("[message truncated to fit browser storage limits]");
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(savedPaste?.text ?? "")).toBe(false);
+    expect(raw.stitchingProvenance).toBe("bridge");
+    // The HIGH-parity cut (the cut index holds a HIGH surrogate — a pair
+    // starts exactly there): the slice excludes both halves, no lone
+    // surrogate results. BOTH probes cut at the SAME index — 69975,
+    // ⌊(140001−51)/2⌋ with the 51-char marker (its "\n\n" included) — the
+    // x prefix shifts the SURROGATE at the cut index, not the cut: probe
+    // B's index 69975 (odd, over the x-shifted pairs) holds a HIGH
+    // surrogate, so no back-off; probe A's holds a LOW, the one-unit
+    // back-off.
+    const storeB = createChatHistoryStore({ keys, storage, now: clock });
+    const pasteB = message({ id: "s-paste-b", text: "x" + "😀".repeat(70000), timestamp: 200 });
+    expect(storeB.save({ conversationId: CONVERSATION_A, messages: [...keyed, pasteB], draft: "", phase: undefined })).toBe(true);
+    const rawB = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const savedPasteB = (rawB.messages ?? []).find((m) => m.id === "s-paste-b") as { text?: string } | undefined;
+    expect(savedPasteB).toBeDefined();
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(savedPasteB?.text ?? "")).toBe(false);
+    expect(rawB.stitchingProvenance).toBe("bridge");
+  });
+
+  it("UT-CONSOLE-425-006: repeated truncation of the same message embeds exactly ONE marker (the refutation probe for the remnant claim)", () => {
+    // The 600KB paste is truncated twice by the byte loop (600→~307→~153
+    // units, each halving re-entering the huge-keyless path). Each cut
+    // lands at half the CONTENT length — strictly below where the previous
+    // iteration's marker sits — so no marker remnant can embed.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyed = Array.from({ length: 10 }, (_, i) => message({ id: `r-keyed-${i}`, text: "k".repeat(4 * 1024), timestamp: i, serverMessageId: `mid-r-${i}`, serverTime: VALID_TIME }));
+    const paste = message({ id: "r-paste", text: "z".repeat(600 * 1024), timestamp: 100 });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyed, paste], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const savedPaste = (raw.messages ?? []).find((m) => m.id === "r-paste") as { text?: string } | undefined;
+    expect(savedPaste).toBeDefined();
+    const marker = "[message truncated to fit browser storage limits]";
+    expect((savedPaste?.text ?? "").split(marker).length - 1).toBe(1);
+    expect(raw.stitchingProvenance).toBe("bridge");
+  });
+
+  it("UT-CONSOLE-466-002: floorAnchorIndex orders by the NORMALIZED PARSE with the fraction tie-break — a precision-differing serverTime no longer lowers the anchor", () => {
+    // Named defect: the raw string compare ordered ".500Z" BELOW
+    // "Z" ('.' < 'Z'), so the anchor landed on the no-fraction pair and the
+    // .500 pair — the TRUE maximum — was evicted. The family convention
+    // (normalizeRFC3339 + Date.parse + compareTimeFractions) keeps the true
+    // max as the anchor. Control objective: AU-2/AU-3 — the anchor is the
+    // resync floor's persistence-side twin.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 199 keyless entries + exactly TWO keyed pairs: the .500 pair is the
+    // true maximum; excess 1 means the NON-ANCHOR pair is the one evicted.
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `k-${i}`, text: "x", timestamp: i }));
+    const fractionPair = message({ id: "p-max", text: "k".repeat(32), timestamp: 300, serverMessageId: "mid-p-max", serverTime: "2026-12-21T09:00:00.500Z" });
+    const plainPair = message({ id: "q-plain", text: "k".repeat(32), timestamp: 301, serverMessageId: "mid-q-plain", serverTime: "2026-12-21T09:00:00Z" });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...keyless, fractionPair, plainPair], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    // The .500 pair (the true maximum) is the anchor and SURVIVES; the
+    // string compare would anchor q-plain and evict p-max.
+    expect(raw.messages.some((m) => m.id === "p-max")).toBe(true);
+    expect(raw.messages.some((m) => m.id === "q-plain")).toBe(false);
+  });
+
+  it("UT-CONSOLE-466-002c: the anchor survives as the OLDEST entry — array position never outranks the parsed maximum (fixture-charter arm)", () => {
+    // 201 keyed pairs with the max-serverTime pair at index 0: sweep 1 must
+    // sacrifice the OTHER keyed entries before the anchor, even though the
+    // anchor is the oldest in array order. A position-keyed (first/last
+    // without parsing) rule would evict it first.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const anchorFirst = message({ id: "d-anchor", text: "a".repeat(32), timestamp: 0, serverMessageId: "mid-d-anchor", serverTime: "2026-12-21T23:00:00Z" });
+    const rest = Array.from({ length: 200 }, (_, i) => message({ id: `d-${i}`, text: "k".repeat(32), timestamp: i + 1, serverMessageId: `mid-d-${i}`, serverTime: `2026-12-21T${String(10 + Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z` }));
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [anchorFirst, ...rest], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+    expect(raw.messages.some((m) => m.id === "d-anchor")).toBe(true);
+    expect(raw.messages.some((m) => m.id === "d-0")).toBe(false);
+  });
+
+  it("UT-CONSOLE-466-002d: the byte loop's minimal all-keyed eviction at len 2 — the non-anchor pair goes, the anchor stays (fixture-charter arm)", () => {
+    // Two huge COMPLETE pairs force the byte loop at its minimal multi-entry
+    // length: a non-anchor candidate must always exist (the invariant
+    // throw's proof), and the ANCHOR survives. Same-serverTime arm included:
+    // the last-wins tie rule keeps the second entry at len 2.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const huge = (id: string, mid: string, time: string, timestamp: number) =>
+      message({ id, text: "k".repeat(CHAT_HISTORY_MAX_BYTES), timestamp, serverMessageId: mid, serverTime: time });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [huge("two-first", "mid-2f", "2026-12-21T09:00:00Z", 1), huge("two-second", "mid-2s", "2026-12-21T10:00:00Z", 2)], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw.messages).toHaveLength(1);
+    expect(raw.messages[0]?.id).toBe("two-second"); // the max-serverTime anchor survives
+    // Same-instant pair: the LAST in array order anchors (the R6 tie rule).
+    const store2 = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store2.save({ conversationId: CONVERSATION_A, messages: [huge("tie-first", "mid-tf", "2026-12-21T09:00:00Z", 1), huge("tie-second", "mid-ts", "2026-12-21T09:00:00Z", 2)], draft: "", phase: undefined })).toBe(true);
+    const raw2 = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+    expect(raw2.messages).toHaveLength(1);
+    expect(raw2.messages[0]?.id).toBe("tie-second");
+  });
+
+  it("UT-CONSOLE-466-002b: floorAnchorIndex breaks WHOLE-MILLISECOND ties by the fraction — the sub-millisecond maximum anchors in EITHER array order (tie-break arm)", () => {
+    // The parse alone cannot order these: both fractions collapse to the
+    // SAME millisecond under truncating AND rounding engines (.0004 stays
+    // below the .0005 rounding boundary). BOTH orders are pinned: with
+    // the later fraction FIRST, a last-wins rule would anchor f-early;
+    // with it LAST, a first-wins rule (no tie-advance at all) would anchor
+    // f-early — only the digit-wise fraction compare picks f-late both
+    // ways. 199 keyless + two same-ms pairs; excess 1 evicts the
+    // NON-anchor.
+    const runOrder = (messages: ReturnType<typeof message>[]) => {
+      const store = createChatHistoryStore({ keys, storage, now: clock });
+      expect(store.save({ conversationId: CONVERSATION_A, messages, draft: "", phase: undefined })).toBe(true);
+      const raw = readRawSnapshot<{ messages: Array<{ id?: string }> }>(storage, keys!);
+      expect(raw.messages).toHaveLength(CHAT_HISTORY_MAX_MESSAGES);
+      expect(raw.messages.some((m) => m.id === "f-late")).toBe(true);
+      expect(raw.messages.some((m) => m.id === "f-early")).toBe(false);
+    };
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `k-${i}`, text: "x", timestamp: i }));
+    const laterFraction = message({ id: "f-late", text: "k".repeat(32), timestamp: 300, serverMessageId: "mid-f-late", serverTime: "2026-12-21T09:00:00.0004Z" });
+    const earlierFraction = message({ id: "f-early", text: "k".repeat(32), timestamp: 301, serverMessageId: "mid-f-early", serverTime: "2026-12-21T09:00:00.0001Z" });
+    runOrder([...keyless, laterFraction, earlierFraction]);
+    runOrder([...keyless, earlierFraction, laterFraction]);
+  });
+
+  it("UT-CONSOLE-466-003: recordAbandonmentCancelled's amend-rewrite PRESERVES historyIncomplete (store level)", () => {
+    // The amend serializes the WHOLE parsed snapshot, so the marker
+    // round-trips — the store-level contract pin. The unload-window defect
+    // itself is pinned end-to-end by IT-CONSOLE-466-007. Control
+    // objective: AU-2/AU-3 — the abandonment record must not degrade the
+    // gap marker it amends alongside.
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message({})], draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(store.recordAbandonmentCancelled("rr-riding-one")).toBe(true);
+    const raw = readRawSnapshot<{ historyIncomplete?: true }>(storage, keys!);
+    expect(raw.historyIncomplete).toBe(true);
+    expect(store.load()!.historyIncomplete).toBe(true);
+  });
+
+  it("UT-CONSOLE-425-007: the historyIncomplete marker round-trips — never-set absent, set persists, omitted carries (the M-6 rule), explicit false clears", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const content = [message({ id: "h-1", text: "gap", timestamp: 1 })];
+    // Never set: the field is absent (legacy snapshots unchanged).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
+    expect(store.load()!.historyIncomplete).toBeUndefined();
+    // Set: persists and restores.
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(store.load()!.historyIncomplete).toBe(true);
+    // OMITTED input carries the stored value (a producer that omits the
+    // field must never drop the marker — the store-level M-6 contract; the
+    // current producers all pass explicitly, so the carry is exercised
+    // here directly).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
+    expect(store.load()!.historyIncomplete).toBe(true);
+    // Explicit false clears.
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, historyIncomplete: false })).toBe(true);
+    expect(store.load()!.historyIncomplete).toBeUndefined();
+    // A wrong-typed stored value drops the field, never rejects the snapshot.
+    write007(base007([msg007({})], { historyIncomplete: "yes" }));
+    const tampered = store.load();
+    expect(tampered).not.toBeNull();
+    expect(tampered!.historyIncomplete).toBeUndefined();
+    // The SAVE-side carry over the same wrong-typed value (the fixture
+    // charter's arm): an OMITTED input resolves the stored "yes" to false —
+    // the save succeeds and persists NO key (the carry neither fails the
+    // save nor persists garbage); an explicit true still persists.
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined })).toBe(true);
+    const carried007 = readRawSnapshot<{ historyIncomplete?: unknown }>(storage, keys!);
+    expect(carried007.historyIncomplete).toBeUndefined();
+    expect(store.save({ conversationId: CONVERSATION_A, messages: content, draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(readRawSnapshot<{ historyIncomplete?: true }>(storage, keys!).historyIncomplete).toBe(true);
+  });
+
+  it("UT-CONSOLE-425-001: byte-cap eviction prefers SERVER-KEYED messages — browser-only originals survive byte pressure while any replayable pair remains (CodeRabbit Major, #467)", () => {
+    // Pre-fix: the byte-trim loop dropped the OLDEST message blindly, so
+    // the keyless browser-only originals (the oldest entries) were evicted
+    // from the SAVED copy while staying visible live — silent loss on the
+    // next restore, with no storage-failure notice for the successful
+    // write. Post-fix: the oldest KEYED message goes first (server content
+    // is re-readable through the resync read; browser-only is not — the
+    // same asymmetry the resync's count guard enforces, now enforced
+    // against the BYTES actually saved).
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const originals = Array.from({ length: 30 }, (_, i) => message({ id: `orig-${i}`, text: "o".repeat(4 * 1024), timestamp: i }));
+    const keyed = Array.from({ length: 50 }, (_, i) => message({ id: `keyed-${i}`, text: "k".repeat(4 * 1024), timestamp: 100 + i, serverMessageId: `mid-keyed-${i}`, serverTime: VALID_TIME }));
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [...originals, ...keyed], draft: "", phase: undefined })).toBe(true);
+    const raw = readRawSnapshot<RawSnapshotView>(storage, keys!);
+    const saved = raw.messages ?? [];
+    // EVERY browser-only original survived the byte pressure.
+    for (const original of originals) {
+      expect(saved.some((m) => m.id === original.id)).toBe(true);
+    }
+    // The eviction consumed KEYED messages (re-playable), oldest-first
+    // among them: keyed-0 is gone while the newest keyed survives.
+    expect(saved.filter((m) => m.serverMessageId !== undefined).length).toBeLessThan(keyed.length);
+    expect(saved.some((m) => m.id === "keyed-0")).toBe(false);
+    expect(saved.some((m) => m.id === `keyed-${keyed.length - 1}`)).toBe(true);
+    // The loop converged UNDER the byte cap.
+    expect(new TextEncoder().encode(String(storage.getItem(keys.snapshot))).length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_BYTES);
+  });
+
+  it("UT-CONSOLE-402-007e: recordAbandonmentCancelled round-trips the #402 fields byte-intact (gate round: the cancel amend-rewrite must not strip the stamp or the bridge pairs)", async () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    expect(store.save({
+      conversationId: CONVERSATION_A,
+      messages: [message({ serverMessageId: "mid-cancel", serverTime: VALID_TIME })],
+      draft: "",
+      phase: undefined,
+    })).toBe(true);
+    expect(store.recordAbandonmentCancelled("rr-cancel-1")).toBe(true);
+    // The stamp AND the pair survive the cancel's amend-rewrite, and the
+    // marker landed in the same snapshot.
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.stitchingProvenance).toBe("bridge");
+    expect(restored!.messages[0]!.serverMessageId).toBe("mid-cancel");
+    expect(restored!.messages[0]!.serverTime).toBe(VALID_TIME);
+    const raw = readRawSnapshot<{ abandonmentCancelledRrIds?: string[] }>(storage, keys!);
+    expect(raw.abandonmentCancelledRrIds).toEqual(["rr-cancel-1"]);
+  });
+
+});
+
+// ─── the trim signal and the capped-gap checkpoint ───────────────────────────
+
+describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
+  const CONVERSATION_TRIM = "77777777-7777-4777-8777-777777777777";
+
+  it("UT-CONSOLE-466-004: the signal fires when a COMPLETE pair is evicted, persists the marker store-atomically, and resets per save", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Oversized keyed content forces the byte loop; the evicted entries are
+    // COMPLETE pairs — store-observed permanent loss.
+    const originals = [
+      message({ id: "sig-a", text: "anchor", timestamp: 1, serverMessageId: "mid-sig-a", serverTime: "2026-12-21T09:00:00Z" }),
+      message({ id: "sig-a2", text: "anchor pair", timestamp: 2, serverMessageId: "mid-sig-a", serverTime: "2026-12-21T09:00:00Z" }),
+    ];
+    const recovered = Array.from({ length: 12 }, (_, i) => message({ id: `sig-r-${i}`, text: "R".repeat(Math.floor(CHAT_HISTORY_MAX_BYTES / 6)), timestamp: 100 + i, serverMessageId: `mid-sig-r-${i}`, serverTime: `2026-12-21T10:00:0${i}Z` }));
+    const saved = store.save({ conversationId: CONVERSATION_TRIM, messages: [...originals, ...recovered], draft: "", phase: undefined });
+    expect(saved).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+    // Store-atomic: the marker landed in THIS save's output.
+    const raw = readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!);
+    expect(raw.historyIncomplete).toBe(true);
+    // Per-save reset: a small save reads false (the stored marker carries).
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [message({})], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+  });
+
+  it("UT-CONSOLE-466-004b: a keyless-only eviction never signals (the pre-existing browser-only protection)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Two keyless messages with huge texts: the byte loop evicts one — no
+    // COMPLETE pair involved, so no loss is recorded.
+    const keyless = [
+      message({ id: "kl-1", text: "K".repeat(150_000) }),
+      message({ id: "kl-2", text: "K".repeat(150_000) }),
+    ];
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: keyless, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-466-004c: an eviction that breaks the anchor pair signals (the eviction orphans keyed content)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // One COMPLETE pair whose halves are each over the byte budget: the
+    // loop's only eviction breaks the pair.
+    const pair = [
+      message({ id: "anc-1", text: "A".repeat(CHAT_HISTORY_MAX_BYTES), timestamp: 1, serverMessageId: "mid-anc", serverTime: "2026-12-21T09:00:00Z" }),
+      message({ id: "anc-2", text: "A".repeat(CHAT_HISTORY_MAX_BYTES), timestamp: 2, serverMessageId: "mid-anc", serverTime: "2026-12-21T09:00:01Z" }),
+      message({ id: "filler", text: "F".repeat(10_000), timestamp: 3 }),
+    ];
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: pair, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+  });
+
+  it("UT-CONSOLE-466-004d: a degraded save sets the signal but persists nothing — the consumer must not act on it", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Pairs (evictable → signal set) plus a huge-rca message the loops
+    // cannot shrink: the save degrades — nothing reached at rest.
+    const pairs = Array.from({ length: 4 }, (_, i) => message({ id: `dp-${i}`, text: "P".repeat(Math.floor(CHAT_HISTORY_MAX_BYTES / 5)), timestamp: i + 1, serverMessageId: `mid-dp-${i}`, serverTime: `2026-12-21T09:00:0${i}Z` }));
+    // The huge-rca message is the FLOOR ANCHOR (latest serverTime) — the
+    // evictor protects it, the pairs go, and the unshrinkable rca alone
+    // forces the degrade exit.
+    const hugeRca = message({ id: "rca-1", text: "small", timestamp: 90, serverMessageId: "mid-rca-1", serverTime: "2026-12-21T09:30:00Z", rca: { severity: "high", confidence: 0.9, causalChain: ["C".repeat(CHAT_HISTORY_MAX_BYTES)], target: "t", toolCallsCount: 1, llmTurns: 1, summary: "s" } });
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [...pairs, hugeRca], draft: "", phase: undefined })).toBe(false);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true); // the evictions ran in memory…
+    // …but nothing is at rest: no snapshot at all.
+    expect(storage.getItem(keys.snapshot)).toBeNull();
+  });
+
+  // ─── the count-cap trim's keyed drops (the byte-trim signal's
+  // count-cap sibling — AU-2/AU-3: the evicted pairs must not render as
+  // complete history; CC6.1: the incomplete note is the honest rendering). ──
+
+  it("UT-CONSOLE-493-001: the count-cap trim's keyed drop fires the signal and persists the marker store-atomically", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 201 messages with TWO complete pairs (ascending serverTime): excess=1
+    // and the keyed-first sweep drops the OLDEST pair — store-observed
+    // permanent burial below the surviving floor (the newer pair survives
+    // as the floor anchor; a single keyed pair would be the exempt anchor
+    // and never drop).
+    const keyedOldest = message({ id: "cc-oldest", timestamp: 1, serverMessageId: "mid-cc-oldest", serverTime: "2026-12-21T09:00:00Z" });
+    const keyedAnchor = message({ id: "cc-anchor", timestamp: 2, serverMessageId: "mid-cc-anchor", serverTime: "2026-12-21T11:00:00Z" });
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `cc-k-${i}`, timestamp: 10 + i }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [keyedOldest, keyedAnchor, ...keyless], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+    // Store-atomic: the marker landed in THIS save's output.
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+    // The oldest pair is gone, the anchor survives, and the marker projects on load.
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true);
+    expect(restored!.messages.some((m) => m.id === "cc-oldest")).toBe(false);
+    expect(restored!.messages.some((m) => m.id === "cc-anchor")).toBe(true);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-493-002: a keyless-only count-cap eviction never signals (the browser-only protection)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = Array.from({ length: 201 }, (_, i) => message({ id: `cc-kl-${i}`, timestamp: i + 1 }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: keyless, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-493-003: the signal resets per save while the stored marker carries (omitted input)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const overflow = [
+      message({ id: "cc-oldest", timestamp: 1, serverMessageId: "mid-cc-oldest", serverTime: "2026-12-21T09:00:00Z" }),
+      message({ id: "cc-anchor", timestamp: 2, serverMessageId: "mid-cc-anchor", serverTime: "2026-12-21T11:00:00Z" }),
+      ...Array.from({ length: 199 }, (_, i) => message({ id: `cc-s-${i}`, timestamp: 10 + i })),
+    ];
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: overflow, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+    // A later under-cap save with OMITTED gap inputs: the per-save signal
+    // reads false while the stored marker carries (the M-6 pattern).
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [message({ id: "cc-small" })], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+  });
+
+  it("UT-CONSOLE-493-004: an explicit false cannot suppress a real eviction's marker; the floor anchor survives the trim", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 201 COMPLETE pairs (ascending serverTime): excess=1 drops the OLDEST
+    // keyed; the floor anchor (max serverTime) survives — the eviction is
+    // burial below the surviving floor, not anchor loss.
+    const pairs = Array.from({ length: 201 }, (_, i) => message({
+      id: `cc-p-${i}`,
+      timestamp: i + 1,
+      serverMessageId: `mid-cc-p-${i}`,
+      serverTime: `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
+    }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: pairs, draft: "", phase: undefined, historyIncomplete: false })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ serverMessageId?: string }> }>(storage, keys!);
+    expect(raw.messages.some((m) => m.serverMessageId === "mid-cc-p-0")).toBe(false);
+    expect(raw.messages.some((m) => m.serverMessageId === "mid-cc-p-200")).toBe(true);
+    expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-493-005: an exactly-at-cap save never signals (the boundary the trim hinges on)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed: trimToCountCap returns
+    // the input unchanged (the `<=` early return) — no eviction, no
+    // signal, no marker. Pins the boundary an off-by-one (`>=`) trim or a
+    // keyed-count-only signal would cross (CC6.1: no false incomplete note).
+    const pairs = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => message({
+      id: `cc-b-${i}`,
+      timestamp: i + 1,
+      serverMessageId: `mid-cc-b-${i}`,
+      serverTime: `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
+    }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: pairs, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    const raw = readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!);
+    expect(raw.historyIncomplete).toBeUndefined();
+    expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-493-006: a cap+1 save whose ONLY keyed pair is the floor anchor never signals (the anchor exemption)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 201 messages with ONE complete pair at the OLDEST position: the pair
+    // is the floor anchor and exempt from both sweeps — the trim drops a
+    // keyless message instead, so no keyed loss, no signal, no marker.
+    const keyedAnchor = message({ id: "cc-a1", timestamp: 1, serverMessageId: "mid-cc-a1", serverTime: "2026-12-21T09:00:00Z" });
+    const keyless = Array.from({ length: 200 }, (_, i) => message({ id: `cc-ak-${i}`, timestamp: 10 + i }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [keyedAnchor, ...keyless], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    const raw = readRawSnapshot<{ historyIncomplete?: boolean; messages: Array<{ id: string }> }>(storage, keys!);
+    expect(raw.historyIncomplete).toBeUndefined();
+    // The anchor survived the trim.
+    expect(raw.messages.some((m) => m.id === "cc-a1")).toBe(true);
+    expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-466-005: the capped-gap checkpoint round-trips — set, carry, explicit clear, wrong-typed sanitize", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const content = [message({})];
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: content, draft: "", phase: undefined, cappedGapFloor: "2026-12-21T10:00:00Z" })).toBe(true);
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBe("2026-12-21T10:00:00Z");
+    expect(store.load()!.cappedGapFloor).toBe("2026-12-21T10:00:00Z");
+    // Omitted input carries (the M-6 pattern).
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: content, draft: "", phase: undefined })).toBe(true);
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBe("2026-12-21T10:00:00Z");
+    // Explicit null clears.
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: content, draft: "", phase: undefined, cappedGapFloor: null })).toBe(true);
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBeUndefined();
+    // A wrong-typed stored value drops at projection (field-level — the
+    // snapshot still loads).
+    const raw = JSON.parse(String(storage.getItem(keys.snapshot))) as Record<string, unknown>;
+    raw.cappedGapFloor = "not-a-time";
+    storage.setItem(keys.snapshot, JSON.stringify(raw));
+    expect(store.load()!.cappedGapFloor).toBeUndefined();
+    // The unbounded sentinel round-trips (a floor-less gap's checkpoint).
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: content, draft: "", phase: undefined, cappedGapFloor: "unbounded" })).toBe(true);
+    expect(store.load()!.cappedGapFloor).toBe("unbounded");
+    expect(readRawSnapshot<{ cappedGapFloor?: string }>(storage, keys!).cappedGapFloor).toBe("unbounded");
+  });
+});
+
+describe("createChatHistoryStore save-input rule (the explicitly-set marker on a fresh conversation)", () => {
+  it("UT-CONSOLE-466-005b: a save whose input carries historyIncomplete true persists the marker with NO prior snapshot (the no-restore branch of the input rule)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // The input rule passes an explicitly-true ref regardless of restore;
+    // the store side persists it on a fresh conversation (nothing carried).
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message({})], draft: "", phase: undefined, historyIncomplete: true })).toBe(true);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+    expect(store.load()!.historyIncomplete).toBe(true);
+  });
+});
+
+// The rotation's predecessor read: the narrow gap-state view of the CURRENT
+// drawer, validated by the shared carry-forward reader — same-conversation
+// values carry; everything else fails closed to { false, null }. The
+// automatic rotation reads it BEFORE retargetKeys (after the retarget the
+// store's carry reads the empty successor drawer) so the successor save can
+// carry the predecessor's — possibly peer-written — protection explicitly.
+describe("createChatHistoryStore readPersistedGapState (CodeRabbit round 8)", () => {
+  it("UT-CONSOLE-466-005c: the carried gap-state read — same-conversation values return, a wrong-typed floor sanitizes to null, a foreign id and an unbound store carry nothing", () => {
+    const base = (conversationId: string, extra: Record<string, unknown> = {}) => ({
+      version: CHAT_HISTORY_VERSION,
+      conversationId,
+      savedAt: now,
+      messages: [{ id: "m-005c", role: "agent", text: "hello", timestamp: 1234 }],
+      draft: "",
+      phase: null,
+      interruptedAtSave: false,
+      ...extra,
+    });
+
+    // Bound + present: the drawer's persisted pair returns as-is.
+    const store = createChatHistoryStore({ keys, conversationId: CONVERSATION_A, storage, now: clock });
+    expect(store.save({ conversationId: CONVERSATION_A, messages: [message({ id: "g-005c" })], draft: "", phase: undefined, historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })).toBe(true);
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" });
+
+    // A wrong-typed floor sanitizes to null — the same resolution the save
+    // carry applies; the read never surfaces garbage and never throws.
+    storage.setItem(keys.snapshot, JSON.stringify(base(CONVERSATION_A, { historyIncomplete: true, cappedGapFloor: "not-a-time" })));
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: true, cappedGapFloor: null });
+
+    // A foreign conversation id under the key carries nothing (the carry
+    // reader's drawer-AND-conversation match: a foreign drawer's gap state
+    // must never bleed into this conversation's rotation).
+    storage.setItem(keys.snapshot, JSON.stringify(base(CONVERSATION_B, { historyIncomplete: true, cappedGapFloor: "2026-12-21T10:00:00Z" })));
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
+
+    // An absent drawer fails closed for a BOUND store too (the raw read
+    // returns null — nothing to carry).
+    storage.removeItem(keys.snapshot);
+    expect(store.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
+
+    // An unbound store fails closed regardless of the drawer's content.
+    const unbound = createChatHistoryStore({ keys, storage, now: clock });
+    expect(unbound.readPersistedGapState()).toEqual({ historyIncomplete: false, cappedGapFloor: null });
   });
 });

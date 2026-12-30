@@ -40,6 +40,23 @@ facts it references. Never assume these for other repositories.
 - **Merge discipline:** dead-but-tested layering, no dual mode, no feature
   flag; the owner merges every PR — never force-push, never resolve CodeRabbit
   threads without owner authorization.
+- **Merge-ready = every CodeRabbit comment addressed, via the
+  `coderabbit-review-loop` skill, to the letter:** a PR is merge-ready only
+  when each inline comment and review-body finding is closed under the skill
+  (both fields triaged, sibling sweep, producer audit, probes, coverage map,
+  adversarial plan review, pre-push fan-out + chained synthesis, mutation
+  checks, receipts quoting pushed hashes on the threads) AND the bot's latest
+  pass returns no new findings. A finding the harness cannot probe closes as
+  a fact-cited NA row only with the owner's disposition (the facts, the
+  unreachable path, and the cells that pin the parts). The bot leaving thread
+  resolution to the owner does NOT lower this bar — unresolved threads stay
+  open for the owner to resolve after the receipts land.
+- **Every CodeRabbit comment is addressed strictly under the
+  `coderabbit-review-loop` skill — or escalated to the owner; there is no
+  third path. Any commit added to a review loop that did not follow the
+  skill (skipped plan review, skipped probes, skipped mutation checks,
+  unreceipted findings, inspection-only dispositions) WILL BE REVERTED.
+  Full stop. When in doubt on any step, escalate before committing.
 - **Do-not-reflag residuals (owner-dispositioned):** the breaking
   `retargetKeys` contract from #379 (conversation id REQUIRED on key change);
   the #380 owner-accepted unfenced-deletion residual (receipt:

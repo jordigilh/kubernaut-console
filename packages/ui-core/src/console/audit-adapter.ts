@@ -14,6 +14,23 @@
 import type { AuditEventRecord, AuditListRead } from "./audit-screen";
 import { validRouteParameter } from "./routes";
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
+// #429 fold B: the private non-trim-gated `string` helper folds onto the
+// #402 canonical nonEmptyString (TRIM-gated: a whitespace-only string is as
+// empty as "" — the family decision non-empty-string.ts names; passing
+// values still return UNTRIMMED). Every whitespace-only input that the old
+// helper recorded now fails closed or degrades honestly (RED-pinned by
+// UT-CONSOLE-429-AUD-101). Control objectives: FedRAMP AU-2/AU-3, SI-10,
+// ASVS V5.1.
+// PROVIDER-COMPATIBILITY NOTE (CodeRabbit #449 review, Minor): this gate is
+// DELIBERATELY stricter than the pinned AF schema (which permits a blank
+// action/outcome); a served record violating it fails the whole page closed
+// by design. The console-side guard is the lane's provider-to-Console
+// compatibility check (audit-lifecycle.spec.ts's expectNonblankAuditProjection
+// — asserted on the terminal page and BOTH pages of the cursor walk); the
+// UPSTREAM ask it receipts: the pinned audit schema and the AF projection
+// should adopt the same nonblank constraints so the two sides of the
+// boundary agree by contract, not by lane enforcement.
+import { nonEmptyString } from "../lib/non-empty-string";
 
 // Generated path literal (DD-API-001): must exist verbatim in the pinned OAS
 // contract (oas/apifrontend-v1.yaml).
@@ -62,6 +79,9 @@ interface ApiAuditEvent {
   question?: unknown; answer?: unknown; context_as_of?: unknown;
   mcp_session_id?: unknown; refusal_reason?: unknown;
   bound_principal?: unknown; requested_rr_id?: unknown;
+  // #438 / r5040284803: the exchange-level query↔outcome link (#2899
+  // amendment; "" on lifecycle/pre-acceptance/pre-upgrade rows).
+  followup_exchange_id?: unknown;
 }
 
 interface ApiAuditLifecyclePage {
@@ -77,7 +97,15 @@ interface ApiAuditLifecyclePage {
 // envelope-only states arrive with their HTTP status (403 forbidden, 404
 // not_found, 503 unavailable). stale is retained for vocabulary compatibility
 // only — the contract documents this read never emits it.
-const STATE_MAP: Record<string, AuditListRead["status"]> = {
+// #429 fold C: the null-prototype map (the #428-fixed __proto__
+// prototype-chain defect, session-transcript-read.ts reference) — a body
+// with state "__proto__" resolved to Object.prototype through the plain
+// literal's prototype chain, a truthy non-status that sailed past the
+// undefined check (RED-pinned by UT-CONSOLE-429-AUD-102). Vocabulary is
+// deliberately NOT folded: the audit family keeps its eight wire keys,
+// including `missing` (an actual wire label for this family, unlike the
+// transcript family's seven).
+const STATE_MAP: Readonly<Record<string, AuditListRead["status"]>> = Object.assign(Object.create(null) as Record<string, AuditListRead["status"]>, {
   success: "ready",
   empty: "empty",
   partial: "partial",
@@ -86,9 +114,8 @@ const STATE_MAP: Record<string, AuditListRead["status"]> = {
   forbidden: "forbidden",
   not_found: "missing",
   missing: "missing",
-};
+});
 
-const string = (value: unknown): string | undefined => (typeof value === "string" && value.length > 0 ? value : undefined);
 const optionalString = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 
 /**
@@ -99,13 +126,18 @@ const optionalString = (value: unknown): string | undefined => (typeof value ===
  * projection; the whole-page fail-closed (mapPage's catch) is the honest
  * outcome (AC-6 fail-closed, mirroring the required-field discipline).
  */
-// Grounded round-10: ONE frozen list of the #397 follow-up payload
-// columns — the fail-closed presence gate and the record mapping both
-// derive from it (the ApiAuditEvent interface's seven optional fields are
-// its wire-side mirror).
-const FOLLOWUP_PAYLOAD_KEYS = ["question", "answer", "context_as_of", "mcp_session_id", "refusal_reason", "bound_principal", "requested_rr_id"] as const;
-// wire key → record field (the names differ on three columns).
-const FOLLOWUP_PAYLOAD_COLUMNS = [
+// Grounded round-10 → OCR escalation round: the #397 follow-up payload
+// columns live in ONE frozen list — the fail-closed presence gate and the
+// record mapping BOTH read it below, so a column added here is
+// automatically both gated and mapped (no second list to drift). The
+// ApiAuditEvent interface's optional fields are its wire-side mirror and
+// are type-checked at build (a wire key missing there is a tsc error at
+// the api[wireKey] reads). The every-column-gated probe lives in
+// audit-adapter.test.ts.
+// wire key → record field (the names differ on three columns). The
+// single frozen list: the presence gate above and the mapping below both
+// read it.
+export const FOLLOWUP_PAYLOAD_COLUMNS = [
   ["question", "question"],
   ["answer", "answer"],
   ["context_as_of", "contextAsOf"],
@@ -113,6 +145,7 @@ const FOLLOWUP_PAYLOAD_COLUMNS = [
   ["refusal_reason", "refusalReason"],
   ["bound_principal", "boundPrincipal"],
   ["requested_rr_id", "requestedRrId"],
+  ["followup_exchange_id", "followupExchangeId"],
 ] as const;
 
 function followupString(value: unknown): string | undefined {
@@ -122,6 +155,9 @@ function followupString(value: unknown): string | undefined {
   // followup-typed rows — an upstream bug writing "" answers is a record
   // anomaly the projection flags (answerEmptyOnRecord), never silently
   // dropped to "absent" (which would masquerade as version skew).
+  // The empty-string ruling (docs/tests/415/IMPLEMENTATION_PLAN.md §1):
+  // the projection consumes "" by name per arm — pairing treats it as
+  // not-text; null/undefined stay honestly absent.
   return value;
 }
 
@@ -156,10 +192,10 @@ function unavailable(message: string): AuditLifecyclePageRead {
 
 /** Map one contract event onto the sanitized record; throws on a malformed event. */
 function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): AuditEventRecord {
-  const id = string(api.id);
-  const time = string(api.time);
-  const action = string(api.action);
-  const outcome = string(api.outcome);
+  const id = nonEmptyString(api.id);
+  const time = nonEmptyString(api.time);
+  const action = nonEmptyString(api.action);
+  const outcome = nonEmptyString(api.outcome);
   if (!id || !validAuditEventReference(id) || !time || !action || !outcome) throw new Error("malformed event");
   // #397 (post-implementation review, store findings 2+8): the follow-up
   // payload columns validate-and-throw ONLY on followup-typed rows —
@@ -169,21 +205,35 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // is malformed — it would silently vanish the transcript's exchanges.
   const typeText = typeof api.type === "string" ? api.type : undefined;
   // Grounded round-11 (O5): a NON-EMPTY suffix is required — the bare
-  // "apifronted.followup." (trailing dot, empty subtype) is malformed,
+  // "apifrontend.followup." (trailing dot, empty subtype) is malformed,
   // not a family member; a payload-carrying row under it fails the page
   // closed. Sibling gate: followup-transcript.ts isFollowupEvent.
   const isFollowupTyped = typeText !== undefined
-    && typeText.startsWith("apifronted.followup.")
-    && typeText.length > "apifronted.followup.".length;
+    && typeText.startsWith("apifrontend.followup.")
+    && typeText.length > "apifrontend.followup.".length;
   // OCR round-3 (low 8): "" IS payload — a redaction layer that BLANKS a
   // column must not bypass the fail-closed gate; only null/undefined are
   // absent.
-  // Grounded round-10: the seven columns derive from ONE frozen list —
-  // the gate and the mapping below cannot drift apart (an eighth column
-  // added to the mapping but forgotten here would silently bypass the
-  // fail-closed gate).
-  const followupPayloadPresent = FOLLOWUP_PAYLOAD_KEYS
-    .some((key) => api[key] !== undefined && api[key] !== null);
+  // Grounded round-10 → OCR escalation round: the gate reads the SAME
+  // frozen COLUMNS list as the mapping below — a column added to the list
+  // is gated and mapped together; the only remaining mirror is the
+  // ApiAuditEvent interface, which tsc enforces at the api[wireKey] reads.
+  const followupPayloadPresent = FOLLOWUP_PAYLOAD_COLUMNS
+    .some(([wireKey]) => {
+      const value = api[wireKey];
+      if (value === undefined || value === null) return false;
+      // CodeRabbit r6490775600 (architecture): the exchange id's
+      // DOCUMENTED "" is the no-link encoding, not payload — the field is
+      // shared-schema optional, so a non-followup row carrying "" is
+      // schema-conformant and must not fail the page (ordinary audit
+      // evidence must not depend on how the provider encodes an absent
+      // link). A NONEMPTY link on an unrelated type keeps the
+      // discriminator-dropped fail-closed shape; wrong types still throw
+      // below. The CONTENT columns keep the round-3 ""-is-payload rule —
+      // their blanking is a redaction anomaly, not a documented encoding.
+      if (wireKey === "followup_exchange_id" && value === "") return false;
+      return true;
+    });
   if (followupPayloadPresent && !isFollowupTyped) throw new Error("malformed followup payload");
 
 
@@ -193,21 +243,21 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
   // acting on a human's behalf — it is rendered as its own attribution field
   // (AU-3), never merged into the actor identity.
   const actorKind = api.actor?.kind === "human" ? "human" : api.actor?.kind === "service" ? "service" : undefined;
-  const actorName = string(api.actor?.name);
+  const actorName = nonEmptyString(api.actor?.name);
   if (!actorKind || !actorName) throw new Error("malformed actor");
   return {
     id,
     caseId,
     correlationId,
-    version: string(api.version) ?? "Unknown",
+    version: nonEmptyString(api.version) ?? "Unknown",
     time,
     phase: optionalString(api.phase),
-    category: string(api.category) ?? "Unknown",
+    category: nonEmptyString(api.category) ?? "Unknown",
     type: optionalString(api.type),
     action,
     outcome,
     actor: { kind: actorKind, name: actorName },
-    actingUser: string(api.acting_user),
+    actingUser: nonEmptyString(api.acting_user),
     initiator: optionalString(api.initiator),
     reviewer: optionalString(api.reviewer),
     reason: optionalString(api.reason),
@@ -222,12 +272,18 @@ function mapEvent(api: ApiAuditEvent, correlationId: string, caseId: string): Au
     // Grounded round-10/11 (O6): always followupString — the gate above
     // throws for ANY present value on a non-followup row, so the optional
     // arm was unreachable; the mapping names the function directly.
-    ...Object.fromEntries(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey, recordKey]) => [recordKey, followupString(api[wireKey])])) as Pick<AuditEventRecord, typeof FOLLOWUP_PAYLOAD_COLUMNS[number][1]>,
+    // CodeRabbit r6490775600: the exchange id's DOCUMENTED "" is the
+    // no-link encoding — absent on the record (never an anomaly), so a
+    // shared-schema row carrying "" gains no phantom exchange-id field.
+    ...Object.fromEntries(FOLLOWUP_PAYLOAD_COLUMNS.map(([wireKey, recordKey]) => {
+      const value = followupString(api[wireKey]);
+      return [recordKey, wireKey === "followup_exchange_id" && value === "" ? undefined : value];
+    })) as Pick<AuditEventRecord, typeof FOLLOWUP_PAYLOAD_COLUMNS[number][1]>,
   };
 }
 
 function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
-  const state = string(body.state);
+  const state = nonEmptyString(body.state);
   const status = state !== undefined ? STATE_MAP[state] : undefined;
   if (status === undefined) return unavailable("The audit lifecycle read returned an unknown state.");
   // State-only outcomes (contract): no records or provenance accompany them,
@@ -235,14 +291,14 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
   if (status === "forbidden" || status === "unavailable" || status === "missing") {
     return {
       status,
-      message: string(body.message)
+      message: nonEmptyString(body.message)
         ?? (status === "forbidden" ? "The wired capability source does not include audit read access."
           : status === "missing" ? "No lifecycle resolves for this correlation ID in scope."
             : "The audit lifecycle read is unavailable."),
     };
   }
-  const correlationId = string(body.correlation_id);
-  const caseId = string(body.case_id);
+  const correlationId = nonEmptyString(body.correlation_id);
+  const caseId = nonEmptyString(body.case_id);
   if (!Array.isArray(body.events) || !correlationId || !caseId) return unavailable("The audit lifecycle read returned a malformed page.");
   let events: AuditEventRecord[];
   try {
@@ -250,7 +306,7 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
   } catch {
     return unavailable("The audit lifecycle read returned a malformed event.");
   }
-  const completeness = string(body.completeness) ?? "Unknown";
+  const completeness = nonEmptyString(body.completeness) ?? "Unknown";
   const truncated = body.truncated === true;
   const retention = body.retention;
   const retentionText = retention && typeof retention.min_retention_days === "number"
@@ -270,7 +326,7 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
     retention: retentionText,
     paging: pagingText,
     hasMore: paging?.has_more === true,
-    nextCursor: string(paging?.next_cursor),
+    nextCursor: nonEmptyString(paging?.next_cursor),
     total: typeof paging?.total === "number" ? paging.total : undefined,
   };
 }
@@ -279,7 +335,7 @@ function mapPage(body: ApiAuditLifecyclePage): AuditLifecyclePageRead {
 function mapNotFound(body: unknown): AuditLifecyclePageRead {
   // Frozen contract: the shared ConsoleStateEnvelope carries state
   // "not_found" — any other 404 body means the endpoint is not this read.
-  if (string((body as ApiAuditLifecyclePage | undefined)?.state) === "not_found") {
+  if (nonEmptyString((body as ApiAuditLifecyclePage | undefined)?.state) === "not_found") {
     return { status: "missing", message: "No lifecycle resolves for this correlation ID in scope." };
   }
   return unavailable("The audit lifecycle read is not available in this deployment.");
@@ -337,7 +393,12 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
         let token = "";
         if (getToken) {
           try {
-            const acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+            // The losing promise gets a noop catch so a late rejection after
+            // the deadline wins can never surface as unhandled (#424 race
+            // hygiene; the same guard the read and body races carry).
+            const tokenPromise = Promise.resolve(getToken());
+            tokenPromise.catch(() => undefined);
+            const acquired = await Promise.race([tokenPromise, deadline]);
             if (acquired === TIMEBOX || timedOut) {
               return unavailable("The audit lifecycle read timed out.");
             }
@@ -348,15 +409,15 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
           }
         }
         if (token) headers.Authorization = `Bearer ${token}`;
-        const read = await Promise.race([
-          consoleApiGet(client, AUDIT_LIFECYCLE_PATH, {
-            params: { query },
-            headers,
-            credentials: "same-origin",
-            signal: controller.signal,
-          }),
-          deadline,
-        ]);
+        // The losing promise gets a noop catch (#424 race hygiene).
+        const readPromise = consoleApiGet(client, AUDIT_LIFECYCLE_PATH, {
+          params: { query },
+          headers,
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        readPromise.catch(() => undefined);
+        const read = await Promise.race([readPromise, deadline]);
         if (read === TIMEBOX || timedOut) {
           return unavailable("The audit lifecycle read timed out.");
         }
@@ -366,7 +427,7 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
         if (response.status === 401) return { status: "forbidden", message: "Authentication is required for the audit lifecycle read." };
         if (response.status === 400) {
           const problem = errorBody as { detail?: unknown; title?: unknown } | undefined;
-          const detail = string(problem?.detail) ?? string(problem?.title);
+          const detail = nonEmptyString(problem?.detail) ?? nonEmptyString(problem?.title);
           return unavailable(detail ? `The audit lifecycle read rejected the request: ${detail}` : "The audit lifecycle read rejected the request.");
         }
         if (response.status === 503 || !response.ok) return unavailable(`The audit lifecycle read is unavailable (HTTP ${response.status}).`);
@@ -375,13 +436,24 @@ export function createAuditLifecycleAdapter({ getToken, fetchImpl = globalThis.f
           // The success-body read stays inside the deadline: a 200 whose
           // body stalls resolves as the honest timeout, never an open-ended
           // wait; a body that arrives but is not JSON keeps the honest
-          // non-JSON state.
-          body = await Promise.race([response.json(), deadline]);
+          // non-JSON state. The losing promise gets a noop catch (#424 race
+          // hygiene).
+          const jsonPromise = response.json();
+          jsonPromise.catch(() => undefined);
+          body = await Promise.race([jsonPromise, deadline]);
         } catch {
           if (timedOut) return unavailable("The audit lifecycle read timed out.");
           return unavailable("The audit lifecycle read returned a non-JSON response.");
         }
-        if (body === "timeout" || timedOut) {
+        // The deadline resolves the TIMEBOX symbol. The former
+        // `=== "timeout"` string check was DEAD as a deadline check
+        // (correctness rode on the timedOut flag) but LIVE as a body-value
+        // check: a 200 JSON body that IS the string "timeout" previously
+        // matched it and reported "timed out"; with the symbol comparison
+        // that body flows to mapPage and reports "unknown state" — same
+        // unavailable status, honest message (receipted in plan §5; pinned
+        // by the UT-CONSOLE-424-001 string-body cell).
+        if (body === TIMEBOX || timedOut) {
           return unavailable("The audit lifecycle read timed out.");
         }
         return mapPage(body as ApiAuditLifecyclePage);

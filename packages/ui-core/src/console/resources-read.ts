@@ -28,6 +28,7 @@ import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath, type ConsoleGetQuery } from "./rest-client/client";
 import { validRouteParameter } from "./routes";
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 
 export const MANAGED_RESOURCES_PATH = "/api/v1/console/inventory/managed-resources";
 
@@ -90,8 +91,13 @@ export interface ResourcesReadOutcome {
 const DEFAULT_RESOURCES_TIMEOUT_MS = 10_000;
 const MAX_LIMIT = 100;
 
-/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
-const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+// #439 fold: this file's shape-only RFC3339_PATTERN folds onto the canonical
+// isValidRFC3339Timestamp (lib/rfc3339.ts). Acceptance flips, all fail-closed
+// and probed 2026-12-23 (Node 26/V8): hour 24, minute/second 60 incl. leap
+// seconds, out-of-range offsets and impossible calendars (the native parse
+// silently rolled them pre-fold). The permissive-but-real forms (space
+// separator, lowercase t/z, -00:00) stay accepted — the family-wide
+// disposition in rfc3339.ts's header.
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -155,7 +161,7 @@ function wireFreshness(value: unknown): { state: string; asOf: string } | null {
   if (!isRecord(value)) return null;
   const { state, as_of } = value;
   if (typeof state !== "string" || (state !== "fresh" && state !== "stale")) return null;
-  if (typeof as_of !== "string" || !RFC3339_PATTERN.test(as_of)) return null;
+  if (typeof as_of !== "string" || !isValidRFC3339Timestamp(as_of)) return null;
   return { state, asOf: as_of };
 }
 
@@ -171,7 +177,7 @@ interface ParsedListEnvelope {
 function parseListEnvelope(body: unknown): ParsedListEnvelope | null {
   if (!isRecord(body)) return null;
   if (typeof body.state !== "string" || !WIRE_STATES.includes(body.state as ConsoleWireState)) return null;
-  if (typeof body.observed_at !== "string" || !RFC3339_PATTERN.test(body.observed_at)) return null;
+  if (typeof body.observed_at !== "string" || !isValidRFC3339Timestamp(body.observed_at)) return null;
   const freshness = wireFreshness(body.freshness);
   if (freshness === null) return null;
   if (body.completeness !== "complete" && body.completeness !== "partial") return null;
@@ -243,7 +249,10 @@ export async function readManagedResources(
   try {
     let read: { response: Response; errorBody: unknown };
     try {
-      read = await Promise.race([
+      // The losing promise gets a noop catch so a late rejection after the
+      // (rejecting) deadline wins can never surface as unhandled (#424
+      // sibling sweep — the canonical form is family-wide, not site-scoped).
+      const requestPromise =
         request.kind === "list"
           ? consoleApiGet(client, LIST_PATH, {
               params: Object.keys(listQuery).length > 0 ? { query: listQuery } : undefined,
@@ -261,9 +270,9 @@ export async function readManagedResources(
               credentials: "same-origin",
               cache: "no-store",
               signal: controller.signal,
-            }),
-        deadline,
-      ]);
+            });
+      requestPromise.catch(() => undefined);
+      read = await Promise.race([requestPromise, deadline]);
     } catch {
       return outcome("unavailable", timedOut ? "Managed-resource read timed out." : "Managed-resource read failed.");
     }
@@ -292,21 +301,38 @@ export async function readManagedResources(
       return outcome("unavailable", `Managed-resource read returned HTTP ${response.status}.`);
     }
 
-    const body: unknown = await Promise.race([response.json(), deadline]).catch(() => null);
+    // The losing promise gets a noop catch (#424 sibling sweep); the
+    // `.catch(() => null)` on the race maps its rejections — the
+    // deadline's (a body-read timeout) or an early json failure — to the
+    // null → invalid-response arms below, where the timedOut ternary keeps
+    // a timeout honest (#434; mirrors the #432 clusters-read fix and the
+    // policy-context sibling).
+    const jsonPromise = response.json();
+    jsonPromise.catch(() => undefined);
+    const body: unknown = await Promise.race([jsonPromise, deadline]).catch(() => null);
 
     if (request.kind === "detail") {
       // The detail 200 body is a bare ManagedResource record — no envelope,
       // no observed_at/freshness. An envelope-shaped body is invalid.
       const record = wireResource(body);
       if (record === null) {
-        return outcome("unavailable", "Managed-resource read returned an invalid response.");
+        // A body read that crosses the deadline reports the honest timeout,
+        // not a generic invalid-response message (#434).
+        return outcome(
+          "unavailable",
+          timedOut ? "Managed-resource read timed out." : "Managed-resource read returned an invalid response.",
+        );
       }
       return outcome("ready", undefined, { kind: "detail", record });
     }
 
     const envelope = parseListEnvelope(body);
     if (envelope === null) {
-      return outcome("unavailable", "Managed-resource read returned an invalid response.");
+      // Same honesty as the detail arm (#434).
+      return outcome(
+        "unavailable",
+        timedOut ? "Managed-resource read timed out." : "Managed-resource read returned an invalid response.",
+      );
     }
     const invalid = outcome("unavailable", "Managed-resource read returned an invalid response.");
 
@@ -386,7 +412,10 @@ export function createManagedResourcesRead({ getToken, fetchImpl = globalThis.fe
       if (getToken) {
         let acquired: string | null;
         try {
-          acquired = await Promise.race([Promise.resolve(getToken()), deadline]);
+          // The losing promise gets a noop catch (#424 sibling sweep).
+          const tokenPromise = Promise.resolve(getToken());
+          tokenPromise.catch(() => undefined);
+          acquired = await Promise.race([tokenPromise, deadline]);
         } catch {
           if (overdue()) {
             return outcome("unavailable", "Managed-resource read timed out.");

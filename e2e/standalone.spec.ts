@@ -146,7 +146,7 @@ test.describe("Standalone Mode E2E", () => {
     await page.locator("button[aria-label='Send message']").click();
     await expect(page.getByText(previousText)).toBeVisible();
 
-    await page.getByRole("link", { name: /sign out/i }).click();
+    await page.getByRole("link", { name: /sign out as/i }).click();
     await page.goto("/");
     await page.waitForLoadState("networkidle");
 

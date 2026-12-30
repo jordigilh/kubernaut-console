@@ -22,6 +22,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 // makes the reference explicit and lint-observable.
 import type { ContextType } from "react";
 import { ChatPresenter, ChatOwnerContext, PageLifetimeChatOwnerProvider } from "./ChatContainer";
+import { ChatSurfaceModeContext } from "./chat-surface-mode";
 import { followupFetchStub } from "./followup-test-support";
 import { streamA2A } from "../lib/a2a-client";
 import type { A2AEvent } from "../lib/a2a-types";
@@ -116,12 +117,15 @@ const buildStubOwner = (overrides: Record<string, unknown>) => {
     rrId: "fixture/rr-1", effectiveRrId: "fixture/rr-1", statusConnection: "connected", statusMetadata: undefined,
     bannerPhase: "complete", alertName: undefined, namespace: undefined, resource: undefined,
     cluster: undefined, recoverySignal: null, user: { name: "Op", email: "op@example.com", initials: "OP" },
-    userIdentity: "Op <op@example.com>", input: "", setInput: () => {},
+    input: "", setInput: () => {},
     scrollRef: refs, inputRef: refs, lastRcaMessageId: undefined, rcaAnchorRef: refs,
     handleScroll: () => {}, userScrolledUpRef: { current: false }, savedScrollTopRef: { current: 0 },
     programmaticScrollRef: { current: false }, clearConfirmOpen: false, setClearConfirmOpen: () => {},
     cancellingInvestigation: false, rawThinkingEnabled: false, showRawThinkingToggle: false,
-    showRawThinking: false, handleToggleRawThinking: () => {}, approvalDenied: false,
+    showRawThinking: false, handleToggleRawThinking: () => {},
+    // The presenter reads the permission-gated side-card fields (the
+    // approvalDenied banner was retired with the in-transcript card).
+    sideCardApproval: null, sideCardResolution: undefined,
     handleSubmit: () => {}, handleKeyDown: () => {}, handleSuggest: () => {}, handleFillTemplate: () => {},
     canCancelInvestigation: false, handleCancelInvestigation: () => {}, handleExecuteWorkflow: () => {},
     handleApprove: () => {}, handleDecline: () => {}, handleDismiss: () => {}, handleEscalate: () => {},
@@ -557,6 +561,75 @@ describe("UT-CONSOLE-397-010b: the armed-but-unpublished window disables the sen
   });
 });
 
+describe("UT-CONSOLE-406-004: ADR-014 Rev 1 rule 6 — the approval side card renders on the panel, never in the popover", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("popover mount suppresses the side card (marker-independent decision surface); the panel mount keeps it", () => {
+    const approval = {
+      name: "kubernaut-system/rar-mode",
+      confidence: 0.9,
+      confidenceLevel: "High",
+      reason: "Production approval required",
+      requiredBy: new Date(Date.now() + 300_000).toISOString(),
+    };
+    const owner = buildStubOwner({ sideCardApproval: approval, sideCardResolution: undefined });
+    // The presenter can be portaled into the detached popover body under
+    // ChatSurfaceModeContext "popover" (InvestigationChatHost) — the same
+    // seam AgentBubble's decision controls honor.
+    const view = render(
+      <ChatSurfaceModeContext.Provider value="popover">
+        <ChatOwnerContext.Provider value={owner}>
+          <ChatPresenter />
+        </ChatOwnerContext.Provider>
+      </ChatSurfaceModeContext.Provider>,
+    );
+    expect(screen.queryByTestId("approval-side-card")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /decline/i })).not.toBeInTheDocument();
+    view.rerender(
+      <ChatSurfaceModeContext.Provider value="panel">
+        <ChatOwnerContext.Provider value={owner}>
+          <ChatPresenter />
+        </ChatOwnerContext.Provider>
+      </ChatSurfaceModeContext.Provider>,
+    );
+    expect(screen.getByTestId("approval-side-card")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-406-005: replacing the side card with a DIFFERENT RAR remounts it — local decision state never crosses RARs", () => {
+    const approval = (name: string) => ({
+      name,
+      confidence: 0.9,
+      confidenceLevel: "High",
+      reason: `Production approval required (${name})`,
+      requiredBy: new Date(Date.now() + 300_000).toISOString(),
+    });
+    const ownerA = buildStubOwner({ sideCardApproval: approval("kubernaut-system/rar-a"), sideCardResolution: undefined });
+    const view = render(
+      <ChatOwnerContext.Provider value={ownerA}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    // The operator starts typing a decision reason for RAR A.
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "stale reason typed for rar-a" } });
+
+    // A second RAR's verified read replaces the single-slot card.
+    const ownerB = buildStubOwner({ sideCardApproval: approval("kubernaut-system/rar-b"), sideCardResolution: undefined });
+    view.rerender(
+      <ChatOwnerContext.Provider value={ownerB}>
+        <ChatPresenter />
+      </ChatOwnerContext.Provider>,
+    );
+    // The new RAR's card starts fresh: the reason field is back to the
+    // decision-neutral default, never RAR A's in-progress text.
+    expect(screen.getByText("Production approval required (kubernaut-system/rar-b)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Reason")).toHaveValue("Reviewed by Op");
+  });
+});
+
 describe("UT-CONSOLE-397-040b: follow-up class disposal mirrors the investigation class (#358 discipline)", () => {
   beforeEach(() => {
     sessionStorage.clear();
@@ -626,7 +699,7 @@ describe("UT-CONSOLE-397-015: the restored-terminal composer renders the honest 
       restoredReadOnly: true,
       followupArmed: false,
       followupPreparing: false,
-      followupRestoredNotice: "Follow-up questions need a live-observed investigation; this restored conversation cannot open one yet (reload-safe restoration is not yet available).",
+      followupRestoredNotice: "Follow-up questions need a live-observed investigation; this restored conversation cannot open one (reload-safe restoration is tracked in #167). Recorded progress from the catch-up read does not count as live-observed.",
       input,
     });
     const view = render(
@@ -634,7 +707,7 @@ describe("UT-CONSOLE-397-015: the restored-terminal composer renders the honest 
         <ChatPresenter />
       </ChatOwnerContext.Provider>,
     );
-    const note = await screen.findByText(/cannot open one yet/);
+    const note = await screen.findByText(/cannot open one \(reload-safe restoration is tracked in #167\)/);
     expect(note).toBeVisible();
     expect(note).toHaveTextContent(/live-observed investigation/);
     fireEvent.change(screen.getByRole("textbox", { name: /type your message/i }), { target: { value: "start something new" } });
@@ -671,9 +744,14 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     cleanup();
   });
 
-  it("refused:true + refusal_reason renders verbatim (AC-6)", async () => {
+  // Shared driver for the refusal-ladder cells: arms the follow-up
+  // transport with the given typed refusal, drives to terminal, asks the
+  // question, and pins the rendered prose plus the composer-stays-enabled
+  // epilogue (AC-6) — the cells supply only the payload and the
+  // expected/forbidden prose pair.
+  async function driveRefusedFollowup(answer: Record<string, unknown>, expectVisible: RegExp, expectAbsent?: RegExp): Promise<void> {
     const transport = followupTransport();
-    transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "the question is outside the recorded as-of-terminal context" });
+    transport.setAnswer({ rr_id: "rr-test-001", refused: true, ...answer });
     vi.stubGlobal("fetch", transport.fetchMock);
     mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
@@ -689,12 +767,62 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       await vi.advanceTimersByTimeAsync(1500);
     });
-    await waitFor(() => expect(screen.getByText(/Refused: the question is outside the recorded as-of-terminal context/)).toBeVisible());
-    // The composer stays enabled: a new question can be typed and sent.
+    await waitFor(() => expect(screen.getByText(expectVisible)).toBeVisible());
+    if (expectAbsent) expect(screen.queryByText(expectAbsent)).toBeNull();
+    // The dangling-prefix invariant of the whole ladder: no render may
+    // emit a bare "Refused:" (normalization makes "Refused: " match).
+    expect(screen.queryByText("Refused:")).toBeNull();
+    // The composer stays enabled for the next question (AC-6 parity).
     await act(async () => {
       fireEvent.change(input, { target: { value: "what did you check?" } });
     });
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  }
+
+  it("refused:true + refusal_reason renders verbatim (AC-6)", async () => {
+    await driveRefusedFollowup(
+      { refusal_reason: "the question is outside the recorded as-of-terminal context" },
+      /Refused: the question is outside the recorded as-of-terminal context/,
+    );
+  });
+
+  // A live refusal with an EMPTY refusal_reason renders the anomaly by
+  // name ("empty on the record"), never the out-of-context fallback —
+  // the parser preserves "" and the render names it. Live-path parity
+  // with the audit transcript's refusalReasonEmptyOnRecord arm.
+  // FedRAMP AU-2/AU-3, SI-10; ASVS V5.1.
+  it("UT-CONSOLE-480-002: refused:true + refusal_reason \"\" renders the empty-on-the-record prose, not the out-of-context name", async () => {
+    await driveRefusedFollowup(
+      { refusal_reason: "" },
+      /Refused: the refusal reason is empty on the record\./,
+      /Refused: the question is outside the recorded as-of-terminal context/,
+    );
+  });
+
+  // UT-CONSOLE-480-003: the ladder's absent arm — refused:true with
+  // refusal_reason OMITTED (undefined, distinct from the "" anomaly of 002)
+  // renders the out-of-context fallback. Pins the three-way boundary so the
+  // naming arm cannot swallow the fallback arm. FedRAMP SI-10.
+  it("UT-CONSOLE-480-003: refused:true with refusal_reason absent renders the out-of-context fallback (absent ≠ empty)", async () => {
+    await driveRefusedFollowup(
+      {},
+      /Refused: the question is outside the recorded as-of-terminal context/,
+      /Refused: the refusal reason is empty on the record\./,
+    );
+  });
+
+  // CONTRACT: a whitespace-only live refusal reason renders the anomaly
+  // by name — never the dangling "Refused: " prefix (guarded at the
+  // driver level) and never the absent-arm fallback (pinned by
+  // expectAbsent) — the parser preserves " " as text
+  // (UT-CONSOLE-480-004); only the render keys on trim-emptiness.
+  // FedRAMP SI-10 / AU-2.
+  it("UT-CONSOLE-496-002: refused:true + whitespace-only refusal_reason renders the empty-on-the-record prose, never the dangling prefix", async () => {
+    await driveRefusedFollowup(
+      { refusal_reason: " " },
+      /Refused: the refusal reason is empty on the record\./,
+      /Refused: the question is outside the recorded as-of-terminal context/,
+    );
   });
 
   it("the typed lifetime_cap_expired reaper refusal renders verbatim and the composer stays enabled (both reaper arms pinned)", async () => {
@@ -704,9 +832,37 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     // is pinned at UT-CONSOLE-397-002. The refusal renders verbatim and the
     // composer stays enabled for the next question (the session is dead but
     // the next explicit send re-initializes — no automatic replay).
+    await driveRefusedFollowup(
+      { refusal_reason: "lifetime_cap_expired" },
+      /Refused: lifetime_cap_expired/,
+    );
+  });
+
+  // followupBlocked renders exactly ONCE — the composer-level
+  // alert. The per-exchange transcript note is the failed exchange's audit
+  // record (a different surface, a different lifetime); the submit-time
+  // setError duplicate is gone, so Enter-while-blocked mints no second
+  // kn-error (WCAG 4.1.3: the alert is the status-message binding).
+  it("IT-CONSOLE-418-004: a blocking session-class rejection renders the unavailable reason exactly once — and Enter-while-blocked adds no duplicate", async () => {
     const transport = followupTransport();
-    transport.setAnswer({ rr_id: "rr-test-001", refused: true, refusal_reason: "lifetime_cap_expired" });
-    vi.stubGlobal("fetch", transport.fetchMock);
+    let toolCalls = 0;
+    // The follow-up wire answers with the typed session-class rejection
+    // (MCP isError content → McpResult.error.message).
+    const fetchMock = vi.fn(async (url: string | URL | RequestInfo, init?: RequestInit) => {
+      const method = String(init?.method ?? "POST");
+      if (method === "DELETE" || !init?.body) return transport.fetchMock(url, init);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (body.method === "tools/call") {
+        toolCalls += 1;
+        return new Response(JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { isError: true, content: [{ type: "text", text: "followup_unavailable: session ended" }] },
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return transport.fetchMock(url, init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
     mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
     });
@@ -717,15 +873,39 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
 
     const input = screen.getByRole("textbox", { name: /type your message/i });
     await act(async () => {
-      fireEvent.change(input, { target: { value: "one more question" } });
+      fireEvent.change(input, { target: { value: "what happened?" } });
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       await vi.advanceTimersByTimeAsync(1500);
     });
-    await waitFor(() => expect(screen.getByText(/Refused: lifetime_cap_expired/)).toBeVisible());
+
+    // The per-exchange audit record keeps the failed exchange's history.
+    await waitFor(() => expect(screen.getByText(/Follow-up query failed: followup_unavailable: session ended/)).toBeVisible());
+    // The composer alert is the ONE renderer of the blocked reason.
+    expect(screen.getAllByText(/The follow-up session is unavailable/)).toHaveLength(1);
+    expect(document.querySelector('[data-followup-blocked="followup_unavailable: session ended"]')).not.toBeNull();
+    // The blocked latch gates the affordance.
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+
+    // Enter-while-blocked is a no-op: the alert (rendered under the
+    // identical followupArmed && followupBlocked condition) is the single
+    // surface — a second kn-error must NOT appear.
     await act(async () => {
-      fireEvent.change(input, { target: { value: "another question" } });
+      fireEvent.change(input, { target: { value: "try again anyway" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await vi.advanceTimersByTimeAsync(300);
     });
-    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    expect(screen.getAllByText(/The follow-up session is unavailable/)).toHaveLength(1);
+    // And the blocked no-op dispatched nothing — observable: no second user
+    // bubble enters the transcript. The TEXTAREA filter is load-bearing BY
+    // PROBE, not by theory: removing it fails this cell in this harness
+    // (ByText matches the draft-holding textarea here — ensemble-4/5's
+    // dead-logic claims are refuted by that observed failure), and the wire
+    // saw exactly one tools/call (the file's wire-fact pin style).
+    expect(screen.queryAllByText("try again anyway").filter((el) => el.tagName !== "TEXTAREA")).toHaveLength(0);
+    // The blocked no-op preserves the draft — the composer still holds the
+    // un-sent text (the other half of the deliberate no-op contract).
+    expect(input).toHaveValue("try again anyway");
+    expect(toolCalls).toBe(1);
   });
 });
 

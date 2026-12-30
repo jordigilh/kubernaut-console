@@ -222,40 +222,98 @@ export async function waitForPhaseLabel(
   await expect(page.locator(".kn-phase-label")).toHaveText(label, { timeout });
 }
 
-/** True once an ApprovalCard is rendered (workflow requires human sign-off). */
-export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
+/**
+ * Polls point-in-time `.count()` on a ~1s cadence until `locator` is present
+ * or the full `timeout` elapses, with a FINAL check at the deadline itself —
+ * a poll-only wait would stop one interval early and miss an element landing
+ * in that final interval. `.count() > 0` is a point-in-time DOM query — no
+ * actionability/stability gate (the churned-transcript never-resolve failure
+ * family `waitForNoActionButton`'s poll guards against), no strict-mode
+ * multiplicity throw into the caller's catch. Presence is DOM presence, not
+ * visibility: a hidden-but-present element counts (raw CSS locators match
+ * hidden elements; role selectors exclude them — each probe's doc states its
+ * locator's side). Abstains (`false`) on timeout or a thrown count (e.g. the
+ * page closed), so a present-but-never-resolved element converges instead of
+ * misclassifying.
+ */
+async function pollUntilPresent(locator: import("@playwright/test").Locator, timeout: number): Promise<boolean> {
+  const deadline = Date.now() + timeout;
   try {
-    await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout });
-    return true;
+    for (;;) {
+      if ((await locator.count()) > 0) return true;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, remaining)));
+    }
   } catch {
     return false;
   }
 }
 
+/** The enabled Approve button — the ACTIONABLE decision control.
+ * Resolved cards retain their buttons DISABLED (ApprovalCard renders them
+ * unconditionally with `disabled`); `:enabled` filters them so a
+ * read-sourced decided card never reads as an actionable gate. Both the
+ * gate's presence probe and the symptom's absence check use this ONE
+ * locator, so both halves observe the same DOM fact. */
+function approveActionButton(page: Page) {
+  return page.getByRole("button", { name: "Approve" }).and(page.locator("button:enabled"));
+}
+
+/** True once an ApprovalCard is rendered (workflow requires human sign-off).
+ * Defaults to a 5s budget. Abstention contract: `false` means "no card
+ * within `timeout`" — an abstention that conflates auto-approved with
+ * not-yet-delivered, never a confirmed auto-approve. Mechanism:
+ * `pollUntilPresent` on the ENABLED Approve button (role selector — hidden
+ * buttons do not count; disabled ones are not actionable). */
+export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
+  return pollUntilPresent(approveActionButton(page), timeout);
+}
+
 export async function approveIfRequested(page: Page): Promise<void> {
-  if (await isApprovalRequested(page)) {
-    await page.getByRole("button", { name: "Approve" }).click();
+  const approve = approveActionButton(page);
+  if (await pollUntilPresent(approve, 5_000)) {
+    await approve.first().click();
   }
 }
 
 /**
- * True once ChatContainer.tsx's `.kn-approval-denied` fallback card is
- * rendered — i.e. AF's `/a2a/status` correctly reported `AwaitingApproval`
- * with an `approval_request_name`, the console correctly tried to fetch its
- * details via `kubernaut_get_approval_request`, but the call was denied.
- * This is the client-observable symptom of the `sre` persona's RBAC gap
- * (see jordigilh/kubernaut-operator#278 and jordigilh/kubernaut#1869) — the
- * console's own handling is already correct (graceful degradation instead of
- * a silent hang), so seeing this card confirms the gap is server-side, not
- * a console bug.
+ * True once the console renders the permission-denied SYMPTOM — i.e.
+ * AF's `/a2a/status` correctly reported `AwaitingApproval` with an
+ * `approval_request_name`, the console correctly tried to fetch its details
+ * via `kubernaut_get_approval_request`, but the call was denied
+ * (RAR-08/NAV-04): a denied user sees NO approval UI of any kind, so the
+ * old `.kn-approval-denied` card is gone; the client-observable symptom is
+ * now the transcript's inert reference marker (delivered by the live
+ * approval_request artifact) with NO side card and no decision controls.
+ * The console's own handling is already correct (graceful degradation
+ * instead of a silent hang), so seeing this confirms the gap is
+ * server-side, not a console bug.
+ *
+ * Abstention contract: defaults to a 5s budget. `false` means "not
+ * denied within `timeout`" — an abstention, never a confirmed non-denial;
+ * a delivery slower than the budget reads the same false. Mechanism:
+ * `pollUntilPresent` on the transcript marker (test-id locator — a
+ * hidden-but-present marker counts), then the side card's Approve button
+ * must be absent once the marker has converged.
+ *
+ * `true` is the SYMPTOM at probe time (marker converged, no controls
+ * yet) — an authorized slow read traverses exactly that window between
+ * the live artifact and the read resolving. The CALLER disambiguates:
+ * assertApprovalGateReachable re-probes the side card with a fresh
+ * budget, then checks the decided-elsewhere resolution line. `true`
+ * alone never confirms denial.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
-  try {
-    await expect(page.locator(".kn-approval-denied")).toBeVisible({ timeout });
-    return true;
-  } catch {
-    return false;
-  }
+  if (!(await pollUntilPresent(page.getByTestId("approval-ref-marker"), timeout))) return false;
+  // Point-in-time check at marker convergence (the doc's "absent once the
+  // marker has converged"): count() on the SAME enabled-Approve locator the
+  // caller's re-probe polls — role selectors exclude hidden elements and
+  // the `:enabled` filter excludes a resolved card's disabled buttons, so
+  // both halves of the symptom check observe one DOM fact; no retry
+  // budget, no strict-mode throw (the absence half must not burn the
+  // timeout).
+  return (await approveActionButton(page).count()) === 0;
 }
 
 /**
@@ -292,11 +350,81 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * because the RAR did not exist *yet* — confirmed live: a first pass of
  * `autonomous-fix.spec.ts` with the old hardcoded 30s window read `false`
  * while `oc get remediationapprovalrequest` showed one created ~2m31s later.
+ *
+ * Budget contract: the two probes run SEQUENTIALLY, each with its own
+ * budget — the Approve-card probe gets `timeout`; the denied-symptom probe
+ * then gets a fixed 10s grace tail. Both race the same AwaitingApproval
+ * SSE delivery window (the marker from the live approval_request
+ * artifact; the side card from the `kubernaut_get_approval_request`
+ * read it triggers), so the tail only covers the delivery's late-landing window beyond
+ * `timeout`; a denial landing inside the main window is caught on the tail's
+ * first poll. Each probe polls on a ~1s cadence and performs a final check
+ * at its deadline. A `false` return lands at ≈`timeout` + 10s (the two
+ * probes' combined window); a TRUE-symptom verdict runs the full
+ * discrimination chain — denied tail + 10s side-card re-probe + two 2s
+ * decided-elsewhere probes + the instant expiry check — ≈`timeout` + 24s. `false` therefore ABSTAINS: "no approval
+ * surface was confirmed by the probes' ordered discrimination" —
+ * a conflation of genuine auto-approve with a slower-than-window delivery
+ * that callers must not read as a confirmed auto-approve. Named blind
+ * spot: a side card landing BEFORE the marker inside a sub-second
+ * first-probe budget reads false (the count check vetoes it); live
+ * budgets (≥30s) cover that ordering. Further named blind spots: the
+ * marker/no-enabled-button shape is also the authorized shape in the
+ * detached popover (card and notice both suppressed there — today's live
+ * flows probe from the panel); `approveActionButton` matches any enabled
+ * Approve button page-wide (ApprovalReviewPage renders one under its own
+ * gating — no overlap in current flows).
  */
 export async function assertApprovalGateReachable(page: Page, timeout = 30_000): Promise<boolean> {
   const requested = await isApprovalRequested(page, timeout);
   if (requested) return true;
-  if (await isApprovalDenied(page, 2_000)) {
+  // The marker and the side card converge on their own schedules (live
+  // artifact vs read) — give the denied-symptom probe a real grace
+  // budget so both probes converge or abstain together.
+  if (await isApprovalDenied(page, 10_000)) {
+    // The denied symptom is "marker visible, no Approve button". An
+    // authorized persona passes through exactly that window between the
+    // live approval_request artifact (marker) and the
+    // kubernaut_get_approval_request read resolving (side card) — so
+    // re-probe the side card with a fresh budget before declaring denial;
+    // a slow (but successful) read must not read as an RBAC regression.
+    if (await isApprovalRequested(page, 10_000)) return true;
+    // A RAR already decided by another approver is distinguished by the
+    // side card's resolved row — the one CURRENT-RAR-scoped signal (a
+    // read-sourced decision need not produce a transcript resolution, and
+    // a TRANSCRIPT resolution line can belong to an earlier round of the
+    // same or another RAR: using it misclassified current denials as
+    // decided-elsewhere). Never report a decided RAR as an RBAC
+    // regression. (A try/catch visibility probe — the file's abstention
+    // idiom; .first() states the multi-card intent.)
+    let decidedElsewhere = true;
+    try {
+      await expect(page.getByTestId("approval-card-resolution").first()).toBeVisible({ timeout: 2_000 });
+    } catch {
+      decidedElsewhere = false;
+    }
+    if (decidedElsewhere) {
+      throw new Error(
+        "RemediationOrchestrator required approval, but the RAR was already decided by another approver " +
+        "(the side card's resolved row shows the recorded decision; no decision controls render). " +
+        "Re-run with a fresh RAR.",
+      );
+    }
+    // An EXPIRED-but-undecided RAR shows the same marker/no-enabled-button
+    // shape as a denial — disambiguated by the countdown badge (the
+    // operator gets the true cause, never a false RBAC alarm; AU-2/AU-3
+    // honesty: the alarm fires when due and abstains honestly when not).
+    // Checked AFTER decided-elsewhere: a decided RAR with a crossed-over
+    // badge reports the decision, not the expiry. Named blind spot: the
+    // badge is card-scope-agnostic — a retained prior-RAR expired card
+    // can mask a current-RAR alarm (today's flows render one card).
+    const countdown = page.getByTestId("approval-countdown");
+    if ((await countdown.count()) > 0 && /expired/i.test((await countdown.first().textContent()) ?? "")) {
+      throw new Error(
+        "RemediationOrchestrator required approval, but the RAR expired before a decision was recorded. " +
+        "The decision controls are disabled; re-run with a fresh RAR.",
+      );
+    }
     throw new Error(
       "RemediationOrchestrator required approval and created a real RAR, but the console's " +
         "kubernaut_get_approval_request call was denied for the sre persona. The known RBAC gap " +

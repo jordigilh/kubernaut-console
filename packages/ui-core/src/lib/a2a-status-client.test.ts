@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { subscribeRRStatus, buildStatusSubscribeRequest } from "./a2a-status-client";
+import { subscribeRRStatus, buildStatusSubscribeRequest, StatusStreamError } from "./a2a-status-client";
+import { WIRE_ERROR_FALLBACK } from "./wire-string";
 import type { StatusSubscribeOptions, RRPhase } from "./a2a-status-client";
 
 function createSSEResponse(frames: string[]): Response {
@@ -69,6 +70,9 @@ describe("subscribeRRStatus", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    // Restore AFTER the test too: a failed assertion mid-test must not
+    // leak fetch spies into later suites in this file.
+    vi.restoreAllMocks();
   });
 
   it("UT-CONSOLE-STATUS-003: sends POST to /a2a/status with correct headers", async () => {
@@ -467,6 +471,199 @@ describe("subscribeRRStatus", () => {
       message: "access_denied",
       code: -32002,
     }));
+  });
+
+  it("UT-CONSOLE-STATUS-497-001: a truthy non-string error message abstains — the surfaced error carries the fallback, never the coerced object", async () => {
+    // Contract: a non-string message never reaches the probe or the
+    // surfaced error.
+    const onError = vi.fn();
+    const onAuthenticationRequired = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        error: { code: -32002, message: { bad: 1 } },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, onAuthenticationRequired, maxRetries: 0 });
+
+    expect(onAuthenticationRequired).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: WIRE_ERROR_FALLBACK,
+      code: -32002,
+    }));
+  });
+
+  it("UT-CONSOLE-STATUS-497-002: a non-numeric error code abstains to undefined — not_found never misroutes, no coerced code surfaces", async () => {
+    // Contract: a malformed code never equals the not_found sentinel.
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        error: { code: { bad: 1 }, message: "boom" },
+      })])
+    );
+
+    const onNotFound = vi.fn();
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, onNotFound, maxRetries: 0 });
+
+    // The malformed code must NOT route to the not_found arm — the
+    // cell's name claims it, so the negative is pinned, not implied.
+    expect(onNotFound).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: "boom",
+      code: undefined,
+    }));
+  });
+
+  it("UT-CONSOLE-STATUS-497-003: a closing frame with a non-string reason and truthy-object reconnect abstains — empty reason, complete (never a bogus retry)", async () => {
+    // Contract: closing params are untrusted — reason abstains to the
+    // string contract, reconnect to false (complete).
+    const onClosing = vi.fn();
+    const onReconnecting = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1", method: "status/closing",
+        params: { reason: { bad: 1 }, reconnect: { bad: 1 } },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError: vi.fn(), onClosing, onReconnecting, maxRetries: 3 });
+
+    expect(onClosing).toHaveBeenCalledWith("");
+    expect(onReconnecting).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-STATUS-497-004: a truthy non-boolean final flag abstains — the frame is terminal only on a real boolean or a terminal phase", async () => {
+    const onTerminal = vi.fn();
+    const onPhaseChange = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1", method: "status/update",
+        params: { phase: "Investigating", final: { bad: 1 }, metadata: {} },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), onTerminal, maxRetries: 0 });
+
+    // The frame is still PROCESSED (positive control) — only the forged
+    // terminal is refused.
+    expect(onPhaseChange).toHaveBeenCalledWith("Investigating", {});
+    expect(onTerminal).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-STATUS-497-005: a non-object metadata payload (string or array) abstains to the empty record", async () => {
+    const onPhaseChange = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1", method: "status/update",
+        params: { phase: "Investigating", metadata: "not-an-object" },
+      }), sseFrame({
+        jsonrpc: "2.0", id: "2", method: "status/update",
+        params: { phase: "Investigating", metadata: ["x"] },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), maxRetries: 0 });
+
+    // Both malformed shapes abstain; the array must not masquerade as the
+    // record (the shared isRecord accepts arrays).
+    expect(onPhaseChange).toHaveBeenNthCalledWith(1, "Investigating", {});
+    expect(onPhaseChange).toHaveBeenNthCalledWith(2, "Investigating", {});
+  });
+
+  it("UT-CONSOLE-STATUS-497-007: an empty-string message abstains to the standing fallback", async () => {
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        error: { code: -32002, message: "" },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, maxRetries: 0 });
+
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: WIRE_ERROR_FALLBACK,
+      code: -32002,
+    }));
+  });
+
+  it("UT-CONSOLE-STATUS-497-008: scalar JSON frames degrade to continue — skipped, never thrown on; a following valid frame still processes", async () => {
+    // JSON.parse can return scalars; every field read on the frame is
+    // optional access, so a scalar frame is skipped, never thrown on.
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+    const onClosing = vi.fn();
+    const onTerminal = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        // Raw scalar frames — the sseFrame helper types to objects, but
+        // the wire can carry any JSON value.
+        "data: 42\n\n",
+        'data: "not-an-object"\n\n',
+        "data: null\n\n",
+        sseFrame({
+          jsonrpc: "2.0", id: "1", method: "status/update",
+          params: { phase: "Completed", metadata: {} },
+        }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", {
+      onPhaseChange, onError, onClosing,
+      onTerminal,
+      maxRetries: 0,
+    });
+
+    // Only the valid frame processed; the scalars were skipped silently.
+    expect(onPhaseChange).toHaveBeenCalledTimes(1);
+    expect(onPhaseChange).toHaveBeenCalledWith("Completed", {});
+    expect(onClosing).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("UT-CONSOLE-STATUS-497-009: the nested data.error detail feeds the auth probe with a separator, mirroring the streamA2A twin", async () => {
+    // Empty envelope message + the keyword ONLY in the detail: the
+    // rejection is DETECTED via the detail, and without the fence
+    // callback the surfaced StatusStreamError carries the detail
+    // (never empty) — asserted, not claimed.
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", id: "1",
+        error: { code: -32002, message: "", data: { error: "authentication required" } },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, maxRetries: 0 });
+
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as StatusStreamError).message).toBe("authentication required");
+    expect((onError.mock.calls[0][0] as StatusStreamError).code).toBe(-32002);
+  });
+
+  it("UT-CONSOLE-STATUS-497-006: malformed code shapes reachable on the JSON wire abstain to undefined", async () => {
+    // JSON cannot carry NaN/Infinity (they serialize to null) — the
+    // reachable malformed shapes are null and the string spellings; the
+    // Number.isFinite conjunct stays as defense-in-depth for non-JSON
+    // entry paths. The cell pins what the wire can actually deliver. A
+    // fatal frame ends the stream, so each shape gets its own subscription.
+    const onError = vi.fn();
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    fetchMock.mockResolvedValueOnce(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "1",
+      error: { code: "NaN", message: "boom" },
+    })]));
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, maxRetries: 0 });
+    fetchMock.mockResolvedValueOnce(createSSEResponse([sseFrame({
+      jsonrpc: "2.0", id: "2",
+      error: { code: null, message: "boom2" },
+    })]));
+    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError, maxRetries: 0 });
+
+    expect(onError).toHaveBeenNthCalledWith(1, expect.objectContaining({ message: "boom", code: undefined }));
+    expect(onError).toHaveBeenNthCalledWith(2, expect.objectContaining({ message: "boom2", code: undefined }));
   });
 
   // kubernaut-console#90 (F-12): `params.phase` was cast straight to

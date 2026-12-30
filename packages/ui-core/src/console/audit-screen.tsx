@@ -21,7 +21,7 @@
 import { useId, useMemo, useState } from "react";
 import { validAuditEventReference } from "./audit-adapter";
 import { groupAuditEventsByPhase } from "./audit-phases";
-import { projectFollowupTranscript, type FollowupExchange } from "./followup-transcript";
+import { isTrimEmptyReason, projectFollowupTranscript, refusalText, type FollowupExchange } from "./followup-transcript";
 import { NotLiveReadyScreen } from "./console-screens";
 import { ReadStatePanel, type ConsoleReadState, type ReadStatus } from "./foundation";
 import { screenHeadings } from "./screen-content";
@@ -47,6 +47,15 @@ export interface AuditEventRecord {
    */
   question?: string; answer?: string; contextAsOf?: string; mcpSessionId?: string;
   refusalReason?: string; boundPrincipal?: string; requestedRrId?: string;
+  /**
+   * #438 / CodeRabbit r5040284803 (adopted into #436): the per-exchange
+   * correlation id pairing one query_received with its at-most-one
+   * outcome (#2899 amendment). Empty on lifecycle events,
+   * pre-acceptance refusals and pre-upgrade rows (legacy shape, never
+   * corruption) — the projection treats "" as "no link" and falls back
+   * to the legacy FIFO pairing.
+   */
+  followupExchangeId?: string;
 }
 
 /** One remediation lifecycle, reconstructed from audit traces by correlation ID. */
@@ -80,11 +89,14 @@ function Field({ label, value }: { label: string; value?: string }) {
   return <p>{label}: {value || "Unknown"}</p>;
 }
 
-// Grounded round-7 (F7) / round-9: ONE rule for follow-up payload fields —
-// undefined skips the field (the caller's guard), "" names the record
-// anomaly, anything else renders verbatim. Shared by the event-detail
-// sweep and the transcript exchange so neither can drift.
-const followupValue = (value: string): string => (value === "" ? "empty on the record" : value);
+// ONE rule for follow-up payload fields — undefined skips the field
+// (the caller's guard), "" names the record anomaly, anything else
+// renders verbatim. Shared by the event-detail sweep and the
+// transcript exchange so neither can drift. The refusal_reason field
+// is the single deliberate exception: it keys on the trim-aware
+// isTrimEmptyReason (its own row below) per the ratified supersession.
+const EMPTY_ON_RECORD = "empty on the record";
+const followupValue = (value: string): string => (value === "" ? EMPTY_ON_RECORD : value);
 
 function AuditEventFields({ event }: { event: AuditEventRecord }) {
   return <>
@@ -118,9 +130,22 @@ function AuditEventFields({ event }: { event: AuditEventRecord }) {
     {event.answer !== undefined && <Field label="Follow-up answer" value={followupValue(event.answer)} />}
     {event.contextAsOf !== undefined && <Field label="Context as of" value={followupValue(event.contextAsOf)} />}
     {event.mcpSessionId !== undefined && <Field label="Follow-up session" value={followupValue(event.mcpSessionId)} />}
-    {event.refusalReason !== undefined && <Field label="Refusal reason" value={followupValue(event.refusalReason)} />}
+    {/* The refusal reason is the one payload field whose emptiness rule
+     * is TRIM-AWARE (isTrimEmptyReason) — it shows the raw
+     * refusal_reason column and must not disagree with the resolved
+     * "Refused:" alert on the same record value; every other field
+     * keeps the ""-only rule of followupValue. */}
+    {event.refusalReason !== undefined && <Field label="Refusal reason" value={isTrimEmptyReason(event.refusalReason) ? EMPTY_ON_RECORD : event.refusalReason} />}
     {event.boundPrincipal !== undefined && <Field label="Bound principal" value={followupValue(event.boundPrincipal)} />}
     {event.requestedRrId !== undefined && <Field label="Requested RR ID" value={followupValue(event.requestedRrId)} />}
+    {/* #438 (OCR round escalation, sibling sweep): the eighth follow-up
+     * payload column renders beside its seven siblings — the exchange id
+     * is the exact query↔outcome link an auditor needs to verify a
+     * pairing; withholding it from the typed-event detail hides the very
+     * field the projection's determinate pairing rides on. "" is the
+     * documented legacy shape and renders as the empty-string anomaly
+     * (same followupValue rule as the siblings). */}
+    {event.followupExchangeId !== undefined && <Field label="Follow-up exchange ID" value={followupValue(event.followupExchangeId)} />}
   </>;
 }
 
@@ -226,7 +251,10 @@ export function AuditTrailScreen({ route, read, auditAccess = false, trailIncomp
 function followupExchangeKind(exchange: FollowupExchange): "unanswered" | "refused" | "empty" | "answered" {
   if (exchange.answerNotRecorded) return "unanswered";
   if (exchange.refused) return "refused";
-  if (exchange.answerEmptyOnRecord) return "empty";
+  // The string comparison is the hand-construction backstop — the kind
+  // ladder is total over the exported type's value space (the refusal
+  // arm's empty-reason guard mirrors it).
+  if (exchange.answerEmptyOnRecord || exchange.answer === "") return "empty";
   return "answered";
 }
 
@@ -272,7 +300,7 @@ function FollowupTranscriptSection({ events, incomplete }: { events: readonly Au
              * already use the role). */}
             {exchange.attributionAmbiguous === true && (
               <p role="note" data-followup-ambiguity="true">
-                The identical question text was attempted more times than it is determinately answered on the record; which attempt this{" "}
+                The identical question text was attempted more times than it is determinately answered in the loaded trail; which attempt this{" "}
                 {exchange.answerNotRecorded === true ? "unanswered entry" : "outcome"} belongs to is not derivable from
                 the loaded trail (no exchange-level link in this read — kubernaut#2899).
               </p>
@@ -313,17 +341,11 @@ function renderFollowupAnswer(exchange: FollowupExchange, incomplete: boolean) {
           : "No answer is recorded for this question in the loaded trail; the session may still be open."}</p>
       );
     case "refused": {
-      // Grounded round-5: the adapter PRESERVES an empty-string refusal
-      // reason as a record anomaly — the `||` fallback collapsed it back to
-      // the generic prose and masked the anomaly. Mirror the answer arm's
-      // honesty: a present-but-empty reason gets its own named note.
-      if (exchange.refusalReason !== undefined && exchange.refusalReason !== "") {
-        return <p role="alert">Refused: {exchange.refusalReason}</p>;
-      }
-      if (exchange.refusalReason === "") {
-        return <p role="alert">Refused: the refusal reason is empty on the record.</p>;
-      }
-      return <p role="alert">Refused: the question is outside the recorded as-of-terminal context.</p>;
+      // refusalText owns the full ladder prose — including a
+      // hand-constructed exchange carrying a trim-empty reason without
+      // the projection flag (the flag is the projection-side marker,
+      // never a render gate).
+      return <p role="alert">{refusalText(exchange.refusalReason)}</p>;
     }
     case "empty":
       return <p role="alert">The answer content is empty on the record.</p>;

@@ -28,6 +28,7 @@
 import { createConsoleApiClient, consoleApiGet, type ConsoleGetPath } from "./rest-client/client";
 import type { FetchFn } from "../providers/config";
 import type { ReadStatus } from "./foundation";
+import { isValidRFC3339Timestamp } from "../lib/rfc3339";
 
 export const INVESTIGATIONS_CASES_PATH = "/api/v1/console/remediation-cases";
 
@@ -44,8 +45,13 @@ export const INVESTIGATIONS_UPSTREAM_ISSUE = "kubernaut#2565/#2589 follow-ups";
 type ConsoleWireState = "success" | "empty" | "partial" | "stale" | "unavailable" | "forbidden" | "not_found";
 const WIRE_STATES: readonly ConsoleWireState[] = ["success", "empty", "partial", "stale", "unavailable", "forbidden", "not_found"];
 
-/** RFC 3339 date-time, lenient on case and optional fractional seconds. */
-const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+// #439 fold: this file's shape-only RFC3339_PATTERN folds onto the canonical
+// isValidRFC3339Timestamp (lib/rfc3339.ts). Acceptance flips, all fail-closed
+// and probed 2026-12-23 (Node 26/V8): hour 24 (parse finite, rolled to next
+// midnight pre-fold), minute/second 60 incl. leap seconds, out-of-range
+// offsets and impossible calendars (the native parse silently rolled them
+// pre-fold). The permissive-but-real forms (space separator, lowercase t/z,
+// -00:00) stay accepted — the family-wide disposition in rfc3339.ts's header.
 const CURSOR_PATTERN = /^v1:[1-9][0-9]*$/;
 const RR_ID_PATTERN = /^[a-z0-9._-]+$/;
 const RR_ID_MAX_LENGTH = 253;
@@ -184,6 +190,11 @@ export interface InvestigationsReadFactoryOptions {
 
 const DEFAULT_INVESTIGATIONS_TIMEOUT_MS = 10_000;
 
+// Unique deadline sentinel (#424): a symbol can never collide with a wire
+// value — a 200 body that IS the string "timeout" is an invalid response,
+// never a deadline win (the executions-read TIMEOUT discipline).
+const TIMEOUT = Symbol("investigations-read-deadline");
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -197,7 +208,7 @@ function asOptionalString(value: unknown): string | undefined {
 }
 
 function asOptionalDate(value: unknown): string | undefined {
-  return typeof value === "string" && RFC3339_PATTERN.test(value) ? value : undefined;
+  return typeof value === "string" && isValidRFC3339Timestamp(value) ? value : undefined;
 }
 
 /** A present-but-malformed optional date invalidates the row (fail closed). */
@@ -216,7 +227,7 @@ function parseEnvelope(body: unknown): { state: ConsoleWireState; message?: stri
   const state = wireState(body);
   if (state === null) return null;
   if (body.source !== "remediation-request") return null;
-  if (typeof body.observed_at !== "string" || !RFC3339_PATTERN.test(body.observed_at)) return null;
+  if (typeof body.observed_at !== "string" || !isValidRFC3339Timestamp(body.observed_at)) return null;
   return { state, message: asOptionalString(body.message), observedAt: body.observed_at };
 }
 
@@ -348,7 +359,7 @@ function wireRecord(value: unknown, requestedId: string): InvestigationCaseRecor
   const progress = lifecycle.phase_progress;
   if (!isRecord(progress)) return null;
   for (const time of Object.values(progress)) {
-    if (time !== undefined && (typeof time !== "string" || !RFC3339_PATTERN.test(time))) return null;
+    if (time !== undefined && (typeof time !== "string" || !isValidRFC3339Timestamp(time))) return null;
   }
   if (!Array.isArray(lifecycle.conditions)) return null;
   const conditions: { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string }[] = [];
@@ -456,19 +467,31 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     | { route: "detail"; rrId: string }
     | { route: "workspace"; rrId: string };
 
-  async function send(request: CasesRoute, deadlineId: { timedOut: boolean }): Promise<{ ok: boolean; status: number; body: unknown } | "timeout"> {
+  async function send(request: CasesRoute, deadlineId: { timedOut: boolean }): Promise<{ ok: boolean; status: number; body: unknown } | typeof TIMEOUT> {
     const startedAt = Date.now();
     let token = "";
     if (getToken) {
+      let tokenTimeoutId: ReturnType<typeof setTimeout> | undefined;
       try {
+        // The losing promise gets a noop catch so a late rejection after
+        // the deadline wins can never surface as unhandled (#424 race
+        // hygiene; the same guard the transport and body races carry).
+        const tokenPromise = Promise.resolve(getToken());
+        tokenPromise.catch(() => undefined);
         const acquired = await Promise.race([
-          Promise.resolve(getToken()),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), Math.max(1, budget - (Date.now() - startedAt)))),
+          tokenPromise,
+          new Promise<null>((resolve) => {
+            tokenTimeoutId = setTimeout(() => resolve(null), Math.max(1, budget - (Date.now() - startedAt)));
+          }),
         ]);
-        if (acquired === null || Date.now() - startedAt >= budget) return "timeout";
+        if (acquired === null || Date.now() - startedAt >= budget) return TIMEOUT;
         token = acquired;
       } catch {
         return { ok: false, status: 401, body: undefined };
+      } finally {
+        // The race timer is released on EVERY exit (the executions-read
+        // discipline) so no pending timer stacks past the read.
+        if (tokenTimeoutId !== undefined) clearTimeout(tokenTimeoutId);
       }
     }
     // Race the transport AND the body parse against the deadline: an
@@ -479,11 +502,11 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     const controller = new AbortController();
     const remaining = Math.max(1, budget - (Date.now() - startedAt));
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<"timeout">((resolve) => {
+    const deadline = new Promise<typeof TIMEOUT>((resolve) => {
       timeoutId = setTimeout(() => {
         deadlineId.timedOut = true;
         controller.abort();
-        resolve("timeout");
+        resolve(TIMEOUT);
       }, remaining);
     });
     try {
@@ -515,23 +538,28 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
                 cache: "no-store",
                 signal: controller.signal,
               });
+      // The losing promise gets a noop catch (#424 race hygiene).
+      issued.catch(() => undefined);
       const read = await Promise.race([issued, deadline]);
-      if (read === "timeout") return "timeout";
+      if (read === TIMEOUT) return TIMEOUT;
       const { response, errorBody } = read;
       let body: unknown = undefined;
       if (response.ok) {
         try {
-          body = await Promise.race([response.json(), deadline]);
+          // The losing promise gets a noop catch (#424 race hygiene).
+          const jsonPromise = response.json();
+          jsonPromise.catch(() => undefined);
+          body = await Promise.race([jsonPromise, deadline]);
         } catch {
           body = undefined;
         }
       } else {
         body = errorBody;
       }
-      if (body === "timeout") return "timeout";
+      if (body === TIMEOUT) return TIMEOUT;
       return { ok: response.ok, status: response.status, body };
     } catch {
-      if (deadlineId.timedOut) return "timeout";
+      if (deadlineId.timedOut) return TIMEOUT;
       return { ok: false, status: 0, body: undefined };
     } finally {
       if (timeoutId !== undefined) clearTimeout(timeoutId);
@@ -556,7 +584,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
       request.cursor !== undefined ? { route: "list", cursor: request.cursor } : { route: "list" },
       deadlineId,
     );
-    if (response === "timeout") return { status: "unavailable", message: "The recorded-investigations read timed out." };
+    if (response === TIMEOUT) return { status: "unavailable", message: "The recorded-investigations read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, false);
       if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
@@ -614,7 +642,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     }
     const deadlineId = { timedOut: false };
     const response = await send({ route: "detail", rrId: id }, deadlineId);
-    if (response === "timeout") return { status: "unavailable", message: "The recorded-case read timed out." };
+    if (response === TIMEOUT) return { status: "unavailable", message: "The recorded-case read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, true);
       if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };
@@ -652,7 +680,7 @@ export function createInvestigationsRead(options: InvestigationsReadFactoryOptio
     }
     const deadlineId = { timedOut: false };
     const response = await send({ route: "workspace", rrId: id }, deadlineId);
-    if (response === "timeout") return { status: "unavailable", message: "The workspace-relationship read timed out." };
+    if (response === TIMEOUT) return { status: "unavailable", message: "The workspace-relationship read timed out." };
     if (!response.ok) {
       const mapped = mapHttp(response.status, response.body, true);
       if (mapped !== "unhandled") return { status: mapped, message: serverMessage(response.body) };

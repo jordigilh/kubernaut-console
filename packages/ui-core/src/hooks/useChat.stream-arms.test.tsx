@@ -431,6 +431,44 @@ describe("useChat stream-event residual arms (#199)", () => {
       expect(result.current.currentPhase).toBeUndefined();
     });
 
+    it("UT-CONSOLE-406-056: a stale session's malformed approval resolution abstains — no banner, no transcript write", async () => {
+      // AC-12: the malformed-payload banner is decision-critical feedback
+      // for the LIVE conversation — a fenced stream's garbage must never
+      // surface in the successor conversation.
+      let stale = false;
+      const lifecycle: AuthLifecycle = { generation: 2, isCurrent: () => !stale, invalidate: vi.fn(), observeBackendIncarnation: vi.fn() };
+      const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
+
+      mockStream(({ onEvent, onComplete }) => {
+        stale = true;
+        onEvent(statusEvent({ type: "approval_request_resolved" }, "42"));
+        onComplete();
+      });
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      expect(result.current.error).toBeNull();
+      expect(lastAgent(result)?.approvalResolution).toBeUndefined();
+      expect(lastAgent(result)?.approvalRef).toBeUndefined();
+    });
+
+    it("UT-CONSOLE-406-057: a stale session's malformed approval request abstains — no banner, no marker write", async () => {
+      // AC-12: the malformed-approval banner and the approval_ref marker
+      // belong to the live conversation; a fenced stream writes neither.
+      let stale = false;
+      const lifecycle: AuthLifecycle = { generation: 2, isCurrent: () => !stale, invalidate: vi.fn(), observeBackendIncarnation: vi.fn() };
+      const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
+
+      mockStream(({ onEvent, onComplete }) => {
+        stale = true;
+        onEvent(statusEvent({ type: "approval_request" }, "42"));
+        onComplete();
+      });
+      await act(async () => { await result.current.sendMessage("test"); });
+
+      expect(result.current.error).toBeNull();
+      expect(lastAgent(result)?.approvalRef).toBeUndefined();
+    });
+
     it("UT-CONSOLE-199-018: the resolved auth token is passed to the stream and incarnation observations reach the lifecycle", async () => {
       const { lifecycle, observeBackendIncarnation } = lifecycleFor(() => true);
       const { result } = renderWithAuth({ provider, user: null, isLoading: false, error: null, lifecycle });
@@ -551,5 +589,753 @@ describe("useChat stream-event residual arms (#199)", () => {
     expect(store.clearConversationSnapshot).toHaveBeenCalled();
     expect(onDegraded).toHaveBeenCalledTimes(1);
     expect(onPeerKept).not.toHaveBeenCalled();
+  });
+});
+
+// Contract: malformed rr_update/decision metadata abstains — typed
+// ChatMessage fields only ever carry validated strings (ASVS V5.1).
+describe("useChat stream-event untrusted-metadata casts (#497)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("UT-CONSOLE-497-003: rr_update metadata with truthy non-string fields abstains instead of stamping typed fields", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497",
+        phase: { bad: 1 }, alert_name: { bad: 1 }, namespace: { bad: 1 },
+        cluster_id: { bad: 1 }, kind: { bad: 1 }, target: { bad: 1 },
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.rrId).toBe("rr-497");
+    expect(agent?.alertName).toBeUndefined();
+    expect(agent?.namespace).toBeUndefined();
+    expect(agent?.clusterId).toBeUndefined();
+    expect(agent?.resource).toBeUndefined();
+    // A non-string phase is not a phase-map key: the standing default maps.
+    expect(agent?.phase).toBe("investigation");
+  });
+
+  it("UT-CONSOLE-497-003b: a Verifying rr_update with a truthy non-string started_at (number) stamps no verification start", async () => {
+    // Discriminating vs the pre-fix blind cast: `new Date(1750000000000)`
+    // parsed the NUMBER into a valid epoch stamp; the abstain spelling
+    // leaves verifyingStartedAt undefined for the same wire value.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497b", phase: "Verifying", started_at: 1750000000000,
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.phase).toBe("verifying");
+    expect(agent?.verifyingStartedAt).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-497-003c: valid rr_update metadata strings pass through verbatim", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497c", phase: "Investigating",
+        alert_name: "KubePodCrashLooping", namespace: "demo",
+        cluster_id: "cluster-1", kind: "Deployment", target: "Deployment/api",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.alertName).toBe("KubePodCrashLooping");
+    expect(agent?.namespace).toBe("demo");
+    expect(agent?.clusterId).toBe("cluster-1");
+    expect(agent?.resource).toBe("Deployment/api");
+    expect(agent?.phase).toBe("investigation");
+  });
+
+  it("UT-CONSOLE-497-003d: a near-miss phase string resolving to an inherited property maps to the investigation default, never a non-phase", async () => {
+    // "toString" resolves to Object.prototype.toString on a plain-object
+    // phase map — the own-property guard keeps the typed field clean.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497d", phase: "toString",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(lastAgent(result)?.phase).toBe("investigation");
+  });
+
+  it("UT-CONSOLE-497-003e: empty-string rr_update fields abstain like non-strings (the boundary)", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497e", phase: "Investigating",
+        alert_name: "", namespace: "", cluster_id: "", kind: "", target: "",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.alertName).toBeUndefined();
+    expect(agent?.namespace).toBeUndefined();
+    expect(agent?.clusterId).toBeUndefined();
+    expect(agent?.resource).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-497-003f: a slash-free target with a truthy non-string kind renders the target unprefixed", async () => {
+    // "Pod/my-pod" would short-circuit formatResourceDisplay before kind is
+    // consulted — the slash-free target makes the kind-abstain DISCRIMINATE:
+    // a blind-cast kind would prefix "[object Object]/my-pod".
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497f", phase: "Investigating",
+        kind: { bad: 1 }, target: "my-pod",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(lastAgent(result)?.resource).toBe("my-pod");
+  });
+
+  it("UT-CONSOLE-497-004: a decision event with a non-string cluster_id abstains the typed field", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision", cluster_id: { bad: 1 } },
+        JSON.stringify({ rca: { severity: "high", confidence: 0.72, target: "", causal_chain: [] } }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.currentPhase).toBe("decision");
+    expect(lastAgent(result)?.clusterId).toBeUndefined();
+  });
+});
+
+// Contract: malformed wire payload fields abstain — typed
+// ChatMessage/VerificationStep fields only ever carry validated
+// values, and parseDuration never throws on a truthy
+// non-duration (ASVS V5.1; the TypeError class kills the dispatch).
+describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("UT-CONSOLE-503-001: a truthy non-string artifact metadata rr_id abstains the typed field; a valid string stamps", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "investigation_summary", schema_version: "1.0", summary: "s" },
+        { type: "investigation_summary", rr_id: { bad: 1 } },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    // The summary update LANDED — only its rr_id abstained (a
+    // whole-update drop would also leave rrId undefined).
+    expect(lastAgent(result)?.phase).toBe("decision");
+    expect(lastAgent(result)?.rrId).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "investigation_summary", schema_version: "1.0", summary: "s" },
+        { type: "investigation_summary", rr_id: "rr-503a" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    expect(lastAgent(result2)?.rrId).toBe("rr-503a");
+  });
+
+  it("UT-CONSOLE-503-002: execution_progress with non-string rr_name/cluster_id/started_at abstains the typed fields; valid strings pass verbatim", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "execution_progress", schema_version: "1.0", current_phase: "Verifying",
+          rr_name: { bad: 1 }, cluster_id: { bad: 1 }, started_at: 1750000000000,
+        },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(result.current.error).toBeNull();
+    // The dispatch survived the malformed fields — the Verifying
+    // mapping landed (a whole-update drop would leave phase unset).
+    expect(agent?.phase).toBe("verifying");
+    // A numeric started_at is a valid Date input — the abstain spelling
+    // leaves verifyingStartedAt undefined for the same wire value.
+    expect(agent?.verifyingStartedAt).toBeUndefined();
+    expect(agent?.rrId).toBeUndefined();
+    expect(agent?.clusterId).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "execution_progress", schema_version: "1.0", current_phase: "Verifying",
+          rr_name: "rr-ep", cluster_id: "cluster-9", started_at: "2026-12-29T00:00:00Z",
+        },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    const agent2 = lastAgent(result2);
+    expect(agent2?.rrId).toBe("rr-ep");
+    expect(agent2?.clusterId).toBe("cluster-9");
+    expect(agent2?.verifyingStartedAt).toBe(Date.parse("2026-12-29T00:00:00Z"));
+
+    // A non-string current_phase keeps the non-terminal remediation
+    // default — never a terminal or verifying mapping.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "execution_progress", schema_version: "1.0", current_phase: { bad: 1 } },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result3 } = renderHook(() => useTestChat());
+    await act(async () => { await result3.current.sendMessage("test"); });
+
+    expect(lastAgent(result3)?.phase).toBe("remediation");
+
+    // A null element in the parts array abstains — the find/filter
+    // dereferences must not throw.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent({
+        kind: "artifact-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        artifact: {
+          artifactId: "progress-null2",
+          parts: [
+            null,
+            { kind: "data", data: null, mediaType: "application/json" },
+            null,
+          ],
+          metadata: { type: "execution_progress" },
+        },
+        lastChunk: true,
+        append: false,
+      });
+      onComplete();
+    });
+    const { result: result5 } = renderHook(() => useTestChat());
+    await act(async () => { await result5.current.sendMessage("test"); });
+
+    expect(result5.current.error).toBeNull();
+    expect(lastAgent(result5)?.phase).toBeUndefined();
+
+    // A non-string counter displays as pending, never a genuine zero
+    // (the unavailable-vs-zero display contract). All OTHER counters
+    // are valid and options are present — pending is attributable to
+    // the malformed counter alone (pre-fix this payload showed 0 as
+    // genuine: every boolean arm was false).
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{ workflow_id: "w-tool" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: "5", llm_turns: 2,
+            prompt_tokens: 1200, completion_tokens: 450, total_tokens: 1650,
+          },
+        }),
+      ));
+      onComplete();
+    });
+    const { result: result6 } = renderHook(() => useTestChat());
+    await act(async () => { await result6.current.sendMessage("test"); });
+
+    expect(lastAgent(result6)?.rca?.toolCallsCount).toBe(0);
+    expect(lastAgent(result6)?.rca?.metricsPending).toBe(true);
+
+    // A malformed TOKEN counter is pending too — every other metric
+    // valid and options present, so only prompt_tokens drives it.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{ workflow_id: "w-tok" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: 3, llm_turns: 2,
+            prompt_tokens: "5", completion_tokens: 450, total_tokens: 1650,
+          },
+        }),
+      ));
+      onComplete();
+    });
+    const { result: result6b } = renderHook(() => useTestChat());
+    await act(async () => { await result6b.current.sendMessage("test"); });
+
+    const rca6b = lastAgent(result6b)?.rca;
+    expect(rca6b?.metricsPending).toBe(true);
+    expect(rca6b?.tokenMetricsAvailable).toBe(false);
+    expect(rca6b?.promptTokens).toBe(0);
+
+    // The artifact path inherits the same classification through the
+    // shared helper.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "investigation_summary", schema_version: "1.0", summary: "s",
+          options: [{ workflow_id: "w-art-tok" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: 3, llm_turns: 2,
+            prompt_tokens: "5", completion_tokens: 450, total_tokens: 1650,
+          },
+        },
+        { type: "investigation_summary" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result6c } = renderHook(() => useTestChat());
+    await act(async () => { await result6c.current.sendMessage("test"); });
+
+    const rca6c = lastAgent(result6c)?.rca;
+    expect(rca6c?.metricsPending).toBe(true);
+    expect(rca6c?.tokenMetricsAvailable).toBe(false);
+
+    // Each token counter's malformed arm is pinned independently —
+    // the shared helper's symmetry is probed, not assumed.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{ workflow_id: "w-comp" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: 3, llm_turns: 2,
+            prompt_tokens: 1200, completion_tokens: { bad: 1 }, total_tokens: 1650,
+          },
+        }),
+      ));
+      onComplete();
+    });
+    const { result: result6d } = renderHook(() => useTestChat());
+    await act(async () => { await result6d.current.sendMessage("test"); });
+
+    expect(lastAgent(result6d)?.rca?.metricsPending).toBe(true);
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{ workflow_id: "w-total" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: 3, llm_turns: 2,
+            prompt_tokens: 1200, completion_tokens: 450, total_tokens: "1650",
+          },
+        }),
+      ));
+      onComplete();
+    });
+    const { result: result6e } = renderHook(() => useTestChat());
+    await act(async () => { await result6e.current.sendMessage("test"); });
+
+    expect(lastAgent(result6e)?.rca?.metricsPending).toBe(true);
+    expect(lastAgent(result6e)?.rca?.tokenMetricsAvailable).toBe(false);
+
+    // An all-rejected options list is wire garbage — prior valid
+    // options survive; only a genuinely empty list clears.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({ options: [null, { workflow_id: { bad: 1 } }] }),
+      ));
+      onComplete();
+    });
+    const { result: result7 } = renderHook(() => useTestChat());
+    await act(async () => { await result7.current.sendMessage("test"); });
+
+    expect(lastAgent(result7)?.workflowOptions).toBeUndefined();
+
+    // Non-string parameter VALUES are filtered at the mapping — an
+    // object value must not reach the `${k}=${v}` interpolation.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({ options: [{ workflow_id: "wf-mixed", parameters: { KEEP: "api", DROP: { toString: null } } }] }),
+      ));
+      onComplete();
+    });
+    const { result: result8 } = renderHook(() => useTestChat());
+    await act(async () => { await result8.current.sendMessage("test"); });
+
+    expect(lastAgent(result8)?.workflowOptions?.[0]?.parameters).toEqual({ KEEP: "api" });
+  });
+
+  it("UT-CONSOLE-503-003: a truthy object stabilization_window on the execution_progress artifact never throws — the dispatch survives and the window abstains", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "execution_progress", schema_version: "1.0", current_phase: "Verifying" },
+        { type: "execution_progress", stabilization_window: { bad: 1 } },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    // The update landed despite the malformed window — the guarded
+    // parse abstains and the phase stamp survives (a throw-regression
+    // would drop the whole update).
+    expect(lastAgent(result)?.phase).toBe("verifying");
+    expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-003b: a truthy object stabilization_window on the rr_update arm never throws — the dispatch survives", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-503b", phase: "Verifying", stabilization_window: { bad: 1 },
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    // The phase stamp survives the malformed window — "the dispatch
+    // survives" is directly observable, not just error-free.
+    expect(lastAgent(result)?.phase).toBe("verifying");
+    expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-003c: a truthy object stabilization_window on the output branch never throws — the dispatch survives and the phase update lands", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "output" },
+        JSON.stringify({ steps: [], stabilization_window: { bad: 1 } }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    // Pre-fix the TypeError fired BEFORE the update — the phase never
+    // stamped; post-fix the guarded parse abstains and the update lands.
+    expect(result.current.error).toBeNull();
+    expect(lastAgent(result)?.phase).toBe("remediation");
+    // The abstained window itself is pinned: a regression to a numeric
+    // coercion (NaN/Infinity) or a stamp would fail this arm.
+    expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-003d: a valid duration string parses through verbatim at the rr_update site (no-regression)", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-503d", phase: "Verifying", stabilization_window: "30s",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    expect(lastAgent(result)?.stabilizationWindow).toBe(30);
+  });
+
+  it("UT-CONSOLE-503-004: a non-member verification step or status abstains the whole update; a truthy non-string detail abstains the field", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "bogus_check", step_status: "completed",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    // The dispatch survived (a TypeError would have surfaced the
+    // error banner) — the abstain alone dropped the update.
+    expect(result.current.error).toBeNull();
+    expect(lastAgent(result)?.verificationSteps).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "alert_check", step_status: "pending",
+      }));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    expect(result2.current.error).toBeNull();
+    expect(lastAgent(result2)?.verificationSteps).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: { bad: 1 }, step_status: "completed",
+      }));
+      onComplete();
+    });
+    const { result: result3 } = renderHook(() => useTestChat());
+    await act(async () => { await result3.current.sendMessage("test"); });
+
+    expect(result3.current.error).toBeNull();
+    expect(lastAgent(result3)?.verificationSteps).toBeUndefined();
+
+    // An inherited-key near-miss: "toString" resolves on the prototype
+    // chain — the own-property gate must reject it like any non-member.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "toString", step_status: "completed",
+      }));
+      onComplete();
+    });
+    const { result: result3b } = renderHook(() => useTestChat());
+    await act(async () => { await result3b.current.sendMessage("test"); });
+
+    expect(result3b.current.error).toBeNull();
+    expect(lastAgent(result3b)?.verificationSteps).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "alert_check", step_status: "in_progress", detail: { bad: 1 },
+      }));
+      onComplete();
+    });
+    const { result: result4 } = renderHook(() => useTestChat());
+    await act(async () => { await result4.current.sendMessage("test"); });
+
+    expect(result4.current.error).toBeNull();
+    const steps = lastAgent(result4)?.verificationSteps ?? [];
+    expect(steps[0]?.step).toBe("alert_check");
+    expect(steps[0]?.status).toBe("in_progress");
+    expect(steps[0]?.detail).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-004b: contract step names pass verbatim, including metrics_check and phase_transition (no-regression)", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "metrics_check", step_status: "completed",
+        detail: "Metrics comparison completed", elapsed_s: 42,
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const steps = lastAgent(result)?.verificationSteps ?? [];
+    expect(steps[0]).toMatchObject({ step: "metrics_check", status: "completed", detail: "Metrics comparison completed", elapsedSeconds: 42 });
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "phase_transition", step_status: "failed",
+        detail: "EA phase: Failed",
+      }));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    const steps2 = lastAgent(result2)?.verificationSteps ?? [];
+    expect(steps2[0]).toMatchObject({ step: "phase_transition", status: "failed", detail: "EA phase: Failed" });
+  });
+
+  it("UT-CONSOLE-503-005: decision options with non-string name/description/ruled_out_reason and non-record parameters abstain; valid values pass verbatim", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{
+            workflow_id: "w1", name: { bad: 1 }, description: { bad: 1 },
+            ruled_out_reason: { bad: 1 }, parameters: 42, risk: "low",
+          }],
+        }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    // parameters: 42 is genuinely non-record — abstains; a record with
+    // non-string VALUES passes the gate (value typing is unvalidated
+    // by design — render-only consumers).
+    const opt = lastAgent(result)?.workflowOptions?.[0];
+    expect(opt?.name).toBeUndefined();
+    expect(opt?.description).toBeUndefined();
+    expect(opt?.ruledOutReason).toBeUndefined();
+    expect(opt?.parameters).toBeUndefined();
+    expect(opt?.workflowId).toBe("w1");
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{
+            workflow_id: "w2", name: "Restart pod", description: "Restarts the pod",
+            ruled_out_reason: "wrong cluster", parameters: { TARGET_RESOURCE_NAME: "api" }, risk: "low",
+          }],
+        }),
+      ));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    const opt2 = lastAgent(result2)?.workflowOptions?.[0];
+    expect(opt2).toMatchObject({
+      workflowId: "w2", name: "Restart pod", description: "Restarts the pod",
+      ruledOutReason: "wrong cluster", parameters: { TARGET_RESOURCE_NAME: "api" },
+    });
+
+    // An array passes isRecord — the exclusion keeps it out of the
+    // Record<string, string> field (the a2a-status-client precedent).
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({ options: [{ workflow_id: "w3", parameters: ["a", "b"] }] }),
+      ));
+      onComplete();
+    });
+    const { result: result3 } = renderHook(() => useTestChat());
+    await act(async () => { await result3.current.sendMessage("test"); });
+
+    // The option SURVIVED — only its parameters abstained (a
+    // whole-item drop would also leave parameters undefined).
+    const optArr = lastAgent(result3)?.workflowOptions?.[0];
+    expect(optArr?.workflowId).toBe("w3");
+    expect(optArr?.parameters).toBeUndefined();
+
+    // The artifact branch maps the same fields through the SAME shared
+    // normalizer — pin the parity arm (a decision-only probe would miss
+    // a reintroduced divergent copy). An id-less option abstains the
+    // whole item; a null element abstains without throwing (the
+    // item-shape gate).
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "investigation_summary", schema_version: "1.0",
+          options: [
+            { workflow_id: { bad: 1 }, name: { bad: 1 }, ruled_out_reason: { bad: 1 }, parameters: 42 },
+            null,
+            { workflow_id: "w-art", name: { bad: 1 } },
+          ],
+        },
+        { type: "investigation_summary" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result4 } = renderHook(() => useTestChat());
+    await act(async () => { await result4.current.sendMessage("test"); });
+
+    expect(result4.current.error).toBeNull();
+    // Only the id-bearing item survives; its malformed name abstains.
+    const opts4 = lastAgent(result4)?.workflowOptions ?? [];
+    expect(opts4).toHaveLength(1);
+    expect(opts4[0]?.workflowId).toBe("w-art");
+    expect(opts4[0]?.name).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-006: an empty-string boundary abstains like a non-string at the execution_progress and verification_step sites", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "execution_progress", schema_version: "1.0", current_phase: "Verifying",
+          rr_name: "", cluster_id: "",
+        },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(result.current.error).toBeNull();
+    // The update landed — the Verifying mapping stamped despite the
+    // empty-string rr_name/cluster_id abstaining.
+    expect(agent?.phase).toBe("verifying");
+    expect(agent?.rrId).toBeUndefined();
+    expect(agent?.clusterId).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "alert_check", step_status: "in_progress", detail: "",
+      }));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    // The step LANDED — only its detail abstained (a whole-update drop
+    // would also leave detail undefined and pass vacuously).
+    const steps6 = lastAgent(result2)?.verificationSteps ?? [];
+    expect(steps6).toHaveLength(1);
+    expect(steps6[0]?.step).toBe("alert_check");
+    expect(steps6[0]?.status).toBe("in_progress");
+    expect(steps6[0]?.detail).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-007: a non-string text part abstains from the summary fallback — the wire parts are untrusted too", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent({
+        kind: "artifact-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        artifact: {
+          artifactId: "sum-x",
+          parts: [
+            { kind: "data", data: { type: "investigation_summary", schema_version: "1.0", rca: { severity: "high", confidence: 0.7, target: "x", causal_chain: [] } }, mediaType: "application/json" },
+            { kind: "text", text: { bad: 1 } },
+          ],
+          metadata: { type: "investigation_summary" },
+        },
+        lastChunk: true,
+        append: false,
+      });
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    // Pre-fix the malformed part stringified into "[object Object]";
+    // the abstain leaves the empty fallback.
+    expect(lastAgent(result)?.rca?.summary).toBe("");
   });
 });

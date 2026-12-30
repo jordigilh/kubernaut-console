@@ -1,7 +1,9 @@
 import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isValidBackendIncarnation } from "./backend-contract";
+import { isRecord } from "./type-guards";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
 import type { components } from "../console/rest-client/apifrontend-v1.gen";
+import { WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
 
 // Display vocabulary mirroring the CRD RemediationPhase enum (kubernaut#2974
 // leaves the OAS phase deliberately unenumerated; the generated
@@ -20,8 +22,8 @@ export const STATUS_STREAM_IDLE_TIMEOUT_MS = 300_000;
 const RR_NOT_FOUND_CODE = -32001;
 
 export class StatusStreamError extends Error {
-  code: number;
-  constructor(message: string, code: number) {
+  code: number | undefined;
+  constructor(message: string, code: number | undefined) {
     super(message);
     this.code = code;
     this.name = "StatusStreamError";
@@ -65,10 +67,6 @@ export function buildStatusSubscribeRequest(rrId: string): StatusSubscribeReques
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 // #509 work item 1: narrowing guards replace the blind `parsed.params as {…}`
 // casts — the params member of an SSE payload is unvalidated JSON until it
 // satisfies the ratified generated schema (params-only scope: the envelope's
@@ -87,7 +85,9 @@ function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpda
   // envelope failure (skip), never flowed raw to onPhaseChange.
   let metadataRecord: Record<string, unknown> | undefined;
   if (metadata !== undefined && metadata !== null) {
-    if (!isRecord(metadata)) return null;
+    // The shared isRecord is array-tolerant; an array metadata is an
+    // envelope failure (skip), pinned by UT-CONSOLE-STATUS-060.
+    if (!isRecord(metadata) || Array.isArray(metadata)) return null;
     metadataRecord = metadata;
   }
   return { rr_id, phase, timestamp, final, ...(metadataRecord !== undefined ? { metadata: metadataRecord } : {}) };
@@ -165,18 +165,27 @@ async function attemptSubscription(
     response.body!,
     (parsed) => {
       if (!(options.isCurrent?.() ?? true)) return "stale";
+      // Contract: a scalar/null frame is skipped silently — one bad
+      // frame never kills a long-lived subscription (streamA2A's
+      // single-response fatal contract deliberately differs).
+      if (!isRecord(parsed)) return "continue";
       if (parsed.error) {
-        const err = parsed.error as { code: number; message: string };
-        if (isAuthenticationRejectionMessage(err.message || "")) {
+        // Contract: the error envelope is untrusted — normalizeWireError
+        // abstains message/code/detail; this arm routes not_found and
+        // the fallbacks.
+        const { message: msg, code, detail } = normalizeWireError(parsed.error);
+        if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
+          // The match can come from EITHER msg or the detail — the
+          // fallback chain keeps the surfaced error non-empty.
           return handleAuthenticationRejection(
             options,
-            new StatusStreamError(err.message || "Authentication required", err.code),
+            new StatusStreamError(msg || detail || "Authentication required", code),
           );
         }
-        if (err.code === RR_NOT_FOUND_CODE) {
+        if (code === RR_NOT_FOUND_CODE) {
           return "not_found";
         }
-        options.onError(new StatusStreamError(err.message, err.code));
+        options.onError(new StatusStreamError(msg || WIRE_ERROR_FALLBACK, code));
         return "fatal";
       }
 
@@ -218,9 +227,12 @@ async function attemptSubscription(
         // server output and is skipped whole.
         if (params.phase.length === 0) return "continue";
         const phase = params.phase as RRPhase;
-        options.onPhaseChange(phase, params.metadata ?? {});
+        // Contract: metadata is untrusted — a non-object (arrays
+        // included; the shared isRecord accepts them) abstains to the
+        // empty record consumers expect.
+        options.onPhaseChange(phase, isRecord(params.metadata) && !Array.isArray(params.metadata) ? params.metadata : {});
 
-        if (params.final || TERMINAL_PHASES.has(phase)) {
+        if (params.final === true || TERMINAL_PHASES.has(phase)) {
           options.onTerminal?.(phase);
           return "terminal";
         }

@@ -265,9 +265,13 @@ const composer = page.getByRole("textbox", { name: /type your message/i });
         const el = document.activeElement as HTMLElement | null;
         if (!el || el === document.body) return null;
         const rect = el.getBoundingClientRect();
-        return { top: rect.top, bottom: rect.bottom };
+        // Header-resident controls (the banner identity chip, the theme
+        // toggle) are the sticky bar's OWN controls, not content it can
+        // hide — the band contract below governs content stops only.
+        return { top: rect.top, bottom: rect.bottom, inHeader: el.closest("header.kn-foundation-header") !== null };
       });
       if (stop === null) { wrapped = true; break; } // tab order wrapped
+      if (stop.inHeader) continue;
       const composerTop = (await composer.boundingBox())!.y;
       // Every stop, composer row included, stays below the sticky header —
       // the composer being the floor never exempts it from the ceiling.

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAuditLifecycleAdapter, type AuditLifecyclePageRead } from "./audit-adapter";
+import { createAuditLifecycleAdapter, FOLLOWUP_PAYLOAD_COLUMNS, type AuditLifecyclePageRead } from "./audit-adapter";
 
 const apiEvent = {
   id: "evt-1",
@@ -49,7 +49,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
       events: [{
         ...apiEvent,
         id: "evt-fu-1",
-        type: "apifronted.followup.answer_delivered",
+        type: "apifrontend.followup.answer_delivered",
         question: "what changed?",
         answer: "the deployment scaled to 3",
         context_as_of: "2026-02-01T09:55:00Z",
@@ -77,6 +77,57 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     });
   });
 
+  it("OCR escalation: EVERY payload column in the frozen list is gated — a non-followup row carrying any one of them fails the page closed (single-list probe)", async () => {
+    // The gate reads the SAME COLUMNS list as the mapping; this probe
+    // pins that no column can ride outside the fail-closed family.
+    for (const [wireKey] of FOLLOWUP_PAYLOAD_COLUMNS) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+        events: [{ ...apiEvent, id: `evt-gate-${wireKey}`, type: "approval.decided.event", [wireKey]: "x" }],
+      })));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read.status, wireKey).toBe("unavailable");
+    }
+  });
+
+  it("#438 / r5040284803: followup_exchange_id passes through as followupExchangeId — the documented \"\" no-link encoding maps to ABSENT on any row", async () => {
+    // The exchange-level query↔outcome link (#2899 amendment): nonempty on
+    // exchange rows; "" is the DOCUMENTED no-link encoding (pre-upgrade
+    // rows, lifecycle events, pre-acceptance refusals — never corruption).
+    // CodeRabbit r6490775600: on a NON-followup row "" is schema-conformant
+    // (shared-schema optional field) — the page stays READY and the record
+    // gains no phantom exchange-id field; ordinary audit evidence never
+    // depends on how the provider encodes an absent link. On a followup row
+    // "" likewise maps to absent — the projection's no-link path.
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [
+        { ...apiEvent, id: "evt-fu-x", type: "apifrontend.followup.query_received", question: "what changed?", followup_exchange_id: "ex-42" },
+        { ...apiEvent, id: "evt-fu-legacy", type: "apifrontend.followup.query_received", question: "old one", followup_exchange_id: "" },
+        { ...apiEvent, id: "evt-approval-blank", type: "approval.decided.event", followup_exchange_id: "" },
+      ],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0]).toMatchObject({ followupExchangeId: "ex-42" });
+    expect(read.lifecycle?.events[1].followupExchangeId).toBeUndefined();
+    expect(read.lifecycle?.events[2].followupExchangeId).toBeUndefined();
+  });
+
+  it("#438 / r5040284803: a wrong-typed followup_exchange_id fails the whole page closed; a non-followup row carrying it fails too (family gate)", async () => {
+    // The exchange id joins the #397 validate-and-throw family: a
+    // wrong-typed value never silently drops (a false "no link" would
+    // fabricate a FIFO misattribution), and the column on a
+    // non-followup-typed row is the discriminator-dropped shape.
+    const wrongTyped = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-bad-x", type: "apifrontend.followup.answer_delivered", followup_exchange_id: 42 }],
+    })));
+    expect((await adapterWith(wrongTyped).read("corr-1")).status).toBe("unavailable");
+
+    const nonFollowup = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [{ ...apiEvent, id: "evt-fu-nofamily-x", type: "approval.decided.event", followup_exchange_id: "ex-42" }],
+    })));
+    expect((await adapterWith(nonFollowup).read("corr-1")).status).toBe("unavailable");
+  });
+
   it("Grounded round-10: a BLANKED payload column on a NON-followup row fails the page closed (the redaction-layer arm of the gate)", async () => {
     // The gate deliberately treats "" as present payload — a redaction
     // layer that blanks a column on a row whose type discriminator was
@@ -90,13 +141,13 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
   });
 
   it("Grounded round-10: a NEAR-MISS followup type prefix carrying payload columns fails closed (incidental no longer — pinned)", async () => {
-    // "apifronted.followup" (no trailing dot) and "apifronted.followupX"
+    // "apifrontend.followup" (no trailing dot) and "apifrontend.followupX"
     // are NOT family members — payload-carrying rows under them are the
     // discriminator-dropped shape, not a followup row.
     // Grounded round-11 (O5): the empty-suffix boundary joins the pinned
-    // near-misses — "apifronted.followup." (trailing dot) is malformed,
+    // near-misses — "apifrontend.followup." (trailing dot) is malformed,
     // not a family member.
-    for (const nearMiss of ["apifronted.followup", "apifronted.followupX", "apifronted.followup."]) {
+    for (const nearMiss of ["apifrontend.followup", "apifrontend.followupX", "apifrontend.followup."]) {
       const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
         events: [{ ...apiEvent, id: `evt-nearmiss-${nearMiss}`, type: nearMiss, question: "what changed?" }],
       })));
@@ -113,7 +164,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
       events: [{
         ...apiEvent,
         id: "evt-fu-null",
-        type: "apifronted.followup.answer_delivered",
+        type: "apifrontend.followup.answer_delivered",
         question: "what changed?",
         answer: "scaled to 3",
         context_as_of: null,
@@ -128,7 +179,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     // Round-2 finding 5: silently dropping a wrong-typed answer would
     // fabricate a false "answer not recorded" degradation downstream.
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
-      events: [{ ...apiEvent, id: "evt-fu-bad", type: "apifronted.followup.answer_delivered", answer: { nested: "object" } }],
+      events: [{ ...apiEvent, id: "evt-fu-bad", type: "apifrontend.followup.answer_delivered", answer: { nested: "object" } }],
     })));
     const read = await adapterWith(fetchImpl).read("corr-1");
     expect(read.status).toBe("unavailable");
@@ -153,7 +204,7 @@ describe("UT-CONSOLE-397-023: follow-up payload columns — pass-through and who
     // legitimately carrying e.g. requested_rr_id must fail the page here
     // and be re-classified in the adapter when that type exists.
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
-      events: [{ ...apiEvent, id: "evt-future", type: "apifronted.config.reloaded", requested_rr_id: "rr-42" }],
+      events: [{ ...apiEvent, id: "evt-future", type: "apifrontend.config.reloaded", requested_rr_id: "rr-42" }],
     })));
     const read = await adapterWith(fetchImpl).read("corr-1");
     expect(read.status).toBe("unavailable");
@@ -510,5 +561,280 @@ describe("IT-CONSOLE-313-BUDGET-3: the deadline sentinel cannot collide with a t
     const [url, init] = (fetchImpl as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
     expect(url).toBe("/api/v1/console/audit/lifecycle?correlation_id=corr-1&limit=50");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer timeout");
+  });
+});
+
+
+// #429 fold B: the audit-adapter's non-trim-gated `string` helper folds onto
+// the #402 canonical nonEmptyString (packages/ui-core/src/lib/non-empty-string.ts)
+// — TRIM-gated, passing values untrimmed. A whitespace-only string is now as
+// empty as "" (the family decision non-empty-string.ts names). Every flip is
+// toward fail-closed or honest degradation. Control objectives: FedRAMP
+// AU-2/AU-3 (audit evidence is validated, never fabricated from whitespace),
+// SI-10 (input validation at the adapter gate), ASVS V5.1/V4.
+describe("UT-CONSOLE-429-AUD-101: the nonEmptyString fold — whitespace-only fields fail closed or degrade honestly", () => {
+  it("fails the whole page closed on whitespace-only event identity and required fields (malformed event)", async () => {
+    // Pre-fold these were RECORDED verbatim: validRouteParameter(" ") is true
+    // (routes.ts rejects only ""/./..), so a whitespace id even rendered.
+    for (const override of [
+      { id: " " },
+      { time: " " },
+      { action: " " },
+      { outcome: " " },
+      { actor: { kind: "human", name: " " } },
+    ] as Array<Record<string, unknown>>) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+        jsonResponse(apiPage({ events: [{ ...apiEvent, ...override }] })));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read).toMatchObject({ status: "unavailable", message: /malformed/ });
+    }
+  });
+
+  it("fails the page closed on whitespace-only correlation_id and case_id (pre-fold they were truthy and rendered)", async () => {
+    for (const override of [{ correlation_id: " " }, { case_id: " " }]) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage(override)));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read).toMatchObject({ status: "unavailable", message: /malformed page/ });
+    }
+  });
+
+  it("degrades whitespace-only version/category/completeness to Unknown and drops a whitespace actingUser", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({
+        completeness: " ",
+        events: [{ ...apiEvent, version: " ", category: " ", acting_user: " " }],
+      })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    const event = read.lifecycle?.events[0];
+    expect(event?.version).toBe("Unknown");
+    expect(event?.category).toBe("Unknown");
+    expect(event?.actingUser).toBeUndefined();
+    expect(read.completeness).toBe("Unknown");
+  });
+
+  it("withholds a whitespace-only nextCursor (conservative has-more without a token) and never surfaces it", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({ paging: { total: 2, limit: 50, offset: 0, has_more: true, next_cursor: " " } })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.hasMore).toBe(true);
+    expect(read.nextCursor).toBeUndefined();
+  });
+
+  it("falls back from a whitespace-only body message to the pinned state-only default", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: "missing", message: " " }));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read).toMatchObject({ status: "missing", message: "No lifecycle resolves for this correlation ID in scope." });
+  });
+
+  it("falls back from whitespace-only problem detail/title on a 400 to the plain rejection message", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({ title: " ", detail: " " }, 400));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read).toMatchObject({ status: "unavailable", message: "The audit lifecycle read rejected the request." });
+  });
+
+  it("parity: a whitespace-only state stays the honest unknown state, and a whitespace-only 404 state stays undeployed", async () => {
+    const unknown = await adapterWith(vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: " " }))).read("corr-1");
+    expect(unknown).toMatchObject({ status: "unavailable", message: "The audit lifecycle read returned an unknown state." });
+    const notFound = await adapterWith(vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ state: " " }, 404))).read("corr-1");
+    expect(notFound).toMatchObject({ status: "unavailable", message: "The audit lifecycle read is not available in this deployment." });
+  });
+});
+
+// #429 fold C: the plain-literal STATE_MAP folds onto the null-prototype map
+// (the #428-fixed __proto__ prototype-chain defect, session-transcript-read.ts
+// reference). A body with state "__proto__" resolved to Object.prototype — a
+// truthy non-status that sailed past the undefined check. Vocabulary is NOT
+// folded: the audit family's eight wire keys (including `missing`) stay.
+// Control objectives: ASVS V5.1 (anti-prototype-pollution), AU-2/AU-3.
+describe("UT-CONSOLE-429-AUD-102: the null-prototype STATE_MAP fold", () => {
+  it("fails closed on state __proto__ (pre-fold it sailed past the undefined check as Object.prototype)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse(apiPage({ state: "__proto__" })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read).toMatchObject({ status: "unavailable", message: "The audit lifecycle read returned an unknown state." });
+    expect(read.lifecycle).toBeUndefined();
+  });
+
+  it("parity: every vocabulary key still maps, including the audit family's `missing` wire label", async () => {
+    const expected = {
+      success: "ready", empty: "empty", partial: "partial", stale: "stale",
+      unavailable: "unavailable", forbidden: "forbidden", not_found: "missing", missing: "missing",
+    } as const;
+    for (const [state, status] of Object.entries(expected)) {
+      const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+        jsonResponse(state === "success" || state === "empty" || state === "partial" || state === "stale"
+          ? apiPage({ state, events: state === "empty" ? [] : [apiEvent] })
+          : { state }));
+      const read = await adapterWith(fetchImpl).read("corr-1");
+      expect(read.status).toBe(status);
+    }
+  });
+});
+
+// #424: deadline-race losing-promise hygiene. Control objectives: FedRAMP
+// AU-2/AU-3 honest-state surfacing, AC-12 session hygiene on late
+// asynchronous work, ASVS V4/V5.1 fail-closed error handling. When the
+// deadline wins a race, the losing work promise keeps running; if it later
+// REJECTS, the rejection must be absorbed by a noop catch — never surface
+// as an unhandled promise rejection after the read settled (#424 defect 1).
+// HONEST CELL STATUS (#424 plan §3 probe receipt): Promise.race itself
+// attaches handlers to every participant, so these cells PIN the
+// no-unhandled-rejection invariant rather than discriminating the noop
+// catch — the catch is canonical-form belt-and-braces; they stay green
+// with the catch removed, the invariant they pin does not.
+describe("UT-CONSOLE-424-001: late-loser race hygiene (deadline wins, the loser rejects later)", () => {
+  it("positive control: the unhandledRejection spy wiring is exercised — a deliberate unhandled rejection IS captured", async () => {
+    // Without this arm the not.toHaveBeenCalled() assertions below are
+    // unfalsifiable (a spy that never fires proves nothing about the
+    // wiring). The deliberate rejection is absorbed by the process
+    // listener before vitest's own handler sees it (probed).
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      Promise.reject(new Error("deliberate positive control"));
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting token provider after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectToken: (reason?: unknown) => void = () => {};
+      const getToken = () => new Promise<string>((_, reject) => { rejectToken = reject; });
+      const fetchImpl = vi.fn();
+      const adapter = createAuditLifecycleAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch, getToken, timeoutMs: 5 });
+      const read = await adapter.read("corr-1");
+      expect(read.status).toBe("unavailable");
+      expect(read.message).toBe("The audit lifecycle read timed out.");
+      expect(fetchImpl).not.toHaveBeenCalled();
+      // The loser settles LATE (the read already returned): its rejection must be absorbed.
+      rejectToken(new Error("idp finally failed"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting transport after a deadline win stays the honest timeout, never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectTransport: (reason?: unknown) => void = () => {};
+      const fetchImpl = vi.fn(() => new Promise((_resolve, reject) => { rejectTransport = reject; })) as unknown as typeof fetch;
+      const adapter = createAuditLifecycleAdapter({ fetchImpl, timeoutMs: 5 });
+      const read = await adapter.read("corr-1");
+      expect(read.status).toBe("unavailable");
+      expect(read.message).toBe("The audit lifecycle read timed out.");
+      // The transport stage RAN (CodeRabbit round: without this, a stall
+      // past the deadline before the fetch keeps rejectTransport a no-op
+      // and the cell passes vacuously).
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      rejectTransport(new Error("network finally gone"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a late-rejecting success body after a deadline win stays the honest timeout (the race resolves the deadline symbol), never an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let rejectBody: (reason?: unknown) => void = () => {};
+      const json = vi.fn(() => new Promise((_resolve, reject) => { rejectBody = reject; }));
+      const response = { status: 200, ok: true, json } as unknown as Response;
+      const fetchImpl = vi.fn(() => Promise.resolve(response)) as unknown as typeof fetch;
+      const adapter = createAuditLifecycleAdapter({ fetchImpl, timeoutMs: 5 });
+      const read = await adapter.read("corr-1");
+      expect(read.status).toBe("unavailable");
+      // The deadline symbol won the body race; the honest timeout arm fires
+      // (the former `=== "timeout"` string check never could as a deadline
+      // check — #424 defect 2). The body stage RAN before the late
+      // rejection (CodeRabbit round: the call assertion kills the vacuous
+      // pass; the fetch-to-json path is pure microtasks, so no timer can
+      // interleave — deterministic, never flaky).
+      expect(read.message).toBe("The audit lifecycle read timed out.");
+      expect(json).toHaveBeenCalledTimes(1);
+      rejectBody(new Error("body stream finally errored"));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("a 200 body that IS the string \"timeout\" reports the unknown state, never a timeout (the string check was live as a body-value check — CodeRabbit round)", async () => {
+    // Pre-fix receipt: `body === "timeout"` matched this body and reported
+    // "The audit lifecycle read timed out." Post-fix the symbol comparison
+    // lets the body flow to mapPage — same unavailable status, honest
+    // message (plan §5 receipted delta).
+    const fetchImpl = vi.fn(async () => jsonResponse("timeout"));
+    const read = await createAuditLifecycleAdapter({ fetchImpl: fetchImpl as unknown as typeof fetch }).read("corr-1");
+    expect(read.status).toBe("unavailable");
+    expect(read.message).toBe("The audit lifecycle read returned an unknown state.");
+  });
+});
+
+// The empty-string boundary arms (ruling: docs/tests/415/IMPLEMENTATION_
+// PLAN.md §1), pinned together — "" is a preserved record anomaly;
+// null/undefined stay honestly absent.
+// Control objectives: FedRAMP AU-2/AU-3, SI-10; OWASP ASVS V5.1.
+describe("UT-CONSOLE-415-001: followupString's empty-string boundary — \"\" preserved, null/undefined absent (the shared mapping arm; per-column arms ride one call site)", () => {
+  it("maps a followup row with question \"\", answer null, context_as_of \"\" onto preserved-\"\"/absent-null fields", async () => {
+    const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(apiPage({
+      events: [
+        {
+          ...apiEvent,
+          id: "evt-fu-blank",
+          type: "apifrontend.followup.answer_delivered",
+          question: "",
+          answer: null,
+          context_as_of: "",
+          mcp_session_id: "sess-fu-1",
+        },
+        // The undefined arm (gate round: the comment claimed null/undefined
+        // and only null was probed): a row that omits seven of the eight
+        // content columns maps them to undefined — an honestly unset
+        // column, the same absent shape as null.
+        {
+          ...apiEvent,
+          id: "evt-fu-omitted",
+          type: "apifrontend.followup.answer_delivered",
+          question: "",
+        },
+      ],
+    })));
+    const read = await adapterWith(fetchImpl).read("corr-1");
+    expect(read.status).toBe("ready");
+    expect(read.lifecycle?.events[0]).toMatchObject({
+      question: "",
+      contextAsOf: "",
+      mcpSessionId: "sess-fu-1",
+    });
+    // The absent arms: null AND key-omitted are honestly unset columns,
+    // never "" — on the content columns only the exact empty string is
+    // the preserved anomaly (the exchange-id "" no-link encoding is a
+    // DIFFERENT, already-ruled convention, pinned by its own cells in
+    // this suite — not by this describe).
+    expect(read.lifecycle?.events[0].answer).toBeUndefined();
+    expect(read.lifecycle?.events[1]).toMatchObject({ id: "evt-fu-omitted", question: "" });
+    // Every column the omitted row drops is asserted absent — the row
+    // cannot pass on a partial mapping defect.
+    expect(read.lifecycle?.events[1].answer).toBeUndefined();
+    expect(read.lifecycle?.events[1].contextAsOf).toBeUndefined();
+    expect(read.lifecycle?.events[1].mcpSessionId).toBeUndefined();
+    expect(read.lifecycle?.events[1].refusalReason).toBeUndefined();
+    expect(read.lifecycle?.events[1].boundPrincipal).toBeUndefined();
+    expect(read.lifecycle?.events[1].requestedRrId).toBeUndefined();
+    expect(read.lifecycle?.events[1].followupExchangeId).toBeUndefined();
   });
 });

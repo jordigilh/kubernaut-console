@@ -13,6 +13,9 @@
 // principal key, so acceptance is decision-only and actor-agnostic.
 
 import type { McpResult } from "./mcp-client";
+
+import { asNullableString } from "./wire-string";
+import { isBodyQuotingMcpError } from "./mcp-client";
 import type {
   ApprovalDecision,
   ApprovalDecisionInput,
@@ -83,12 +86,25 @@ function isAuthRejection(error: WireError): boolean {
   return error.code === MCP_AUTHENTICATION_REJECTION_CODE || error.code === 401;
 }
 
+/**
+ * #416 c5a561 sweep: a message is eligible for substring-marker matching
+ * only when it does not quote untrusted wire body text. One predicate for
+ * every marker arm in this file (isFenceSession, isFenceTransport,
+ * decideErrorClassification) so the exemption cannot drift between them.
+ * The client-internal -1 fences (the FENCE_SESSION_MARKERS family and the
+ * size-limit messages) are authored, not quoted, and stay eligible.
+ */
+function isMarkerEligible(error: WireError): boolean {
+  return !isBodyQuotingMcpError(error);
+}
+
 function isFenceSession(error: WireError): boolean {
-  return error.code === 404 || FENCE_SESSION_MARKERS.some((marker) => error.message.includes(marker));
+  return error.code === 404
+    || (isMarkerEligible(error) && FENCE_SESSION_MARKERS.some((marker) => error.message.includes(marker)));
 }
 
 function isFenceTransport(error: WireError): boolean {
-  return error.message.includes(FENCE_TRANSPORT_MARKER);
+  return isMarkerEligible(error) && error.message.includes(FENCE_TRANSPORT_MARKER);
 }
 
 /** Auth-rejection observation: classify and notify the host exactly once per loss episode (host latches). */
@@ -138,14 +154,6 @@ function extractToolPayload(result: McpResult): Record<string, unknown> | null {
   return null;
 }
 
-function asString(value: unknown): string | null {
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
-function asNullableString(value: unknown): string | null {
-  return typeof value === "string" ? (value.length > 0 ? value : null) : null;
-}
-
 /** Normalizes a falsy/whitespace display name to null (never identity proof). */
 export function normalizeDisplayName(name: string | null | undefined): string | null {
   return typeof name === "string" && name.trim() ? name : null;
@@ -178,7 +186,7 @@ function mapList(dto: Record<string, unknown>): ApprovalReadState<readonly Appro
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     const record = row as Record<string, unknown>;
-    const name = asString(record.name);
+    const name = asNullableString(record.name);
     if (!name) continue;
     const decision = wireDecisionToStatus(record.decision);
     if ("unknown" in decision) {
@@ -186,13 +194,13 @@ function mapList(dto: Record<string, unknown>): ApprovalReadState<readonly Appro
       excludedValue = decision.unknown;
       continue;
     }
-    const requiredBy = asString(record.required_by);
+    const requiredBy = asNullableString(record.required_by);
     items.push({
       id: name,
       // The RAR's own server-injected namespace: canonical identity
       // context, deliberately not projected into target scope (G4).
       namespace: asNullableString(record.namespace),
-      parentRequestId: asString(record.remediation_request),
+      parentRequestId: asNullableString(record.remediation_request),
       target: NOT_SUPPLIED_TARGET,
       source: NOT_SUPPLIED_SOURCE,
       submitter: null,
@@ -222,7 +230,7 @@ function mapWorkflowSnapshot(value: unknown): ApprovalWorkflowReference | null {
   // substitute: no name/latest/first-record matching.
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
-  const id = asString(record.workflowId ?? record.workflow_id ?? record.WorkflowID);
+  const id = asNullableString(record.workflowId ?? record.workflow_id ?? record.WorkflowID);
   if (!id) return null;
   const version = asNullableString(record.version);
   if (version === null) return null;
@@ -240,7 +248,7 @@ function mapParentEvidence(value: unknown): ApprovalReadState<ApprovalRelatedEvi
     return { status: "unavailable", message: "Related evidence is unavailable. The loaded RAR context remains reviewable." };
   }
   const record = value as Record<string, unknown>;
-  const state = asString(record.state);
+  const state = asNullableString(record.state);
   const truncated = record.truncated === true;
   const parent = record.parent && typeof record.parent === "object" ? (record.parent as Record<string, unknown>) : null;
   const approval = parent && parent.approval && typeof parent.approval === "object"
@@ -275,8 +283,8 @@ function mapParentEvidence(value: unknown): ApprovalReadState<ApprovalRelatedEvi
     state: truncated ? "partial" : "complete",
     missingFields: truncated ? ["parentEvidence.parent (truncated server-side)"] : [],
     projection: {
-      parentRequestId: asString(parent.name),
-      overallPhase: asString(parent.overall_phase),
+      parentRequestId: asNullableString(parent.name),
+      overallPhase: asNullableString(parent.overall_phase),
       // Per-field not-supplied: an absent field never nulls the projection.
       target: {
         kind: asNullableString(targetResource.kind),
@@ -287,7 +295,7 @@ function mapParentEvidence(value: unknown): ApprovalReadState<ApprovalRelatedEvi
         clusterId: asNullableString(parent.cluster_id),
         environment: asNullableString(parent.signal_source),
       },
-      approvalRequiredBy: asString(approval.required_by),
+      approvalRequiredBy: asNullableString(approval.required_by),
       decision: asNullableString(approval.decision),
       decidedBy: asNullableString(approval.decided_by),
       decidedAt: asNullableString(approval.decided_at),
@@ -492,7 +500,7 @@ function mapRarEvidenceReadState(
  * visibly as an honest unavailable, like every other mapped read.
  */
 function mapRarEvidencePage(dto: Record<string, unknown>): ApprovalReadState<ApprovalRarEvidencePage> {
-  const wireState = asString(dto.state);
+  const wireState = asNullableString(dto.state);
   if (wireState === null) {
     return { status: "unavailable", message: "The RAR evidence read returned an unreadable response." };
   }
@@ -582,7 +590,7 @@ export function fingerprintApprovalReview(review: Pick<ApprovalReview, "id" | "p
 }
 
 function mapReview(name: string, dto: Record<string, unknown>): ApprovalReview {
-  const requiredBy = asString(dto.required_by);
+  const requiredBy = asNullableString(dto.required_by);
   const expired = dto.expired === true;
   const attribution = mapDecisionAttribution(dto);
   const workflow = mapWorkflowSnapshot(dto.workflow);
@@ -597,7 +605,7 @@ function mapReview(name: string, dto: Record<string, unknown>): ApprovalReview {
     id: name,
     requestNamespace: asNullableString(dto.namespace),
     uid: null,
-    parentRequestId: asString(dto.remediation_request) ?? parentProjection?.parentRequestId ?? null,
+    parentRequestId: asNullableString(dto.remediation_request) ?? parentProjection?.parentRequestId ?? null,
     // Target/source come only from the bounded server-resolved parent
     // projection; the RAR namespace is the object's own namespace and is
     // deliberately not borrowed as target scope (G4).
@@ -618,7 +626,7 @@ function mapReview(name: string, dto: Record<string, unknown>): ApprovalReview {
     // kubernaut#2760: the server-issued reviewed-content binding, taken
     // verbatim. Never derived here; an absent field stays null so the write
     // path can fail closed instead of guessing.
-    reviewToken: asString(dto.review_token),
+    reviewToken: asNullableString(dto.review_token),
     relatedEvidence: parentEvidence,
     decision: {
       status: attribution.status,
@@ -656,7 +664,13 @@ function decideErrorClassification(error: WireError, onAuthLost?: () => void): A
     observeAuthLoss(error, onAuthLost);
     return { status: "authentication-required", message: "The decision could not be submitted because the session must be re-authenticated." };
   }
-  if (error.message.includes(DEADLINE_MARKER)) {
+  // #416 c5a561 sweep: the three marker arms below never fire on a
+  // body-quoting -1 — its message embeds untrusted wire text, and a poisoned
+  // marker must not convert an unknown, possibly-recorded write into a
+  // definitive rejection that skips reconciliation (isMarkerEligible is the
+  // one predicate every marker arm in this file shares; mirrors
+  // ChatContainer's bindingDenial -1 discipline).
+  if (isMarkerEligible(error) && error.message.includes(DEADLINE_MARKER)) {
     return { status: "expired", message: "The server rejected the decision: the approval deadline has passed." };
   }
   // Reviewed-content binding denials (kubernaut#2760). `stale` is the closest
@@ -664,13 +678,13 @@ function decideErrorClassification(error: WireError, onAuthLost?: () => void): A
   // this request, the server recorded nothing, and the only way forward is a
   // fresh read (which yields a fresh token). It is deliberately not `unknown`/
   // `unknown-blocked`, which mean "a write may have committed".
-  if (error.message.toLowerCase().includes(REVIEW_CONTENT_STALE_MARKER)) {
+  if (isMarkerEligible(error) && error.message.toLowerCase().includes(REVIEW_CONTENT_STALE_MARKER)) {
     return {
       status: "stale",
       message: "The server rejected the decision because the reviewed content is stale: this request changed, or was replaced, after it was read. Re-read the request and decide again from the current content.",
     };
   }
-  if (error.message.toLowerCase().includes(REVIEW_TOKEN_REQUIRED_MARKER)) {
+  if (isMarkerEligible(error) && error.message.toLowerCase().includes(REVIEW_TOKEN_REQUIRED_MARKER)) {
     return {
       status: "stale",
       message: "The server rejected the decision because the reviewed-content binding was missing or malformed. Re-read the request and decide again from the current read.",

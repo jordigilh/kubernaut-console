@@ -50,7 +50,7 @@ import { test, expect, type Page } from "@playwright/test";
 //     (kubernaut#2782, test/infrastructure/console_cluster_rbac.go) binds to
 //     kubernaut_list_fleet_clusters, kubernaut_get_fleet_cluster and
 //     kubernaut_read_policy_context. The deny persona is the same realm's
-//     reader-user (group /console-remediation-reader), which holds only the
+//     reader-user (group console-remediation-reader), which holds only the
 //     remediation-case read grants (kubernaut#2757) — no fleet-cluster
 //     capability, so AF denies fail-closed by default.
 //   - Fleet mode (matrix.mode=fleet) sets LIVE_E2E_FLEET_CLUSTER_ID to the
@@ -90,12 +90,14 @@ const CLUSTER_READ_TIMEOUT_MS = 180_000;
 
 /** The deny persona: reader-user holds only the remediation-case reader
  * grants, so the fleet-registry capabilities are denied by the backend
- * SAR (fail-closed default without the sre-group binding). */
+ * SAR (fail-closed default without the sre-group binding). Persona
+ * independence (#444): the deny password never falls back to the sre
+ * OWNER persona's LIVE_E2E_KEYCLOAK_PASSWORD — a drifted
+ * LIVE_E2E_DENY_PASSWORD must fail loud at token mint (reader-user + the
+ * owner's password → 401), never silently borrow the owner persona's
+ * credential (AC-6). */
 const denyUsername = process.env.LIVE_E2E_DENY_USERNAME ?? "reader-user";
-const denyPassword =
-  process.env.LIVE_E2E_DENY_PASSWORD ??
-  process.env.LIVE_E2E_KEYCLOAK_PASSWORD ??
-  "password";
+const denyPassword = process.env.LIVE_E2E_DENY_PASSWORD ?? "password";
 
 const readPanel = (page: Page) => page.locator(".kn-foundation-read");
 const registryRoot = (page: Page) => page.locator("[data-variant]");
@@ -360,9 +362,11 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
       // The identity proof (the inheritance bug's lesson): a context that
       // silently carried another session's cookies would read as that user.
       // reader-user holds no console/chat gate (KubernautChat's /a2a/access
-      // preflight is the RBAC-mediated mount gate), so the chat presenter —
-      // and with it the only page-mounted identity element,
-      // .kn-header-avatar — never mounts for this persona on ANY route
+      // preflight is the RBAC-mediated mount gate), so the access-denied
+      // phase renders the children WITHOUT an AuthContext — the chat
+      // presenter never mounts, and the banner chip (the page-mounted
+      // identity element that replaced the retired .kn-header-avatar)
+      // renders nothing without a verified principal, on ANY route
       // (run 49036569198: "element(s) not found" while the forbidden read
       // rendered). The identity authority for the session is therefore
       // asserted at the wire: oauth2-proxy's /oauth2/userinfo serves the

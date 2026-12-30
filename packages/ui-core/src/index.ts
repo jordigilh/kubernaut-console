@@ -50,6 +50,9 @@ export {
   useInvestigationChatHost,
 } from "./components/InvestigationChatHost";
 export type { InvestigationChatHostProps, InvestigationChatHostValue, SessionDescriptor } from "./components/InvestigationChatHost";
+// the global banner identity + sign-out chip — the
+// single sign-out affordance for every console screen.
+export { GlobalIdentityChip } from "./components/GlobalIdentityChip";
 export { chatContainerPresenter } from "./components/chat-surface-chat-container-wiring";
 export type { ChatSurfacePresenterComponents } from "./components/chat-surface-presenter-seam";
 // #373 cutover: the investigation route bridge — the upward seam between
