@@ -2879,8 +2879,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-b"));
 
     // B's own resolution arrives on the SSE wire carrying B's identity — it
-    // must stamp the (now uid-less) marker via the name-only fallback, not
-    // abstain on a stale uid-a.
+    // must stamp the marker (the CR#6 rewrite re-keyed it to uid-b — the
+    // read's own DTO uid) via the uid MATCH, not abstain on a stale uid-a.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-b", rarUid: "uid-b", decision: "Approved", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(2);
