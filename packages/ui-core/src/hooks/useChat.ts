@@ -2012,7 +2012,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         try {
           const msgText = (event.status.message?.parts ?? [])
             .filter((p) => p.kind === "text")
-            .map((p) => p.text)
+            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
             .join("") || "";
           const parsed = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): approval_request is
@@ -2079,7 +2079,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         try {
           const msgText = (event.status.message?.parts ?? [])
             .filter((p) => p.kind === "text")
-            .map((p) => p.text)
+            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
             .join("") || "";
           const parsed = JSON.parse(msgText);
           if (!isApprovalResolution(parsed)) {
@@ -2186,7 +2186,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         try {
           const msgText = (event.status.message?.parts ?? [])
             .filter((p) => p.kind === "text")
-            .map((p) => p.text)
+            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
             .join("") || "";
           const verdict = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): treat a JSON-valid-but-wrong-shape
@@ -2209,7 +2209,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         try {
           const msgText = (event.status.message?.parts ?? [])
             .filter((p) => p.kind === "text")
-            .map((p) => p.text)
+            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
             .join("") || "";
           if (msgText.length >= 512 && msgText.endsWith("...")) {
             console.warn("[a2a] Decision payload truncated by backend (>512 chars). See kubernaut#1395.");
