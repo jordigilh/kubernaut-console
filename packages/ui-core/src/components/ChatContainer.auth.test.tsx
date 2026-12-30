@@ -61,7 +61,7 @@ describe("Chat presentation authentication control", () => {
     }
   });
   it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
-    render(
+    const { container } = render(
       <AuthContext.Provider value={makeChipAuth()}>
         <ChatPageLifetimeFixture />
       </AuthContext.Provider>,
@@ -75,7 +75,7 @@ describe("Chat presentation authentication control", () => {
     // email lives solely in the accessible name (PII posture). EXACT match on
     // the chip's own container class — the stable contract — so a variant-B
     // DOM restructure does not break the pin while the email stays absent.
-    const chip = document.querySelector(".kn-console-identity-chip");
+    const chip = container.querySelector(".kn-console-identity-chip");
     expect(chip).not.toBeNull();
     expect(chip!.textContent).toBe("sre-user · Sign out");
   });

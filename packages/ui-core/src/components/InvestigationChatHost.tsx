@@ -1390,7 +1390,23 @@ export function InvestigationChatHostProvider({
       // presented pane has REPORTED a handle — in the pre-report window the
       // chip's documented auth-lifecycle fallback owns the click (a
       // no-handle dispatcher here would silently skip the sweep).
-      : (event) => { signOutRef.current[presentedPaneId]?.(event); },
+      : (event) => {
+        const dispatch = signOutRef.current[presentedPaneId];
+        if (!dispatch) {
+          // The close commit gap: the projection recomputes only at commit,
+          // so a close landing between the chip's render and this click
+          // leaves the dispatcher over a deleted entry. A silent no-op would
+          // let the anchor navigate with NO local sweep or fence (AC-12) —
+          // refuse the navigation instead. Not a user-facing compliance
+          // concern: the host's transitions are urgent-priority setState
+          // with no startTransition, so the gap closes at the batch
+          // boundary before any user event task can run; only same-batch
+          // programmatic invocation (the cell) reaches it.
+          event.preventDefault();
+          return;
+        }
+        dispatch(event);
+      },
   }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute, handles]);
 
   const popoverSession = popoverWindow.sessionId !== null

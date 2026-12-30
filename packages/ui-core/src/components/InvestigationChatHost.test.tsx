@@ -2599,3 +2599,25 @@ it("IT-CONSOLE-SURFACE-403-003 [AC-12; ASVS V3.3]: before the presented session'
   act(() => reportNow!());
   await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
 });
+
+it("IT-CONSOLE-SURFACE-403-004 [AC-12; ASVS V3.3]: a click landing in the close COMMIT GAP refuses navigation — never a silent unfenced navigate", async () => {
+  // The window: closeSession deletes the signOutRef entry synchronously
+  // while the projection recomputes only at commit. The pre-close
+  // dispatcher therefore reads a deleted entry at call time — the guard
+  // must preventDefault so the anchor cannot navigate with no local sweep.
+  await openSessionOnFreshHost("commit gap");
+  const paneId = sessionIdOf(0);
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  const dispatcher = probeRef.api!.signOut!;
+  const click = { preventDefault: vi.fn() } as unknown as React.MouseEvent<HTMLAnchorElement>;
+  // act-batched, pre-commit: closeSession's state writes flush only at the
+  // act boundary, so the dispatcher (inside the same batch) reads the
+  // already-deleted ref entry against not-yet-committed state.
+  act(() => {
+    probeRef.api!.closeSession(paneId);
+    dispatcher(click);
+  });
+  expect(click.preventDefault).toHaveBeenCalled();
+  // After the commit the projection is null again — the fallback owns it.
+  await waitFor(() => expect(probeRef.api?.signOut).toBeNull());
+});

@@ -680,7 +680,8 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // cell is proxy-lane-gated (M-7's lane probe), so the Dex branch of
       // the earlier both-IdP poll was unreachable; tightened to the
       // guaranteed shape.
-      const profile = page.locator(".kn-header-avatar");
+      // #403: the banner chip replaced the retired .kn-header-avatar.
+      const profile = page.getByRole("link", { name: /sign out as/i });
       await expect(profile).toBeVisible();
       await profile.click();
       await expect

@@ -45,8 +45,13 @@ test.describe("Authenticated Console logout", () => {
     await expect(page.getByText(previousText)).not.toBeVisible();
     await expect(page.locator(".kn-chat")).toBeVisible();
 
-    const profile = page.locator(".kn-header-avatar");
-    await expect(profile).toHaveAttribute("title", expectedIdentity);
+    // #403: the banner chip replaced the retired .kn-header-avatar — the
+    // accessible name now carries the identity (PII: not the visible text).
+    // Lanes whose preferredUsername IS the UPN still need
+    // LIVE_E2E_EXPECTED_IDENTITY (formatUserIdentity's dedup is
+    // case-sensitive) — the same requirement the retired title attr had.
+    const profile = page.getByRole("link", { name: /sign out as/i });
+    await expect(profile).toHaveAttribute("aria-label", `sign out as ${expectedIdentity}`);
     await profile.click();
 
     await expect(page).toHaveURL(/\/protocol\/openid-connect\/auth/, { timeout: 60_000 });

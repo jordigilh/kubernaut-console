@@ -1,7 +1,7 @@
 import { useContext, type MouseEvent } from "react";
 import { AuthContext } from "../providers/auth";
 import { notifyAuthLifecycleChanged } from "../lib/auth-notifications";
-import { formatUserIdentity } from "../lib/user-identity";
+import { formatUserIdentity, UNKNOWN_USER } from "../lib/user-identity";
 import { ChatOwnerContext } from "./ChatContainer";
 import { useInvestigationChatHost } from "./InvestigationChatHost";
 
@@ -42,19 +42,29 @@ export function GlobalIdentityChip() {
       signOut(event);
       return;
     }
-    // No presented session: this tab owns no drawer (a drawer exists only
-    // while a session holds it), so the lifecycle invalidation's own #167
-    // sweep has nothing local to protect; peers still fence through the
-    // broadcast (AC-12).
+    // No PRESENTED session: pane-local cancelStream/clearConversation do
+    // not run, but the invalidation's "signout-started" reason DOES run
+    // this tab's identity-loss sweep — mode-all + session fences over the
+    // ACTIVE scope's drawers (isIdentityLossSweepReason, pinned in
+    // chat-history-store.test.ts) — and peers fence through the broadcast
+    // (AC-12). A minimized pane's drawer is swept by that invalidate; its
+    // in-flight stream is not cancelled by this click.
     notifyAuthLifecycleChanged("signout-started");
     auth?.lifecycle?.invalidate("signout-started");
   };
+  // The visible prefix: an empty name or an email-in-name principal (an
+  // IdP whose preferredUsername is the UPN) renders the canonical
+  // placeholder so the separator never dangles and the email never shows
+  // (PII posture). The mask is deliberately case-INSENSITIVE where
+  // formatUserIdentity's dedup is case-sensitive — the mask is strictly
+  // more protective; the accessible name still carries the identity.
+  const trimmedName = identity.name.trim();
+  const visibleName = !trimmedName || trimmedName.toLowerCase() === identity.email.trim().toLowerCase()
+    ? UNKNOWN_USER
+    : trimmedName;
   return (
     <span className="kn-console-identity-chip">
-      {/* The visible prefix reuses the canonical placeholder (user-identity's
-          "Unknown user") so an empty name never dangles the separator; the
-          email stays out of the visible text (PII posture). */}
-      {identity.name.trim() || "Unknown user"} ·{" "}
+      {visibleName} ·{" "}
       <a href="/oauth2/sign_out" onClick={onSignOut} aria-label={`sign out as ${userIdentity}`}>
         Sign out
       </a>

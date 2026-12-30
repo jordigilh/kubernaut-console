@@ -539,22 +539,6 @@
 .kn-header-cancel-btn:hover { color: #fff; background: rgba(220,38,38,0.5); }
 .kn-header-cancel-btn svg { width: 1.125rem; height: 1.125rem; }
 
-.kn-header-avatar {
-  display: flex;
-  height: 2rem;
-  width: 2rem;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9999px;
-  background: rgba(0,0,0,0.25);
-  color: #fff;
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-decoration: none;
-  transition: background 0.15s;
-}
-.kn-header-avatar:hover { background: rgba(0,0,0,0.35); }
-
 /* Messages area */
 .kn-messages {
   flex: 1;

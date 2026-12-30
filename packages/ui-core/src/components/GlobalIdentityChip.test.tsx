@@ -103,7 +103,7 @@ describe("GlobalIdentityChip — #403 banner sign-out (variant C1)", () => {
     await waitFor(() => expect(onSignOut).toHaveBeenCalledOnce());
   });
 
-  it("UT-CONSOLE-403-003: exactly ONE sign-out link renders in the owner + presenter + chip composition (strict-mode parity for the live e2e selector)", async () => {
+  it("UT-CONSOLE-403-003: exactly ONE sign-out link renders in the owner + presenter + chip composition (parity with the live e2e selector family /sign out as/i)", async () => {
     // Defect caught: a kept chat-local control double-matches
     // getByRole("link", { name: /sign out as/i }) and breaks the e2e click.
     render(
@@ -131,9 +131,10 @@ describe("GlobalIdentityChip — #403 banner sign-out (variant C1)", () => {
   });
 
   it("UT-CONSOLE-403-005 [AC-12, SC-7; ASVS V3.3]: with no presented session the banner sign-out still ends the session — peer broadcast + this tab's lifecycle invalidation", () => {
-    // No owner, no host session: this tab owns no drawer, so the fallback is
-    // the auth-lifecycle invalidation (its own #167 sweep) plus the peer
-    // broadcast; navigation proceeds (nothing local to protect).
+    // No owner, no host session: pane-local cancelStream/clearConversation
+    // do not run, but the invalidation's identity-loss sweep DOES fence and
+    // sweep the active scope (pinned in chat-history-store.test.ts); peers
+    // fence through the broadcast. Navigation proceeds.
     const auth = makeChipAuth();
     render(
       <AuthContext.Provider value={auth}>
@@ -150,9 +151,11 @@ describe("GlobalIdentityChip — #403 banner sign-out (variant C1)", () => {
   });
 
   it("UT-CONSOLE-403-006 [PII posture, WCAG 1.3.1]: the email never renders on screen — it lives only in the accessible name", async () => {
-    render(<HostBannerHarness auth={makeChipAuth()} onSignOut={() => {}} />);
+    const { container } = render(<HostBannerHarness auth={makeChipAuth()} onSignOut={() => {}} />);
     const link = await screen.findByRole("link", { name: /sign out as/i });
-    expect(document.body.textContent).not.toContain("sre-user@kubernaut.ai");
+    // Scoped absence check: a document-wide query could pass vacuously
+    // against a mis-scoped mount; the accessible-name pin is the control.
+    expect(container.textContent).not.toContain("sre-user@kubernaut.ai");
     expect(link).toHaveAccessibleName(/sign out as sre-user \(sre-user@kubernaut\.ai\)/i);
   });
 
@@ -209,14 +212,33 @@ describe("GlobalIdentityChip — #403 banner sign-out (variant C1)", () => {
     // intentional: PII posture keeps the email out of the visible text.
     const auth = makeChipAuth();
     auth.user = { name: "", email: "sre-user@kubernaut.ai", initials: "SR", principalKey: "test:sre-user" };
-    render(
+    const { container } = render(
       <AuthContext.Provider value={auth}>
         <GlobalIdentityChip />
       </AuthContext.Provider>,
     );
-    const chip = document.querySelector(".kn-console-identity-chip");
+    const chip = container.querySelector(".kn-console-identity-chip");
     expect(chip).not.toBeNull();
     expect(chip!.textContent).toBe("Unknown user · Sign out");
     expect(screen.getByRole("link", { name: /sign out as sre-user@kubernaut\.ai/i })).toBeInTheDocument();
+  });
+
+  it("UT-CONSOLE-403-010 [PII posture, WCAG 1.3.1]: an IdP that puts the EMAIL in the name field (case-only mismatch included) never renders the address on screen", () => {
+    // ProxyAuthProvider's preferredUsername can be the UPN; the mask is
+    // case-insensitive so a casing-only difference still hides the email.
+    // The accessible name carries the identity (formatUserIdentity's
+    // case-sensitive dedup shows the raw name when it differs in case).
+    const auth = makeChipAuth();
+    auth.user = { name: "Sam.Adams@corp.com", email: "sam.adams@corp.com", initials: "SA", principalKey: "test:sre-user" };
+    const { container } = render(
+      <AuthContext.Provider value={auth}>
+        <GlobalIdentityChip />
+      </AuthContext.Provider>,
+    );
+    const chip = container.querySelector(".kn-console-identity-chip");
+    expect(chip).not.toBeNull();
+    expect(chip!.textContent).toBe("Unknown user · Sign out");
+    expect(chip!.textContent).not.toContain("@");
+    expect(screen.getByRole("link", { name: /sign out as Sam\.Adams@corp\.com \(sam\.adams@corp\.com\)/i })).toBeInTheDocument();
   });
 });

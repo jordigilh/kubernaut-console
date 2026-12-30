@@ -89,10 +89,14 @@ const RR_ID = "rr-redis-oom-42";
 const CONVERSATION = "44444444-4444-4444-8444-444444444444";
 const SCOPE_A: ChatHistoryScope = { source: "https://af-a.example", principal: "issuer\u0000jane", session: "sess-a" };
 
+// Module-level by design here: every cell that invalidates overrides
+// `lifecycle` locally, so the shared lifecycle's vi.fn log is never
+// asserted (no count-based order dependence). Single-sourced from ONE
+// factory call; only the token differs from the fixture default.
+const sharedAuth = makeChipAuth();
 const authValue: AuthContextValue = {
-  ...makeChipAuth(),
-  // The abandonment cells' construction-path assertions pin a live token.
-  provider: { ...makeChipAuth().provider, getToken: async () => "live-token" },
+  ...sharedAuth,
+  provider: { ...sharedAuth.provider, getToken: async () => "live-token" },
 };
 
 /** An active (non-terminal) investigation stream that reports the RR. */
