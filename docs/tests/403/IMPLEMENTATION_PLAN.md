@@ -4,8 +4,8 @@ Slice: promote the session sign-out control from the Chat surface to the
 global console banner, wiring the SAME chat history sweep + tombstone +
 boundary semantics regardless of the active screen.
 
-**Amendment 1 (gate rounds + PR-508 CodeRabbit pass; posted on the issue).
-** Design deltas from the ratified baseline, each traced to its round:
+**Amendment 1 (design deltas from the ratified baseline).** Each delta's
+trace lives in the git history:
 
 - The chat-surface HOST fully owns the chip's sign-out routing: a mounted
   host means `host.signOut` decides (presented-session handle), else the
@@ -38,8 +38,7 @@ boundary semantics regardless of the active screen.
   -010 (@-rule PII masking + local-part negative control),
   -011 (no-identity verified principal placeholder),
   -012 (storage-denied fallback blocks navigation — the failure-parity
-  row §3's UT-CONSOLE-403-005 contract promised; restored per the PR-508
-  CodeRabbit Major);
+  row §3's UT-CONSOLE-403-005 contract promised);
   IT-CONSOLE-SURFACE-403-001/002/003/004 (presented projection:
   isolation, latest closure, fence-null, pre-report window, commit-gap
   guard).
