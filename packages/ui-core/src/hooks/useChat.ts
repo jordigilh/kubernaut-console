@@ -943,9 +943,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // The unresolved-gap marker — sticky past the latest read's completeness
   // so the incomplete-history note survives remounts. Seeded from the
   // restored snapshot; set by a FAILED walk that buried content, a
-  // byte-trim loss of COMPLETE pairs (the store signal's consumers), or
-  // a checkpoint convert (a later floor passed the capped gap); never
-  // auto-cleared — cleared only with the conversation (rotation/clear).
+  // byte-trim or count-cap-trim loss of COMPLETE pairs (the store
+  // signal's consumers), or a checkpoint convert (a later floor passed
+  // the capped gap); never auto-cleared — cleared only with the
+  // conversation (rotation/clear).
   // Initialized FROM THE RESTORED SNAPSHOT (not false): the persist
   // effect below is declared BEFORE the resync effect that reads
   // `restored`, so a false-initialized ref would clear the stored marker

@@ -133,6 +133,28 @@ function asPolicyEvaluation(value: unknown): ApprovalRequest["policyEvaluation"]
   };
 }
 
+/**
+ * Whether a parsed kubernaut_get_approval_request payload carries the
+ * DTO's identity field at any mapped level. The backend ALWAYS emits
+ * `name` (non-omitempty), so a payload without one is not live data — a
+ * caller can refuse to fabricate a card from it. Shares the mapper's own
+ * resolution levels (dtoNameLevels), so the guard and toApprovalRequest
+ * cannot diverge.
+ */
+export function hasLiveDtoName(parsed: Record<string, unknown>): boolean {
+  const { meta, data } = dtoNameLevels(parsed);
+  return asNullableString(meta?.name) !== null || asNullableString(data.name) !== null;
+}
+
+/** The mapper's data-resolution levels, shared by toApprovalRequest and
+ * hasLiveDtoName: metadata, and data = spec ?? parsed. */
+function dtoNameLevels(parsed: Record<string, unknown>): { meta: Record<string, unknown> | null; data: Record<string, unknown> } {
+  return {
+    meta: asRecordOrNull(parsed.metadata),
+    data: asRecordOrNull(parsed.spec) ?? parsed,
+  };
+}
+
 /** Extracts the JSON payload of a kubernaut_get_approval_request tool result. */
 export function parseApprovalToolResult(result: unknown): Record<string, unknown> {
   // A success-shaped response may still carry no payload — or a payload that
@@ -157,9 +179,7 @@ export function parseApprovalToolResult(result: unknown): Record<string, unknown
  * ApprovalRequest.
  */
 export function toApprovalRequest(parsed: Record<string, unknown>, rarName: string): ApprovalRequest {
-  const spec = asRecordOrNull(parsed.spec);
-  const data = spec ?? parsed;
-  const meta = asRecordOrNull(parsed.metadata);
+  const { meta, data } = dtoNameLevels(parsed);
   return {
     name: asNullableString(meta?.name) ?? asNullableString(data.name) ?? rarName,
     namespace: asNullableString(meta?.namespace) ?? asNullableString(data.namespace) ?? undefined,
@@ -176,9 +196,13 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
       ?? asAlternativesConsidered(data.alternatives_considered),
     // The untrusted wire family normalizes at the mapping boundary
     // (ASVS V5.1): every mapped field takes its abstain/default
-    // spelling on a malformed shape, and the camel/snake fallbacks
-    // normalize FIRST so a malformed camel value falls through to a valid
-    // snake value — a blind cast would pass objects into typed fields.
+    // spelling on a malformed shape, and — for the fields that keep
+    // them — the camel/snake fallbacks normalize FIRST so a malformed
+    // camel value falls through to a valid snake value — a blind cast
+    // would pass objects into typed fields. The round-identity trio
+    // below (reviewToken, decidedBy, rarUid) is the exception by the
+    // owner's naming directive: one key per value, the DTO's canonical
+    // snake spelling only, no fallbacks.
     // Empty strings and empty arrays fall through the same way (the
     // valid-wire ""-receipts live in the slice's plan doc). The two
     // "no data" list spellings differ by design: evidenceCollected
@@ -195,12 +219,30 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     policyEvaluation: asPolicyEvaluation(data.policyEvaluation) ?? asPolicyEvaluation(data.policy_evaluation),
     requiredBy: asDeadline(data.requiredBy) ?? asDeadline(data.required_by)
       ?? new Date(Date.now() + 300_000).toISOString(),
-    reviewToken: asNullableString(data.review_token) ?? asNullableString(data.reviewToken) ?? undefined,
+    // The round-identity fields (reviewToken, decidedBy, rarUid) read the
+    // DTO's canonical wire spelling ONLY (the backend DTO's json tags) —
+    // one key per value per the owner's naming directive (see the
+    // boundary note above; approval-live.ts reads the same backend tool
+    // DTO's snake fields directly — a separate boundary). The SSE artifact
+    // family is a DIFFERENT wire with its own spelling: its camelCase
+    // rarUid is read by the text-payload mappers (useChat) per the backend
+    // event contract, and the resolution's decidedBy rides the parsed
+    // payload — the two producers spell the same logical fields
+    // differently, and each boundary maps its own producer's spelling.
+    // The `decision` field is single-key (no snake/camel pair exists —
+    // unlike the trio, nothing was collapsed there). The other mapped fields above keep their
+    // standing camel/snake fallbacks.
+    // Normalized to camelCase HERE, the single boundary.
+    reviewToken: asNullableString(data.review_token) ?? undefined,
     // Empty string is the CRD's stored "no decision" value; normalize THAT
     // spelling to undefined (reports nothing decided — the consumer's
     // abstain path). The tool DTO's "Pending" spelling passes through
     // VERBATIM: the consumer's pending branch keys on it (F1/F2 re-open).
     decision: asNullableString(data.decision) ?? undefined,
-    decidedBy: asNullableString(data.decided_by) ?? asNullableString(data.decidedBy) ?? undefined,
+    decidedBy: asNullableString(data.decided_by) ?? undefined,
+    // The RAR instance UID — the approval-round identity, mapped
+    // once at this boundary from the DTO's snake spelling (omitempty —
+    // absent means the name-only fallback, never a wrong-state).
+    rarUid: asNullableString(data.rar_uid) ?? undefined,
   };
 }

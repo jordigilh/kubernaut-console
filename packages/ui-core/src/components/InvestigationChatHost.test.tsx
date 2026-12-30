@@ -129,6 +129,13 @@ const FakeOwnerHost: ChatSurfacePresenterComponents["OwnerHost"] = ({ paneId, hi
       restored: handleSnapshot?.restored ?? false,
       hasUserContent: (fakeState.handles[paneId] as { hasUserContent?: boolean } | undefined)?.hasUserContent ?? false,
       abandon: () => { bump(paneId, { abandonCalls: ((fakeState.handles[paneId] as { abandonCalls?: number } | undefined)?.abandonCalls ?? 0) + 1 } as Partial<PaneOwnerHandle>); },
+      // the handle's sign-out seam — the banner chip consumes it via
+      // the host's PRESENTED-session projection. A bump-provided signOut
+      // passes through so the latest-closure discipline is probeable (the
+      // default counter closure re-creates per report, exactly like the
+      // real owner's handleSignOut).
+      signOut: (fakeState.handles[paneId] as { signOut?: PaneOwnerHandle["signOut"] } | undefined)?.signOut
+        ?? (() => { bump(paneId, { signOutCalls: ((fakeState.handles[paneId] as { signOutCalls?: number } | undefined)?.signOutCalls ?? 0) + 1 } as Partial<PaneOwnerHandle>); }),
     });
   }, [paneId, onHandle, active, handleSnapshot]);
   return (
@@ -160,6 +167,8 @@ interface ProbeApi {
   liveCount: number;
   sessions: PaneSnippet[];
   openPanel: (paneId: string) => void;
+  /** the PRESENTED session's sign-out handle (null when nothing presents or the surface is fenced). */
+  signOut: ((event: React.MouseEvent<HTMLAnchorElement>) => void) | null;
 }
 
 const probeRef: { api: ProbeApi | null } = { api: null };
@@ -177,6 +186,7 @@ function Probe() {
           liveCount: host.liveCount,
           sessions: host.sessions,
           openPanel: host.openPanel,
+          signOut: host.signOut,
         }
       : null;
   });
@@ -2506,4 +2516,152 @@ it("IT-CONSOLE-POPOVER-073 [CC6.1/AU-2/AU-3]: a retired attach entry cannot veto
     openGate.hold = undefined;
     openGate.release = undefined;
   }
+});
+
+// the host's PRESENTED-session sign-out projection — the banner
+// chip's handle source in the dock topology (decision C: active pane only).
+// Control objectives: FedRAMP AC-12, SC-7; OWASP ASVS V3.3.
+it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENTED session's sign-out — isolated to the presenting pane, always the LATEST closure, and the fence takes the projection away", async () => {
+  await openSessionOnFreshHost("sign-out projection");
+  const firstPaneId = sessionIdOf(0);
+  // A SECOND session claims the window (session-opened): the presented pane
+  // is the newest; the first stays backgrounded with its own handle — the
+  // isolation assertion below discriminates against a broadcast dispatch.
+  await openSession("second session");
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBe(2));
+  const paneId = sessionIdOf(1);
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  act(() => { probeRef.api!.signOut!({ preventDefault: () => {} } as unknown as React.MouseEvent<HTMLAnchorElement>); });
+  // The click lands on the PRESENTING pane's handle only (pane isolation).
+  await waitFor(() => expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1));
+  // The counter closure only writes when INVOKED, so an undefined entry
+  // proves the backgrounded pane's handle never fired (broadcast dispatch
+  // would leave signOutCalls: 1 here).
+  expect((fakeState.handles[firstPaneId] as { signOutCalls?: number } | undefined)?.signOutCalls).toBeUndefined();
+  // LATEST-closure discipline (the abandon seam's class): a re-reported
+  // handle must replace the projected closure, never stay dedupe-pinned.
+  // The pre-bump projection is captured first; the waitFor compares CLOSURE
+  // IDENTITY (not.toBe) — a visual-change bump (rrId) forces the memo to
+  // recompute.
+  const preBumpProjection = probeRef.api?.signOut;
+  let replacementCalls = 0;
+  act(() => bump(paneId, { signOut: () => { replacementCalls += 1; }, rrId: "rr-signout-projection" } as Partial<PaneOwnerHandle>));
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBe(preBumpProjection));
+  act(() => { probeRef.api!.signOut!({ preventDefault: () => {} } as unknown as React.MouseEvent<HTMLAnchorElement>); });
+  expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1); // the ORIGINAL counter did not advance
+  await waitFor(() => expect(replacementCalls).toBe(1));
+  expect((fakeState.handles[firstPaneId] as { signOutCalls?: number } | undefined)?.signOutCalls).toBeUndefined();
+  // The DEDUPE path — the case the ref discipline exists for: a re-report
+  // with IDENTICAL visual fields does NOT recompute the projection (the
+  // memo deps are visual-only), so the SAME dispatcher object must reach
+  // the LATEST closure by reading the ref at CALL time. A memo-time
+  // capture would dispatch the stale replacement here.
+  const postReplacementProjection = probeRef.api?.signOut;
+  let dedupeReplacementCalls = 0;
+  act(() => bump(paneId, { signOut: () => { dedupeReplacementCalls += 1; } } as Partial<PaneOwnerHandle>));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  // No visual change: the projection identity is UNCHANGED by design.
+  expect(probeRef.api?.signOut).toBe(postReplacementProjection);
+  act(() => { probeRef.api!.signOut!({ preventDefault: () => {} } as unknown as React.MouseEvent<HTMLAnchorElement>); });
+  await waitFor(() => expect(dedupeReplacementCalls).toBe(1));
+  expect((fakeState.handles[paneId] as { signOutCalls?: number }).signOutCalls).toBe(1); // still the original's count
+  // A sign-out fence (surfaceFenced) must project null: after the fence the
+  // chip's auth-lifecycle fallback owns the click, never a stale handle.
+  act(() => notifyAuthLifecycleChanged("signout-started"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  expect(probeRef.api?.signOut).toBeNull();
+});
+
+it("IT-CONSOLE-SURFACE-403-005 [AC-12; WCAG 1.3.1/4.1.2]: a FAILED banner sign-out surfaces the PAGE-LEVEL notice — visible even with the presenter hidden — and success sets none", async () => {
+  // The failure signal is preventDefault (the pane's cleanup failure or
+  // the commit-gap refusal); the presenter may be hidden (collapsed
+  // popover), so the host's notice — not pane-local state — carries the
+  // explanation.
+  await openSessionOnFreshHost("failure notice");
+  const paneId = sessionIdOf(0);
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  // FAILURE arm: the pane's handle preventDefaults (storage-denied class).
+  act(() => bump(paneId, { signOut: (event: { defaultPrevented?: boolean; preventDefault: () => void }) => { event.preventDefault(); event.defaultPrevented = true; }, rrId: "rr-failure-notice" } as Partial<PaneOwnerHandle>));
+  const failingClick = { defaultPrevented: false, preventDefault: vi.fn(() => { failingClick.defaultPrevented = true; }) } as unknown as React.MouseEvent<HTMLAnchorElement>;
+  act(() => { probeRef.api!.signOut!(failingClick); });
+  await waitFor(() => expect(screen.getByText(/sign-out did not complete/i)).toBeVisible());
+  // The notice is dismissible (manual reset — no auto-clear).
+  const dismissed = screen.getAllByRole("button", { name: /dismiss/i }).find((button) => button.textContent === "Dismiss");
+  expect(dismissed).toBeDefined();
+  fireEvent.click(dismissed!);
+  await waitFor(() => expect(screen.queryByText(/sign-out did not complete/i)).toBeNull());
+  // SUCCESS arm: no preventDefault, no notice.
+  await act(async () => { await openSession("success sets no notice"); });
+  const secondPane = sessionIdOf(1);
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  const successClick = { defaultPrevented: false, preventDefault: vi.fn() } as unknown as React.MouseEvent<HTMLAnchorElement>;
+  act(() => { probeRef.api!.signOut!(successClick); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(screen.queryByText(/sign-out did not complete/i)).toBeNull();
+  expect(successClick.preventDefault).not.toHaveBeenCalled();
+  expect(secondPane).toBeTruthy();
+});
+
+it("IT-CONSOLE-SURFACE-403-002 [AC-12]: with nothing presenting the projection is null — an unpresented handle never leaks to the banner", async () => {
+  renderHost();
+  await waitFor(() => expect(probeRef.api).not.toBeNull());
+  expect(probeRef.api?.signOut).toBeNull();
+});
+
+it("IT-CONSOLE-SURFACE-403-003 [AC-12; ASVS V3.3]: before the presented session's first handle report the projection is NULL — the chip's fallback owns the click, never a silent no-op", async () => {
+  // The pre-report window: presentedPaneId is non-null the moment the
+  // session-open transition commits, but no owner handle exists yet. A
+  // no-handle dispatcher there would swallow the click while the anchor
+  // still navigates — no sweep, no tombstone, no fence. Null is the honest
+  // projection: the chip's documented auth-lifecycle fallback owns it.
+  let reportNow: (() => void) | null = null;
+  const GatedOwnerHost: ChatSurfacePresenterComponents["OwnerHost"] = ({ paneId, active, onHandle, children }) => {
+    useEffect(() => {
+      if (!active) return;
+      reportNow = () => onHandle(paneId, {
+        phase: undefined,
+        rrId: undefined,
+        streaming: false,
+        lastAgentText: undefined,
+        restored: false,
+        hasUserContent: false,
+        abandon: () => {},
+        signOut: () => {},
+      });
+      return () => { if (reportNow) reportNow = null; };
+    }, [paneId, active, onHandle]);
+    return <div data-fake-owner={paneId}>{children}</div>;
+  };
+  render(
+    <InvestigationChatHostProvider presenter={{ OwnerHost: GatedOwnerHost, Presenter: () => null }}>
+      <Probe />
+    </InvestigationChatHostProvider>,
+  );
+  await act(async () => { await probeRef.api!.openSession("pre-report window"); });
+  await waitFor(() => expect(probeRef.api?.sessions.length).toBeGreaterThan(0));
+  expect(probeRef.api?.signOut).toBeNull();
+  act(() => reportNow!());
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+});
+
+it("IT-CONSOLE-SURFACE-403-004 [AC-12; ASVS V3.3]: a click landing in the close COMMIT GAP refuses navigation — never a silent unfenced navigate", async () => {
+  // The window: closeSession deletes the signOutRef entry synchronously
+  // while the projection recomputes only at commit. The pre-close
+  // dispatcher therefore reads a deleted entry at call time — the guard
+  // must preventDefault so the anchor cannot navigate with no local sweep.
+  await openSessionOnFreshHost("commit gap");
+  const paneId = sessionIdOf(0);
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  const dispatcher = probeRef.api!.signOut!;
+  const click = { preventDefault: vi.fn() } as unknown as React.MouseEvent<HTMLAnchorElement>;
+  // act-batched, pre-commit: closeSession's state writes flush only at the
+  // act boundary, so the dispatcher (inside the same batch) reads the
+  // already-deleted ref entry against not-yet-committed state.
+  act(() => {
+    probeRef.api!.closeSession(paneId);
+    dispatcher(click);
+  });
+  expect(click.preventDefault).toHaveBeenCalled();
+  // After the commit the projection is null again — the fallback owns it.
+  await waitFor(() => expect(probeRef.api?.signOut).toBeNull());
 });

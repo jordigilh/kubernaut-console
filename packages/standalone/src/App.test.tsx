@@ -53,6 +53,9 @@ vi.mock("@kubernaut/ui-core", async () => {
   return {
   AuthContext: createContext(null),
   KubernautChat: mockKubernautChat,
+  // the banner chip renders nothing without its contexts (the mock
+  // supplies none), matching pre-verification behavior.
+  GlobalIdentityChip: () => null,
   // #373 cutover: the route-bridge and host hooks ConsoleApp consumes.
   // Both fail closed to null here (no chat host in these chat-gate tests).
   useInvestigationRouteBridge: () => null,

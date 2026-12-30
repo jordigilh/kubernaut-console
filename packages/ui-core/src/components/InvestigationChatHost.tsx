@@ -183,7 +183,11 @@ export function InvestigationChatHostProvider({
   const surfaceStateRef = useRef(surfaceState);
   useEffect(() => { surfaceStateRef.current = surfaceState; }, [surfaceState]);
   const descriptors = surfaceState.descriptors;
-  const [handles, setHandles] = useState<Record<string, PaneOwnerHandle>>({});
+  // the deduped handle map carries VISUAL state only — closures
+  // (abandon, signOut) live in their own refs (the discipline the abandon
+  // seam established: the owner host re-creates closures on every report,
+  // so a deduped map entry would pin a STALE one).
+  const [handles, setHandles] = useState<Record<string, Omit<PaneOwnerHandle, "abandon" | "signOut">>>({});
   const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
   // Storage degradation is a PERSISTENT honest notice, not a toast.
   const [degradedNotice, setDegradedNotice] = useState<string | null>(null);
@@ -205,7 +209,7 @@ export function InvestigationChatHostProvider({
   // F16: stores closed on the restore-skip paths are collected by the
   // updaters (which must stay pure) and flushed by an effect.
   const pendingStoreCloseRef = useRef<NonNullable<ChatOwnerHistory["store"]>[]>([]);
-  const handlesRef = useRef<Record<string, PaneOwnerHandle>>({});
+  const handlesRef = useRef<Record<string, Omit<PaneOwnerHandle, "abandon" | "signOut">>>({});
   useEffect(() => { handlesRef.current = handles; }, [handles]);
   const [sessionInputs, setSessionInputs] = useState<Record<string, SessionLivenessInput>>({});
   const sessionInputsRef = useRef(sessionInputs);
@@ -320,21 +324,36 @@ export function InvestigationChatHostProvider({
   // deduped on its data fields so identical reports never thrash the
   // surface. Comparing the closure identity instead would defeat the dedupe
   // on every report (a carried defect, fixed here).
+  // the sign-out dispatch follows the SAME discipline — its closure
+  // (the owner's handleSignOut) also re-creates per report, and the banner
+  // chip must always reach the latest one at click time.
   const abandonRef = useRef<Record<string, () => void>>({});
+  const signOutRef = useRef<Record<string, (event: React.MouseEvent<HTMLAnchorElement>) => void>>({});
   const reportHandle = useCallback((paneId: string, handle: PaneOwnerHandle) => {
     abandonRef.current[paneId] = handle.abandon;
+    signOutRef.current[paneId] = handle.signOut;
+    // Closures never enter the deduped map (visual state only) — the six
+    // deduped data fields, exactly what the comparison below reads.
+    const visual = {
+      phase: handle.phase,
+      rrId: handle.rrId,
+      streaming: handle.streaming,
+      lastAgentText: handle.lastAgentText,
+      restored: handle.restored,
+      hasUserContent: handle.hasUserContent,
+    };
     setHandles((prev) => {
       const current = prev[paneId];
       if (
         current &&
-        current.phase === handle.phase &&
-        current.rrId === handle.rrId &&
-        current.streaming === handle.streaming &&
-        current.lastAgentText === handle.lastAgentText &&
-        current.restored === handle.restored &&
-        current.hasUserContent === handle.hasUserContent
+        current.phase === visual.phase &&
+        current.rrId === visual.rrId &&
+        current.streaming === visual.streaming &&
+        current.lastAgentText === visual.lastAgentText &&
+        current.restored === visual.restored &&
+        current.hasUserContent === visual.hasUserContent
       ) return prev;
-      return { ...prev, [paneId]: { ...handle, abandon: current?.abandon ?? handle.abandon } };
+      return { ...prev, [paneId]: visual };
     });
   }, []);
 
@@ -933,6 +952,7 @@ export function InvestigationChatHostProvider({
       return next;
     });
     delete abandonRef.current[paneId];
+    delete signOutRef.current[paneId];
     // The claim is NOT released here — a second synchronous closeSession in
     // the same handler would pass both the claim check and the stale
     // membership ref (the ref syncs post-commit) and double-run the discard.
@@ -1355,7 +1375,49 @@ export function InvestigationChatHostProvider({
     presentedPaneId: surfaceFenced ? null : presentedPaneId,
     /** #389: the route whose unresolved attach presents at the seat (or null). */
     unresolvedSeatAttachRoute,
-  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute]);
+    /**
+     * the PRESENTED session's sign-out handle for the
+     * banner chip — the same sweep + tombstone + boundary semantics the
+     * retired chat-header avatar invoked. Null when nothing presents or the
+     * surface is fenced; the chip's no-session fallback then ends the
+     * session through the auth lifecycle (AC-12).
+     */
+    signOut: surfaceFenced || presentedPaneId === null || !handles[presentedPaneId]
+      ? null
+      // Ref-read at CALL time (the abandon discipline): the owner host
+      // re-creates handleSignOut per report, so the banner must reach the
+      // LATEST closure, never a dedupe-pinned stale one. Null until the
+      // presented pane has REPORTED a handle — in the pre-report window the
+      // chip's documented auth-lifecycle fallback owns the click (a
+      // no-handle dispatcher here would silently skip the sweep).
+      : (event) => {
+        const dispatch = signOutRef.current[presentedPaneId];
+        if (!dispatch) {
+          // The close commit gap: the projection recomputes only at commit,
+          // so a close landing between the chip's render and this click
+          // leaves the dispatcher over a deleted entry. A silent no-op would
+          // let the anchor navigate with NO local sweep or fence (AC-12) —
+          // refuse the navigation instead. Not a user-facing compliance
+          // concern: the host's transitions are urgent-priority setState
+          // with no startTransition, so the gap closes at the batch
+          // boundary before any user event task can run; only same-batch
+          // programmatic invocation (the cell) reaches it.
+          event.preventDefault();
+        } else {
+          dispatch(event);
+        }
+        // preventDefault is the failure signal on EVERY sign-out arm (the
+        // pane's sweep/invalidate-failure catches, and the gap refusal
+        // above). The presenter may be hidden (collapsed popover), so the
+        // PAGE-level notice — not pane-local state — carries the
+        // explanation; with the presenter expanded both surfaces render
+        // (intentional duplication). Success navigates the page away, so
+        // no notice can go stale after success.
+        if (event.defaultPrevented) {
+          setDegradedNotice("Sign-out did not complete — retry from the banner.");
+        }
+      },
+  }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute, handles]);
 
   const popoverSession = popoverWindow.sessionId !== null
     ? snippets.find((s) => s.paneId === popoverWindow.sessionId) ?? null
@@ -1509,6 +1571,14 @@ export interface InvestigationChatHostValue {
    * live-at-route gate's second disjunct (plan §3.4b).
    */
   unresolvedSeatAttachRoute: string | null;
+  /**
+   * the PRESENTED session's sign-out handle for the
+   * banner chip; null when nothing presents or the surface is fenced.
+   * Failure contract: a preventDefaulted event (the pane's cleanup
+   * failure, or the commit-gap refusal) surfaces the host's page-level
+   * notice — the presenter may be hidden (collapsed popover).
+   */
+  signOut: ((event: React.MouseEvent<HTMLAnchorElement>) => void) | null;
 }
 const InvestigationChatHostContext = React.createContext<InvestigationChatHostValue | null>(null);
 // eslint-disable-next-line react-refresh/only-export-components -- the alternative (moving the context) creates a runtime cycle with ChatContainer (same reason as useChatConversationSnapshot)

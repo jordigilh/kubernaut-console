@@ -324,11 +324,11 @@ export interface RestoredChatHistory {
   stitchingProvenance?: "bridge";
   /**
    * Set when recorded progress was permanently lost: a truncated resync
-   * that left a gap the floor can no longer reach, a save-time byte-trim
-   * eviction of a COMPLETE bridge pair (store-atomic persist), or a capped
-   * gap a later floor passed (the checkpoint convert). The
-   * incomplete-history note renders from this across remounts, independent
-   * of the latest read's completeness.
+   * that left a gap the floor can no longer reach, a save-time eviction of
+   * a COMPLETE bridge pair (byte-trim or count-cap trim — store-atomic
+   * persist), or a capped gap a later floor passed (the checkpoint
+   * convert). The incomplete-history note renders from this across
+   * remounts, independent of the latest read's completeness.
    */
   historyIncomplete?: true;
   /**
@@ -376,7 +376,8 @@ interface StoredSnapshot {
   stitchingProvenance?: "bridge";
   /**
    * Sticky on saves whose conversation has an unresolved recorded-
-   * progress gap (a truncated resync); the incomplete-history note renders
+   * progress gap (a truncated resync) or a store-observed keyed eviction
+   * (byte-cap or count-cap trim); the incomplete-history note renders
    * from it across remounts. Optional and load-compatible: absent on every
    * legacy snapshot; a wrong-typed value rejects the field (presentation-
    * only, never fatal).
@@ -498,6 +499,15 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
     }
   }
   return anchor;
+}
+
+/**
+ * The COMPLETE-pair count of a message window — one shared counter for the
+ * save-side count-trim detection and the byte-trim loop's eviction
+ * accounting (both count the same predicate).
+ */
+function completePairCount<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
+  return messages.filter(isCompleteBridgePair).length;
 }
 
 /**
@@ -1654,7 +1664,10 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
   }
   let restoredMessages = snapshot.messages;
   if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
-    // Same replayability preference as the save-side count trim.
+    // Same replayability preference as the save-side count trim. Read-side
+    // trims are marker-exempt BY INVARIANT — save() never writes
+    // >CHAT_HISTORY_MAX_MESSAGES, so this fires only on legacy/foreign/
+    // tampered snapshots.
     restoredMessages = trimToCountCap(restoredMessages);
   }
   const projected: HistorySnapshotMessage[] = [];
@@ -1846,8 +1859,9 @@ export interface ChatHistorySaveInput {
    * The gap marker. `true` persists it, `false` clears it, and
    * `undefined` CARRIES FORWARD the same conversation's stored value (the
    * M-6 rule — the draft/pagehide flushes omit the field and must never
-   * drop the marker). A byte-trim eviction of a COMPLETE pair overrides
-   * the resolved value to `true` inside save() (store-atomic persist).
+   * drop the marker). A byte-trim or count-cap-trim eviction of a
+   * COMPLETE pair overrides the resolved value to `true` inside save()
+   * (store-atomic persist).
    */
   historyIncomplete?: boolean;
   /**
@@ -1882,11 +1896,11 @@ export interface ChatHistoryStore {
   load(): RestoredChatHistory | null;
   save(input: ChatHistorySaveInput): boolean;
   /**
-   * True when the LAST save()'s byte trim evicted a COMPLETE bridge pair
-   * (store-observed permanent loss). Read right after a save() that
-   * returned TRUE — a false return means nothing reached at rest (the
-   * degrade and fence-rollback exits), so the signal must not be acted
-   * on. Reset at each save's start.
+   * True when the LAST save()'s byte trim or count-cap trim evicted a
+   * COMPLETE bridge pair (store-observed permanent loss). Read right after
+   * a save() that returned TRUE — a false return means nothing reached at
+   * rest (the degrade and fence-rollback exits), so the signal must not be
+   * acted on. Reset at each save's start.
    */
   wasLastSaveTrimmedKeyged(): boolean;
   /**
@@ -2305,11 +2319,12 @@ export function createChatHistoryStore(options: {
     return restoredView;
   };
 
-  // Per-save signal — true when THIS save's byte trim evicted a COMPLETE
-  // bridge pair (store-observed permanent loss: the evicted pairs sit below
-  // the surviving floor anchor and can never be re-fetched). Reset at each
-  // save's start; read by the hook's save consumers right after the save
-  // returns so the sticky marker's ref/state sync in the SAME task.
+  // Per-save signal — true when THIS save's byte trim or count-cap trim
+  // evicted a COMPLETE bridge pair (store-observed permanent loss: the
+  // evicted pairs sit below the surviving floor anchor and can never be
+  // re-fetched). Reset at each save's start; read by the hook's save
+  // consumers right after the save returns so the sticky marker's
+  // ref/state sync in the SAME task.
   let lastSaveTrimmedKeyged = false;
 
   const save = (input: ChatHistorySaveInput): boolean => {
@@ -2349,7 +2364,12 @@ export function createChatHistoryStore(options: {
       return false;
     }
     const interruptedAtSave = input.messages.some((m) => m.isStreaming === true);
-    let messages = trimToCountCap(input.messages).map(toSnapshotMessage);
+    // The count-cap trim's keyed drops are the same permanent-burial class
+    // as the byte-trim evictions below — pair-count the trim so the signal
+    // and the marker fire identically (store-atomic).
+    const countTrimmed = trimToCountCap(input.messages);
+    const capTrimKeyedLoss = countTrimmed !== input.messages && completePairCount(countTrimmed) < completePairCount(input.messages);
+    let messages = countTrimmed.map(toSnapshotMessage);
     let draft = input.draft;
     // #340 M-6 (CodeRabbit final pass): the #167 automatic saves
     // (useChatWithSession's message-change effect) omit the marker, so an
@@ -2383,6 +2403,13 @@ export function createChatHistoryStore(options: {
       const carriedGap = carriedGapStateFrom(carryable);
       if (resolvedHistoryIncomplete === undefined) resolvedHistoryIncomplete = carriedGap.historyIncomplete;
       if (resolvedCappedGapFloor === undefined) resolvedCappedGapFloor = carriedGap.cappedGapFloor;
+    }
+    // A count-cap keyed drop overrides every resolved value including
+    // an explicit false (the byte-trim OR contract below); a consumer that
+    // passed explicit false syncs its ref from the signal right after.
+    if (capTrimKeyedLoss) {
+      lastSaveTrimmedKeyged = true;
+      resolvedHistoryIncomplete = true;
     }
     const serialize = (): string => JSON.stringify({
       version: CHAT_HISTORY_VERSION,
@@ -2440,13 +2467,11 @@ export function createChatHistoryStore(options: {
           // clearHistory's fresh start is safe for a different reason: its
           // explicit rotation's successor save is empty or pair-free (the
           // messages.length > 0 || draft !== "" guard below at the call
-          // site), so no signal can fire there.
-          // trimToCountCap's keyed drops (the count-cap crossing) are the
-          // same burial class but pre-existing behavior that predates this
-          // PR — tracked as a follow-up issue, outside this change.
-          const pairsBefore = messages.filter(isCompleteBridgePair).length;
+          // site), so no signal can fire there. The count trim's keyed
+          // drops signal the same way upstream of this loop.
+          const pairsBefore = completePairCount(messages);
           messages = evictOneByReplayability(messages);
-          if (messages.filter(isCompleteBridgePair).length < pairsBefore) {
+          if (completePairCount(messages) < pairsBefore) {
             lastSaveTrimmedKeyged = true;
             resolvedHistoryIncomplete = true;
           }

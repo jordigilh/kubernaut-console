@@ -288,6 +288,14 @@ emit_signal_selector() {
   uuid="$(workflow_uuid "$workflow_name")" || exit 1
   cat <<YAML
       - name: "${sel_name}"
+        # Scoped to the autonomous RCA submission: signal_patterns alone match
+        # ANY request whose accumulated conversation carries the signal name
+        # (extractSignal greps the stored text, so a prior autonomous
+        # investigation's signal_name leaks into interactive discovery-phase
+        # requests and steals them, serving a phase-illegal submit_result that
+        # KA's trusted phase policy rejects — the lane-wide stall, #514).
+        caller: "ka"
+        phase: "rca"
         signal_patterns: ["${signal}"]
         match_last_only: false
         workflow_id: "${uuid}"

@@ -362,9 +362,11 @@ test.describe("Clusters live fleet-registry read (#215)", () => {
       // The identity proof (the inheritance bug's lesson): a context that
       // silently carried another session's cookies would read as that user.
       // reader-user holds no console/chat gate (KubernautChat's /a2a/access
-      // preflight is the RBAC-mediated mount gate), so the chat presenter —
-      // and with it the only page-mounted identity element,
-      // .kn-header-avatar — never mounts for this persona on ANY route
+      // preflight is the RBAC-mediated mount gate), so the access-denied
+      // phase renders the children WITHOUT an AuthContext — the chat
+      // presenter never mounts, and the banner chip (the page-mounted
+      // identity element that replaced the retired .kn-header-avatar)
+      // renders nothing without a verified principal, on ANY route
       // (run 49036569198: "element(s) not found" while the forbidden read
       // rendered). The identity authority for the session is therefore
       // asserted at the wire: oauth2-proxy's /oauth2/userinfo serves the

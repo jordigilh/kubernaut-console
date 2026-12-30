@@ -8,7 +8,7 @@
  * pair; the standalone ChatContainer entry and its tab-global sessionStorage
  * persistence were removed.
  */
-import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, cleanup, within } from "@testing-library/react";
 import { buildStreamRequest } from "../lib/a2a-client";
 import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { parseApprovalToolResult } from "../lib/approval-request-dto";
@@ -1983,14 +1983,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       vi.advanceTimersByTime(100);
     });
     // The scalar payload renders no usable card data; the decision path must
-    // still fail closed with the could-not-be-read message, not a rejection.
+    // still fail closed. The refresh's re-read ALSO lands a literal-null
+    // payload: the no-data guard returns plain false (nothing landed — a
+    // fabricated stub card must not replace the operator's card), so the
+    // could-not-be-read banner is the outcome, never a rejection.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
     });
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(0);
     await waitFor(() => {
-      expect(screen.getByText(/reviewed-content binding for this approval request could not be read/i)).toBeInTheDocument();
+      expect(screen.getByText(/reviewed-content binding for this approval request could not be read\. Re-read the request before deciding/i)).toBeInTheDocument();
     });
     expect(unhandled).not.toHaveBeenCalled();
     process.off("unhandledRejection", unhandled);
@@ -2287,13 +2290,19 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // kubernaut_get_approval_request DTO): the request's decision state
   // travels in the top-level `decision` field.
   const requiredByFrozenRef = { value: undefined as string | undefined };
-  const pendingBindingRead = (token: string) => ({
+  // The DTO's rar_uid rides every read (uid-<readSeq>) — the round
+  // identity the guards and the remount key consume. sameToken cells repeat
+  // the TOKEN but never the uid (a re-arm is a delete/recreate). The
+  // per-read REASON gives the read-2 landing a rendered observable (the
+  // same-round cells gate on it instead of the mock's counter).
+  const pendingBindingRead = (token: string, rarUid?: string, reason?: string) => ({
     result: {
       content: [{ type: "text", text: JSON.stringify({
         name: "rar-binding",
         namespace: "kubernaut-system",
         review_token: token,
-        reason: "Production approval required",
+        ...(rarUid ? { rar_uid: rarUid } : {}),
+        reason: reason ?? "Production approval required",
         confidence: 0.95,
         confidence_level: "High",
         required_by: (requiredByFrozenRef.value ??= new Date(Date.now() + 300_000).toISOString()),
@@ -2308,15 +2317,33 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // chat stream, and the status subscription. The prior round's kubernaut_approve
   // response is HELD so the re-arm's fresh read lands inside its latency
   // window (the defect's reachability); resolveRound1 releases it.
-  function wireRoundDiscriminatorHarness(options?: { sameToken?: boolean }) {
+  function wireRoundDiscriminatorHarness(options?: { sameToken?: boolean; fixedUid?: string }) {
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let readSeq = 0;
     let approveSeq = 0;
     let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
     // sameToken: every read repeats the prior-round token — the card's
     // name:reviewToken key is unchanged, so the card INSTANCE survives the
-    // re-arm (the adjudicated same-token window cell 005 probes).
+    // re-arm (the adjudicated same-token window cell 005 probes). The UID
+    // still changes per round: a re-arm is a delete/recreate, so the
+    // uid-keyed remount and guards discriminate even on identical tokens.
+    // fixedUid: every read carries the SAME uid — the same-round re-read
+    // shape (a retry read, NOT a re-arm — the discriminating case).
     const readToken = () => (options?.sameToken ? `v1:` : `v${readSeq}:`) + "aa".repeat(32);
+    // The DTO uid derives at RESOLVE time (the same discipline as the
+    // token): the held read's payload is built when the cell resolves it,
+    // so a second read started before the resolve would derive the
+    // then-current sequence — cells resolve promptly after their
+    // rendered-content gates, and the harness's held-read fault flag
+    // catches a second concurrent hold.
+    const readUid = () => options?.fixedUid ?? `uid-${readSeq}`;
+    // fixedUid = the same-round retry shape: the read-2 reason must NOT
+    // claim a re-arm (the cells' premise is SAME-round) but MUST differ
+    // from read 1 (the rendered gate discriminates the landing).
+    const readReason = () => {
+      if (readSeq === 1) return "Production approval required";
+      return options?.fixedUid ? "Re-read round content" : "Re-armed round content";
+    };
     // Read holding: once armed, reads resolve only
     // via resolveHeldRead until one is released (single-shot — the arming
     // clears with it); for the deferred-window interleaving. A
@@ -2338,11 +2365,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
           if (heldResolve) {
             heldFault = new Error("a second read arrived while one is already held — the harness holds one read at a time");
             heldFaultRegistry.push(heldFault);
-            return Promise.resolve(pendingBindingRead(readToken()));
+            return Promise.resolve(pendingBindingRead(readToken(), readUid(), readReason()));
           }
           return new Promise((resolve) => { heldResolve = resolve; });
         }
-        return Promise.resolve(pendingBindingRead(readToken()));
+        return Promise.resolve(pendingBindingRead(readToken(), readUid(), readReason()));
       }
       if (toolName === "kubernaut_approve") {
         approveSeq += 1;
@@ -2385,7 +2412,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
         holdingReads = false;
         const resolve = heldResolve;
         heldResolve = undefined;
-        resolve(pendingBindingRead(readToken()));
+        resolve(pendingBindingRead(readToken(), readUid(), readReason()));
       },
       resolveRound1: (status: string) => {
         if (heldFault) throw heldFault;
@@ -2708,12 +2735,29 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     approveError?: { code: number; message: string };
     onApproveError?: () => void;
     holdRefreshRead?: boolean;
+    /** Hold reads from this sequence number (default 2 — the refresh's
+     * re-read; 1 holds the FIRST status read for the first-pickup
+     * cells). */
+    holdReadFrom?: number;
+    /** The DTO's rar_uid per read (the server's CURRENT round
+     * identity — a recreated round reads under its NEW uid). Absent entry
+     * = the uid-less, field-less backend shape. */
+    dtoUidForRead?: (readSeq: number) => string | undefined;
+    /** The DTO's review_token per read — null = the tokenless shape (the
+     * missing-binding refresh arm); absent option = a token every read. */
+    tokenForRead?: (readSeq: number) => string | null;
+    /** Hold the FIRST kubernaut_approve as an in-flight SUCCESS resolved
+     * via the resolveRound1 accessor (the latency-window guard cells),
+     * instead of the approveError shape. */
+    holdApproveSuccess?: boolean;
   }) {
     let emit: ((event: unknown) => void) | undefined;
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let sendCount = 0;
     let readSeq = 0;
+    let approveSeq = 0;
     let releaseHeldRead: (() => void) | undefined;
+    let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
@@ -2745,22 +2789,45 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     mockCallMcpTool.mockImplementation((toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
+        const dtoUid = options.dtoUidForRead?.(readSeq);
+        const dtoToken = options.tokenForRead ? options.tokenForRead(readSeq) : `v${readSeq}:${"aa".repeat(32)}`;
         const read = () => Promise.resolve({
           result: { content: [{ type: "text", text: JSON.stringify({
-            name: options.rarName, namespace: "kubernaut-system", review_token: `v${readSeq}:${"aa".repeat(32)}`,
+            name: options.rarName, namespace: "kubernaut-system",
+            ...(typeof dtoToken === "string" ? { review_token: dtoToken } : {}),
+            ...(dtoUid !== undefined ? { rar_uid: dtoUid } : {}),
             reason: readSeq === 1 ? "Production approval required" : "Recreated round content",
             confidence: 0.95, confidence_level: "High",
             required_by: new Date(Date.now() + 300_000).toISOString(), decision: "Pending", decided_by: "",
           }) }] },
         });
         // The refresh's re-read is HELD until released — the mid-await
-        // window the pre-await invalidation probe drives.
-        if (options.holdRefreshRead && readSeq > 1) {
+        // window the pre-await invalidation probe drives. holdReadFrom
+        // moves the hold's start (1 = the first status read).
+        if (options.holdRefreshRead && readSeq >= (options.holdReadFrom ?? 2)) {
           return new Promise((resolve) => { releaseHeldRead = () => resolve(undefined); }).then(read);
         }
         return read();
       }
       if (toolName === "kubernaut_approve") {
+        if (options.holdApproveSuccess) {
+          if (options.approveError || options.onApproveError) {
+            // Route through the fault registry: the component swallows
+            // tool-path rejections, so a bare throw would fail silently —
+            // the afterEach rethrow makes the misconfiguration loud.
+            const fault = new Error("holdApproveSuccess conflicts with approveError/onApproveError — the harness cannot hold an approve it is also configured to fail");
+            heldFaultRegistry.push(fault);
+            return Promise.resolve({ error: { code: -1, message: fault.message } });
+          }
+          // Keyed on the APPROVE counter, not the read counter (the two
+          // diverge in the tokenless cells, where a click drives reads
+          // without an approve dispatch).
+          approveSeq += 1;
+          if (approveSeq === 1) return new Promise((resolve) => { resolveRound1 = resolve; });
+          const fault = new Error(`kubernaut_approve dispatched in an unexpected state (approveSeq=${approveSeq}) — the harness flow broke before this point`);
+          heldFaultRegistry.push(fault);
+          return Promise.resolve({ error: { code: -1, message: fault.message } });
+        }
         if (!options.approveError) throw new Error("Approve clicked without approveError configured — the flow-broken fallback would synthesize a -1 'unknown outcome' the cell can't observe");
         options.onApproveError?.();
         return Promise.resolve({ error: options.approveError });
@@ -2779,6 +2846,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       releaseHeldRead: () => {
         if (!releaseHeldRead) throw new Error("no held read — holdRefreshRead was never armed or the refresh never started");
         releaseHeldRead();
+      },
+      resolveRound1: (status: string) => {
+        if (!resolveRound1) throw new Error("prior-round kubernaut_approve was never dispatched — the harness flow broke before this point");
+        const resolve = resolveRound1;
+        resolveRound1 = undefined;
+        resolve({ result: { status } });
       },
     };
   }
@@ -2799,6 +2872,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-494-001: a different-RAR status-path read clears the prior RAR's rarUid — the new RAR's uid-carrying resolution stamps, never abstains", async () => {
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-b",
+      dtoUidForRead: () => "uid-b",
       artifactsByTurn: { 1: [{ name: "rar-a", rarUid: "uid-a", confidence: 0.9, confidenceLevel: "High", reason: "Prior RAR", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
     });
 
@@ -2810,8 +2884,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-b"));
 
     // B's own resolution arrives on the SSE wire carrying B's identity — it
-    // must stamp the (now uid-less) marker via the name-only fallback, not
-    // abstain on a stale uid-a.
+    // must stamp the marker (the CR#6 rewrite re-keyed it to uid-b — the
+    // read's own DTO uid) via the uid MATCH, not abstain on a stale uid-a.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-b", rarUid: "uid-b", decision: "Approved", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(2);
@@ -2820,21 +2894,23 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
   });
 
-  // The same-RAR status-path read cannot vouch for a wire-minted round
-  // identity: it clears the marker's rarUid (keeping the marker and any
-  // stamped resolution), so the NEXT round's own resolution falls to the
-  // name-only fallback instead of abstaining against a stale uid.
+  // The same-RAR status read carries the server's CURRENT round identity
+  // (R3): the owner-branch stamp OVERWRITES the marker's stale wire uid
+  // with the DTO's uid, so the NEXT round's own resolution stamps on the uid
+  // MATCH instead of abstaining against a stale uid. The retired clear-if-
+  // unchanged machinery is retired — the read IS the boundary fact.
   // Control objectives: AC-12, SOC2 CC6.1.
-  it("UT-CONSOLE-494-002: a same-name status-path read drops the marker's stale wire uid — the next round's resolution stamps, never abstains", async () => {
+  it("UT-CONSOLE-494-002: a same-name status-path read re-keys the marker's stale wire uid to the DTO's — the next round's resolution stamps, never abstains", async () => {
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-c",
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-c" : "uid-d"),
       artifactsByTurn: { 1: [{ name: "rar-c", rarUid: "uid-c", confidence: 0.9, confidenceLevel: "High", reason: "Prior arming", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
     });
 
     renderChat();
     await sendFromComposer("investigate");
-    // The FIRST same-name status read keeps the uid-c identity (no prior
-    // read snapshot and no epoch bump — nothing marks it stale yet).
+    // The FIRST same-name status read serves the SAME round (DTO uid-c) —
+    // the owner-branch stamp is a no-op against the artifact-minted uid-c.
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-c"));
 
@@ -2843,12 +2919,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // cleared at read 1 would stamp it through the name-only fallback.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-c", rarUid: "uid-0", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
-      await drainMicrotasks(2);
+      await drainMicrotasks(4);
     });
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
-    // A pre-stamped resolution SURVIVES the same-name read (the keep branch
-    // clears only the uid — transcript history is not lost).
+    // A pre-stamped resolution SURVIVES the same-name read (the owner-branch
+    // stamp touches only the uid — transcript history is not lost).
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-c", rarUid: "uid-c", decision: "Approved", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(2);
@@ -2865,12 +2941,18 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // The re-arm's read landing is UI-observable (its distinct reason)
     // BEFORE the identity-critical assertions run.
     await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    // The uid CHANGE is a re-arm: the owner-branch stamp CLEARS the prior
+    // round's resolution with the old uid (a resolution stamped under
+    // uid-c is not this round's history — and the fresh round's artifact
+    // is then an idempotent same-uid skip, so nothing else would clear
+    // it). Settle before the negative (cell 002's discipline).
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
     // The fresh round's SSE approval_request artifact arriving AFTER the
-    // status read ADOPTS its uid onto the uid-less marker (the resolution
-    // proves its own round — uid-c ≠ uid-d, so the stale pair dies with
-    // the adoption): exactly one marker, now carrying uid-d's identity.
+    // status read is a SAME-UID re-delivery (the read already re-keyed the
+    // marker to uid-d — the adoption step is obsolete): the dedup skips
+    // and exactly one marker remains.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request", { name: "rar-c", rarUid: "uid-d", confidence: 0.9, confidenceLevel: "High", reason: "Fresh round artifact after the status read", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
       await drainMicrotasks(2);
@@ -2879,7 +2961,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
     // The NEXT round's resolution stamps via the uid MATCH on the
-    // re-armed marker — the stale uid-c never blocked it.
+    // read-re-keyed marker — the stale uid-c never blocked it.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-c", rarUid: "uid-d", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(2);
@@ -2894,6 +2976,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-494-003: a current-round wire uid survives the same-name status read — a late prior-round resolution never disables the pending card", async () => {
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-e",
+      dtoUidForRead: () => "uid-2",
       artifactsByTurn: { 1: [
         { name: "rar-e", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Prior round", requiredBy: new Date(Date.now() + 300_000).toISOString() },
         { name: "rar-e", rarUid: "uid-2", confidence: 0.9, confidenceLevel: "High", reason: "Re-armed round", requiredBy: new Date(Date.now() + 300_000).toISOString() },
@@ -2923,6 +3006,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-494-004: a binding denial invalidates the stale marker uid — the current round's resolution stamps", async () => {
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-f",
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
       artifactsByTurn: { 2: [{ name: "rar-f", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Pre-recreate round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
       approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
     });
@@ -2968,6 +3052,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     const reMint: { fire?: () => void } = {};
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-g",
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
       artifactsByTurn: { 1: [{ name: "rar-g", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Pre-recreate round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
       approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
       onApproveError: () => reMint.fire?.(),
@@ -3006,14 +3091,18 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
   });
 
-  // A uid minted BEFORE the re-arm boundary is cleared even when the last
-  // read never recorded it: the boundary capture (every marker uid at the
-  // phase exit) widens the clear past the last-read snapshot, so a decided
-  // round's late resolution cannot leave the fresh card actionable.
+  // A uid minted BEFORE the re-arm boundary is REPLACED at the post-re-arm
+  // read (the DTO carries the fresh round's identity — the owner-
+  // branch overwrite; the boundary-capture machinery is retired), so a
+  // decided round's late resolution cannot leave the fresh card actionable
+  // on a stale uid.
   // Control objectives: AC-12, SOC2 CC6.1.
-  it("UT-CONSOLE-494-006: a pre-boundary minted uid is cleared at the post-re-arm read — the fresh round's resolution resolves the card", async () => {
+  it("UT-CONSOLE-494-006: a pre-boundary minted uid is replaced by the DTO's at the post-re-arm read — the fresh round's resolution resolves the card", async () => {
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-i",
+      // Read 1 is the legacy uid-less shape; the recreated round's read
+      // carries the fresh uid-2.
+      dtoUidForRead: (seq) => (seq === 1 ? undefined : "uid-2"),
       artifactsByTurn: { 1: [{ name: "rar-i", confidence: 0.9, confidenceLevel: "High", reason: "Legacy uid-less arming", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
     });
 
@@ -3036,12 +3125,13 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // DIFFERENT-uid resolution cannot stamp while it owns the marker.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-i", rarUid: "uid-9", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
-      await drainMicrotasks(2);
+      await drainMicrotasks(4);
     });
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
-    // The re-arm: the boundary captures uid-1; read 2 (UI-observable via
-    // its distinct reason) clears it before the resolution is sent.
+    // The re-arm: read 2 (UI-observable via its distinct reason) OVERWRITES
+    // the marker's stale uid-1 with the DTO's uid-2 before the resolution
+    // is sent.
     await act(async () => {
       h.phase("Executing");
       await Promise.resolve();
@@ -3052,8 +3142,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
 
-    // The decided round's resolution stamps via the name-only fallback —
-    // the card RESOLVES instead of staying actionable on a decided round.
+    // The decided round's resolution stamps on the uid MATCH — the card
+    // RESOLVES instead of staying actionable on a decided round.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-i", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
       await drainMicrotasks(4);
@@ -3069,6 +3159,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-494-007: the invalidation keys on the token's uid — a pre-dispatch re-mint survives, a late prior-round resolution abstains", async () => {
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-j",
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
       artifactsByTurn: { 1: [{ name: "rar-j", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Token round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
       approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
     });
@@ -3118,6 +3209,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-494-008: the invalidation precedes the refresh wait — a mid-await current-round resolution stamps", async () => {
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-k",
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
       artifactsByTurn: { 1: [{ name: "rar-k", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Token round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
       approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
       holdRefreshRead: true,
@@ -3160,15 +3252,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
   });
 
-  // The FALLBACK horn of the token-uid conflation, pinned as a conscious
-  // residual (DD R5): when the token's read observed NO uid (a uid-less or
-  // absent marker) and a fresh uid mints before dispatch, the fallback
-  // targets the minted uid — the denial cannot distinguish it from a stale
-  // one. The late prior-round resolution then stamps via the name-only
-  // fallback and the card resolves. The OPPOSITE horn (a genuinely stale
-  // mint MUST clear — UT-CONSOLE-494-004) is client-indistinguishable;
-  // causal separation closes with the DTO round-identity work tracked in
-  // the follow-up issue.
+  // The FALLBACK of the token-uid primary, pinned as the field-less backend
+  // degradation (R5 KEEPS the fallback — on a uid-ful DTO the primary
+  // is always present and this cell's shape is unreachable): when the
+  // token's read observed NO uid (a uid-less DTO) and a fresh uid mints
+  // before dispatch, the fallback targets the minted uid — the denial
+  // cannot distinguish it from a stale one. The late prior-round resolution
+  // then stamps via the name-only fallback and the card resolves. The
+  // OPPOSITE horn (a genuinely stale mint MUST clear — UT-CONSOLE-494-004)
+  // is client-indistinguishable ON THAT BACKEND CLASS; causal separation
+  // closed with the DTO round identity — this cell runs the
+  // uid-less DTO end-to-end to pin the degradation.
   // Control objectives: AC-12, SOC2 CC6.1.
   it("UT-CONSOLE-494-009: a uid-less token read falls back to the minted uid at the denial — the two-horn residual, pinned", async () => {
     const h = wireWireIdentityApprovalHarness({
@@ -3206,6 +3300,634 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Rejected"));
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // The binding-DENIAL branch's unbound arm: a dispatch with a token gets
+  // a reviewed-content denial; its refresh re-read lands TOKEN-LESS (the
+  // recreated round carries no binding) — the "unbound" spelling reaches
+  // the denial branch's own banner and the card is replaced with the
+  // re-read content.
+  it("UT-CONSOLE-495-008: a binding denial whose re-read lands tokenless renders the denial branch's unbound banner", async () => {
+    // The harness is wired for its mock side effects only (no accessor
+    // drives this cell — the assertions run against the rendered output).
+    wireWireIdentityApprovalHarness({
+      rarName: "rar-d",
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
+      tokenForRead: (seq) => (seq === 1 ? `v1:${"aa".repeat(32)}` : null),
+      approveError: { code: -32000, message: "reviewed content is stale: the approval request changed since it was reviewed" },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // The denial's refresh re-read lands token-less under the new uid: the
+    // denial branch's unbound banner renders (its own wording — not the
+    // missing-binding arm's "was sent" prefix) and the card shows the
+    // re-read content.
+    await waitFor(() => expect(screen.getByText(/No decision was recorded: the reviewed content changed since this request was read, and the re-read carried no reviewed-content binding\. Review the current card and decide again/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
+  });
+
+  // The mid-flight supersession guard (the review's Major): a held stale
+  // read must not overwrite a newer SSE-minted marker identity, and the
+  // delayed prior-round response must never stamp the fresh round. The
+  // read-sequence fence orders reads against reads only; this guard orders
+  // the landing against SSE events that landed during its flight.
+  it("UT-CONSOLE-495-010: a stale read returning after an SSE re-arm keeps the newer identity — the delayed response never stamps", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-f",
+      // Reads 1-2 predate the re-arm (uid-a); the post-re-arm replay read
+      // carries the CURRENT round's uid-b.
+      dtoUidForRead: (seq) => (seq <= 2 ? "uid-a" : "uid-b"),
+      holdApproveSuccess: true,
+      holdRefreshRead: true,
+      artifactsByTurn: { 1: [{ name: "rar-f", rarUid: "uid-a", confidence: 0.9, confidenceLevel: "High", reason: "Round A", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The round-A dispatch is HELD in flight; a same-round re-read starts
+    // and is HELD.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+
+    // The SSE re-arm lands MID-FLIGHT: the shared marker's identity
+    // becomes uid-b (a delete/recreate — the server round advanced).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-f", rarUid: "uid-b", confidence: 0.9, confidenceLevel: "High", reason: "Round B", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+
+    // The stale read returns (its serialized payload carries round A):
+    // the landing ABSTAINS — the marker keeps uid-b, the card keeps the
+    // re-arm state.
+    await act(async () => {
+      h.releaseHeldRead();
+      await drainMicrotasks(3);
+    });
+
+    // The delayed round-A response resolves: comparison (b) fails (the
+    // marker's uid-b vs the dispatch-time uid-a) — NO stamp, the latch
+    // releases, the fresh round stays decidable.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(4);
+    });
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+
+    // Control arm: the fresh round's OWN resolution stamps on the
+    // uid-b marker.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-f", rarUid: "uid-b", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+
+    // Recovery (the latch release, SAME-PHASE): the abstaining landing
+    // released the fetch latch, so a REPLAYED AwaitingApproval — a fresh
+    // status event with NO phase exit — starts a NEW read. The phase-exit
+    // effect clears the latch independently, so a phase cycle would prove
+    // nothing; only this shape pins that the ABSTAIN released it. The
+    // replay read carries the CURRENT round's uid (it started after the
+    // re-arm), so it lands cleanly.
+    const readsAfterStale = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => {
+      expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBeGreaterThan(readsAfterStale);
+    });
+  });
+
+  // The FIRST-PICKUP supersession (the review's follow-up Major): a read
+  // that starts BEFORE any marker exists (start uid undefined — UNKNOWN,
+  // not "no change") must still abstain when an SSE re-arm mints the
+  // marker mid-flight to a uid the read does not vouch for. Pre-fix, the
+  // defined-start requirement let the stale read overwrite the minted
+  // identity.
+  it("UT-CONSOLE-495-011: a first-pickup read starting before the marker abstains when an SSE re-arm lands mid-flight — the minted identity survives and the replay re-fetches", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-g",
+      // Read 1 predates the re-arm (uid-a — the held stale read); the
+      // post-re-arm replay read carries the CURRENT round's uid-b.
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-a" : "uid-b"),
+      holdRefreshRead: true,
+      holdReadFrom: 1,
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1 starts HELD — no marker exists (no artifacts on the turn).
+    await waitFor(() => {
+      expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBe(1);
+    });
+
+    // The SSE re-arm mints the marker MID-FLIGHT with uid-b.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-g", rarUid: "uid-b", confidence: 0.9, confidenceLevel: "High", reason: "Mid-flight mint", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-g"));
+
+    // The stale read returns (its serialized payload carries uid-a): the
+    // landing ABSTAINS — the marker keeps uid-b (a stale uid-a would make
+    // uid-b's resolution abstain and uid-a's stale decision stamp).
+    await act(async () => {
+      h.releaseHeldRead();
+      await drainMicrotasks(3);
+    });
+    await act(async () => { await drainMicrotasks(4); });
+
+    // uid-b's resolution STAMPS (the minted identity survived).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-g", rarUid: "uid-b", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+
+    // The stale uid-a resolution ABSTAINS against the uid-b marker (a
+    // pre-fix overwrite would have stamped uid-a's rejection).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-g", rarUid: "uid-a", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+
+    // The latch was released: a SAME-PHASE replay (fresh status event, no
+    // phase exit — the phase-exit effect clears the latch independently, so
+    // a phase cycle would prove nothing) starts a new read. The replay read
+    // carries the CURRENT round's uid (it started after the re-arm).
+    const readsAfterStale = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => {
+      expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBeGreaterThan(readsAfterStale);
+    });
+  });
+
+  // The missing-binding branch's PLAIN-FALSE arm (a transport-failure
+  // refresh — nothing landed, no writes): the could-not-be-read banner.
+  // The re-baselines moved its siblings to the "unbound" wording; this
+  // pins the arm that remains.
+  it("UT-CONSOLE-495-009: a transport-failure binding refresh renders the could-not-be-read banner", async () => {
+    // The harness is wired for its mock side effects only.
+    wireWireIdentityApprovalHarness({
+      rarName: "rar-e",
+      dtoUidForRead: () => "uid-1",
+      tokenForRead: () => null,
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // From here the refresh's re-read REJECTS (transport failure): the
+    // refresh returns plain false — nothing landed, no writes. Scoped to
+    // the READ tool; an erroneous kubernaut_approve dispatch would be
+    // swallowed by the component's catch, so the ZERO-DISPATCH assertion
+    // below is the loud pin.
+    mockCallMcpTool.mockImplementation(async (toolName: string) => {
+      if (toolName === "kubernaut_get_approval_request") throw new Error(`transport failure: ${toolName}`);
+      throw new Error(`unexpected tool dispatch in the transport-failure cell: ${toolName}`);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await drainMicrotasks(6);
+    });
+    await act(async () => { await drainMicrotasks(8); });
+    await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request could not be read\. Re-read the request before deciding/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(0);
+  });
+
+  // DTO-uid acceptance cells (DD docs/tests/495, G1/G2/G4/G7 + G6/G8 below).
+  // The prior-slice re-baselines above carry G3/G5 (GREEN-only pins — the
+  // useChat resolution guard and the proven-uid invalidation) and the
+  // mechanism windows they already exercise. Control objectives: AC-12,
+  // SOC2 CC6.1, ASVS V5.1 (boundary normalization).
+
+  // The DTO-uid harness: a thin specialization of the wire-identity
+  // harness above (the shared stream/status/read wiring lives THERE — the
+  // two cannot drift) — fixed name, per-read DTO uids, optional
+  // tokenless reads, and the HELD first approve (the latency window the
+  // guard cells drive).
+  function wireDtoUidHarness(options: {
+    dtoUidForRead: (readSeq: number) => string | undefined;
+    tokenForRead?: (readSeq: number) => string | null;
+    artifactsByTurn?: Record<number, Array<Record<string, unknown>>>;
+    /** Hold the first approve as an in-flight success (the latency-window
+     * guard cells); cells that never dispatch an approve leave it off. */
+    holdApproveSuccess?: boolean;
+  }) {
+    return wireWireIdentityApprovalHarness({
+      rarName: "rar-n",
+      dtoUidForRead: options.dtoUidForRead,
+      tokenForRead: options.tokenForRead,
+      artifactsByTurn: options.artifactsByTurn,
+      holdApproveSuccess: options.holdApproveSuccess,
+    });
+  }
+
+  // G4 — the prior slice's server-push residual closure: a fresh-round marker
+  // minted by the SSE path with NO read landing inside the dispatch's
+  // latency window. Pre-fix the unchanged-round response stamped it; post-
+  // fix comparison (b) — the current marker uid vs the dispatch-time marker
+  // uid — stops the stamp and releases the latch.
+  it("UT-CONSOLE-495-001: an SSE-minted fresh-round marker inside the dispatch window is never stamped by the stale response — the #494 server-push residual closes", async () => {
+    const h = wireDtoUidHarness({
+      dtoUidForRead: () => "uid-1",
+      holdApproveSuccess: true,
+      artifactsByTurn: { 1: [{ name: "rar-n", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Token round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The dispatch is HELD in flight (the fetch is latched: no
+    // re-read can land).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // The fresh round's artifact mints uid-2 onto the shared marker — NO
+    // read lands.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-n", rarUid: "uid-2", confidence: 0.9, confidenceLevel: "High", reason: "Server-push re-arm", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+
+    // Anchor the negative: the marker EXISTS and is owned by this RAR
+    // before the abstention is asserted (a mint-path regression would
+    // otherwise make the negative pass for the wrong reason).
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-n"));
+
+    // The stale success resolves: comparison (b) fails (current marker
+    // uid-2 vs the dispatch-time uid-1) — no stamp, the latch releases,
+    // the card stays decidable for the fresh round.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(4);
+    });
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
+
+    // Control arm (the guard is not over-broad): the CURRENT round's own
+    // resolution stamps on the uid-2 marker.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+  });
+
+  // G2 — the no-boundary-signal window: the marker's stale uid is minted by
+  // an SSE artifact AFTER the last re-arm boundary (a mint the retired
+  // boundary capture could never record), then a uid-ful read lands.
+  // Pre-fix the clear-if-unchanged logic never fired and the fresh round's
+  // resolution abstained; post-fix the owner-branch overwrite stamps the
+  // DTO uid and the resolution stamps.
+  it("UT-CONSOLE-495-002: a post-boundary SSE-minted uid is replaced by the read's DTO uid — the fresh round's resolution stamps, never abstains", async () => {
+    const h = wireDtoUidHarness({
+      dtoUidForRead: (seq) => (seq === 1 ? undefined : "uid-2"),
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1: the legacy uid-less shape — the marker is uid-less.
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The re-arm boundary passes; the fresh round's artifact mints uid-9
+    // AFTER the boundary (a mint the retired capture could never record).
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-n", rarUid: "uid-9", confidence: 0.9, confidenceLevel: "High", reason: "Post-boundary mint", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+    // Anchor the negative: the marker EXISTS and is owned by this RAR
+    // before the abstention is asserted (a regression in the mint path
+    // would otherwise make the negative pass for the wrong reason).
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-n"));
+    // The minted uid-9 is observable via the abstention it causes: a
+    // DIFFERENT-uid resolution cannot stamp while it owns the marker.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-0", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The read lands (DTO uid-2 — the server's current identity) and
+    // OVERWRITES the minted uid-9; the fresh round's resolution stamps.
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+  });
+
+  // G7 — the uid-keyed remount: a same-uid re-read updates content in place
+  // (the card's local decision-confirmation state survives); a uid CHANGE
+  // (a re-arm is a delete/recreate) remounts even on an identical token.
+  it("UT-CONSOLE-495-003: the card remounts on uid CHANGE, not on a same-uid re-read", async () => {
+    // The same-uid arm: type a decision reason, land a same-round
+    // replacement read, and confirm the input SURVIVES (no remount).
+    const h = wireRoundDiscriminatorHarness({ sameToken: true, fixedUid: "uid-1" });
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+
+    const reasonInput = await waitFor(() => screen.getByRole("textbox", { name: /reason/i }));
+    await act(async () => {
+      fireEvent.change(reasonInput, { target: { value: "looks safe to me" } });
+    });
+
+    h.holdNextReads();
+    await act(async () => {
+      h.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.resolveHeldRead();
+      await drainMicrotasks(3);
+    });
+    // Gate on the RENDERED read-2 content (a landing regression that
+    // suppressed the card write fails here), then the same-uid no-remount
+    // claim: the typed reason survives.
+    await waitFor(() => expect(screen.getByText(/Re-read round content/i)).toBeInTheDocument());
+    expect(screen.getByRole("textbox", { name: /reason/i })).toHaveValue("looks safe to me");
+
+    // The uid-change arm: a genuine re-arm (new uid) on the IDENTICAL token
+    // remounts — the typed reason is GONE (fresh instance).
+    cleanup();
+    const h2 = wireRoundDiscriminatorHarness({ sameToken: true });
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
+    const reasonInput2 = await waitFor(() => screen.getByRole("textbox", { name: /reason/i }));
+    await act(async () => {
+      fireEvent.change(reasonInput2, { target: { value: "prior round reason" } });
+    });
+    await act(async () => {
+      h2.statusOpts().onPhaseChange("Executing", {});
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h2.statusOpts().onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
+      await Promise.resolve();
+    });
+    // New uid → new key → REMOUNT: the typed reason is gone, replaced by
+    // the fresh instance's default ("Reviewed by " + the identity the
+    // auth context provides — "operator" in this harness). The read-2
+    // content gate above is the rendered-landing anchor; this reset is
+    // the remount discriminator.
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /reason/i })).toHaveValue("Reviewed by operator"));
+  });
+
+  // G8 — a TOKEN-LESS refresh still stamps the marker's uid (the stamp,
+  // ref-write, and freeze all precede the token check): the learned round
+  // identity survives without a binding, and the stale uid's resolution
+  // abstains against it. The "unbound" return spelling lets the
+  // missing-binding banner ABSORB the refresh's own ref write: the
+  // operator's click always gets feedback (the pre-unbound drift — a
+  // silent no-op when the token-less read observed a changed uid — is
+  // closed).
+  it("UT-CONSOLE-495-004: a tokenless refresh stamps the marker's uid — the stale round's resolution abstains, the fresh round's stamps", async () => {
+    const h = wireDtoUidHarness({
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
+      tokenForRead: () => null,
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1: tokenless card (the missing-binding surface), marker uid-1.
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+
+    // The decision takes the missing-binding path: its refresh re-reads
+    // the recreated round (tokenless, uid-2) — the stamp lands WITHOUT a
+    // binding, and the "unbound" baseline absorbs the refresh's own ref
+    // write so the banner FIRES (the operator gets feedback; the
+    // pre-unbound silent no-op is closed).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await drainMicrotasks(6);
+    });
+    await act(async () => { await drainMicrotasks(4); });
+    // Gate on the RENDERED read-2 content (the unbound landing replaced
+    // the card — the status path's token-less landing contract), not the
+    // mock's internal counter; then settle the full settlement chain
+    // before the banner assertion (the file's settle-before-negative
+    // discipline).
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+    await act(async () => { await drainMicrotasks(8); });
+    await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request was re-read but carried no binding/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    // The tokenless click dispatched ZERO approves (the missing-binding
+    // branch sends nothing).
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(0);
+
+    // The STALE round's resolution abstains against the stamped uid-2 —
+    // the tokenless stamp is the only thing that could have re-keyed the
+    // marker (pre-fix the refresh never touched it and the name-only
+    // fallback stamped).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The FRESH round's resolution stamps on the uid match.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+  });
+
+  // The mixed-emission abstain: a uid-LESS read landing between the
+  // token read and the response must NOT erase the last-known round
+  // identity (the ref write abstains, mirroring the marker stamp) — the
+  // current-round response still stamps. Pre-fix, the unconditional ref
+  // overwrite failed comparison (a) forever (a legitimate response never
+  // stamped).
+  it("UT-CONSOLE-495-006: a uid-less read between dispatch and response does not erase the round identity — the response still stamps", async () => {
+    const h = wireDtoUidHarness({
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : undefined),
+      holdApproveSuccess: true,
+      artifactsByTurn: { 1: [{ name: "rar-n", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Token round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The dispatch is HELD in flight (token-read uid-1).
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+
+    // A UID-LESS read of the SAME round lands mid-flight (the mixed-
+    // emission window): the ref write abstains — the last-known identity
+    // (uid-1) stands.
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    // Gate on the RENDERED read-2 content (the uid-less read still
+    // replaced the card), not the mock's internal counter.
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+
+    // The current-round response resolves: comparison (a) passes (the
+    // last-known uid, not an erased one) and the resolution STAMPS.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // The token-uid abstain: a token-ful but UID-LESS read must not erase
+  // the token association's last-known identity (the same rule the
+  // latest-read ref follows) — the decision made on that read's token
+  // still stamps. Pre-fix, the unconditional write left dispatchedUid
+  // undefined against the abstained ref and the response never stamped.
+  it("UT-CONSOLE-495-007: a uid-less token-ful read keeps the last-known identity — the decision still stamps", async () => {
+    const h = wireDtoUidHarness({
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : undefined),
+      holdApproveSuccess: true,
+      artifactsByTurn: { 1: [{ name: "rar-n", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Token round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // A UID-LESS but token-ful read lands (the mixed-emission window):
+    // the card and token refresh; the identity abstains (last-known
+    // uid-1 stands).
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+
+    // The decision on the fresh token dispatches and resolves: comparison
+    // (a) passes (the last-known uid, not an erased one) and the
+    // resolution STAMPS.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
+  });
+
+  // G6 — the field-less backend trade window: the DTO carries no uid, the
+  // re-arm boundary advanced, and the fresh round's SSE artifact was LOST
+  // in transit. The owner-branch abstention KEEPS the stale SSE-minted uid
+  // (the retired machinery would have cleared it at the boundary), so the
+  // fresh round's resolution abstains until a fresh artifact arrives —
+  // the deliberate trade the DD's residual row owns: SSE-identity
+  // protection between boundaries, at the cost of artifact-lost-at-
+  // boundary healing.
+  it("UT-CONSOLE-495-005: a uid-less DTO keeps the stale SSE uid across the boundary — the trade window, then the artifact self-heal", async () => {
+    const h = wireDtoUidHarness({
+      dtoUidForRead: () => undefined,
+      artifactsByTurn: { 1: [{ name: "rar-n", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Prior arming", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1 (uid-less DTO): the marker keeps the artifact's uid-1.
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The re-arm boundary passes; the fresh artifact is LOST — read 2
+    // lands uid-less and ABSTAINS (the stale uid-1 survives; the retired
+    // clear-if-unchanged machinery would have cleared it here).
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+
+    // The fresh round's resolution abstains against the stale uid-1 —
+    // the trade's cost, pinned (any change to this behavior surfaces).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The self-heal: the LATE fresh artifact re-keys the marker to uid-2
+    // (the overwrite branch), and a re-delivered resolution stamps.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-n", rarUid: "uid-2", confidence: 0.9, confidenceLevel: "High", reason: "Late fresh artifact", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+    expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
   });
 
   // A SAME-TOKEN re-arm — the card's
@@ -3263,9 +3985,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(h.decisionCalls()).toHaveLength(2));
     // Pin BOTH dispatches' wire shapes: in this same-token cell both rounds
-    // carry the identical v1 token — the ROUND MAP (not the wire shape)
-    // discriminates the rounds; these pins catch a wrong binding or
-    // decision value.
+    // carry the identical v1 token — the UID MAP (the DTO rarUid, not
+    // the wire shape) discriminates the rounds; these pins catch a wrong
+    // binding or decision value.
     expect(h.decisionCalls()[0][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
     expect(h.decisionCalls()[1][1]).toMatchObject({ rar_name: "rar-binding", decision: "Approved", review_token: `v1:${"aa".repeat(32)}` });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution")).toBeInTheDocument());
@@ -3297,8 +4019,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
 
     // The same-token re-arm: the fresh read lands AFTER the settle — the
-    // identical name:token key would have kept the old instance; the round
-    // in the key remounts it.
+    // identical name:token key would have kept the old instance; the uid
+    // segment in the key (a re-arm is a delete/recreate, so the DTO
+    // uid always changes) remounts it.
     await act(async () => {
       h.statusOpts().onPhaseChange("Executing", {});
       await Promise.resolve();
@@ -3396,19 +4119,20 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(resolutions[0].compareDocumentPosition(resolutions[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
-  // RESIDUAL PIN — the read-start ordering: a
-  // same-token replacement read STARTS before the click (its Pending
-  // snapshot predates the decision), LANDS during the request, and the
-  // confirmed success arrives LAST. The client cannot distinguish this
-  // same-round retry read from a genuine re-arm at landing time (the wire
-  // carries no instance identity — the wire-identity residual), so the round guard
-  // treats it as a new round: the stamp skips and the card stays decidable
-  // for an already-decided round until a fresh read lands. This pins the
-  // DD's re-land residual: protecting a potentially re-armed round is the
-  // safe direction; the server's record is authoritative.
-  it("UT-CONSOLE-475-009: a replacement read landing mid-request keeps the card decidable for the recorded round (pinned residual)", async () => {
+  // RESIDUAL CLOSED — the read-start ordering: a
+  // same-token, SAME-UID replacement read STARTS before the click (its
+  // Pending snapshot predates the decision), LANDS during the request, and
+  // the confirmed success arrives LAST. The DTO's uid proves this is the
+  // SAME round (a retry read, not a re-arm) — the prior-slice residual ("the
+  // client cannot distinguish them; the wire carries no instance identity")
+  // is closed: the stamp lands and the card resolves for the recorded
+  // round. The re-arm variant (a NEW uid mid-request) is UT-CONSOLE-475-001;
+  // the uid-change abstention family (495-001/002) carries this cell's
+  // discriminating negative cross-cell — the positive stamp here would pass
+  // under name-only degradation, pinned as such in the DD's cell notes.
+  it("UT-CONSOLE-475-009: a same-uid replacement read landing mid-request resolves the card for the recorded round (residual closed by the DTO identity)", async () => {
     // Control objectives: AC-12 (documented residual shape), SOC2 CC6.1.
-    const h = wireRoundDiscriminatorHarness({ sameToken: true });
+    const h = wireRoundDiscriminatorHarness({ sameToken: true, fixedUid: "uid-1" });
     renderChat();
     await sendFromComposer("investigate");
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
@@ -3436,56 +4160,57 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     // The held read LANDS during the request: its snapshot predates the
-    // server's recording, so it reports Pending; the round bumps and the
-    // card remounts (fresh latch, fresh countdown). Both buttons stay
-    // disabled while the prior-round dispatch is in flight — the owner's
-    // duplicate-dispatch guard, correct behavior in this ordering.
+    // server's recording, so it reports Pending; SAME uid → SAME round (the
+    // key is unchanged, the card keeps its latch/countdown). Both buttons
+    // stay disabled while the prior-round dispatch is in flight — the
+    // owner's duplicate-dispatch guard, correct behavior in this ordering.
     await act(async () => {
       h.resolveHeldRead();
       await Promise.resolve();
       await Promise.resolve();
     });
-    // PIN the mid-flight disabled state the comment above claims: the
-    // remounted fresh-round card has a FRESH latch (and a fresh countdown), so
-    // this disabled state is decisionPending (R18-4, container-held) — the
+    // Anchor the landing on the rendered read-2 content (the same-round
+    // re-read's own text — not the mock counter).
+    await waitFor(() => expect(screen.getByText(/Re-read round content/i)).toBeInTheDocument());
+    // PIN the mid-flight disabled state the comment above claims: this
+    // disabled state is decisionPending (R18-4, container-held) — the
     // owner's duplicate-dispatch guard, not the card-local `submitted`.
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
 
-    // The confirmed success arrives LAST: the round guard sees the fresh
-    // round and
-    // skips the stamp — the resolution never reaches the marker, the guard
-    // settles, and the card is decidable for the recorded round (the
-    // accepted residual; a fresh read or the server's binding check
-    // governs the next dispatch).
+    // The confirmed success arrives LAST: the uid guard PROVES the round is
+    // unchanged (the replacement read carried the same uid-1) — the stamp
+    // LANDS, the resolution reaches the marker, and the card resolves for
+    // the recorded round (the prior-slice residual, closed by the DTO
+    // identity).
     await act(async () => {
       h.resolveRound1("approved");
       await drainMicrotasks(3);
     });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
-    await waitFor(() => expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled());
-    // Settle before the negative (cell 002's discipline): the resolution
-    // must never reach the marker even after the full handler chain drains.
-    await act(async () => { await drainMicrotasks(4); });
-    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
   // RESIDUAL PIN (fixture-building charter
-  // pass, Dec 27 2026; owner-dispositioned). The DISTINCT-MARKER variant
-  // of the deferred-updater window: cell 003's later-turn re-armed-round marker
-  // COMBINED with cell 004's held-read freeze landing inside the stamp's
-  // deferred window. The DD previously claimed this shape is "covered by
-  // the same updater re-derivation (one code path)" — EMPIRICALLY FALSE.
+  // pass, Dec 27 2026; owner-dispositioned; re-keyed). The
+  // DISTINCT-MARKER variant of the deferred-updater window: cell 003's
+  // later-turn re-armed-round marker COMBINED with cell 004's held-read
+  // freeze landing inside the stamp's deferred window. The DD previously
+  // claimed this shape is "covered by the same updater re-derivation (one
+  // code path)" — EMPIRICALLY FALSE.
   //
   // MECHANISM: at stamp-updater run time the fresh-round marker has NOT been
   // minted yet (the read's mint is itself a DEFERRED updater queued BEHIND
   // the stamp), so the transcript still shows the prior-round marker as the
-  // newest matching marker and the guard takes the "captured marker is
-  // still newest" SKIP branch — the prior round's OWN marker never receives its
-  // resolution. The skip branch is LOAD-BEARING for the same-turn case
+  // newest matching marker and the stale branch takes the "captured marker is
+  // still newest" SKIP — the prior round's OWN marker never receives its
+  // resolution. (The uid guard's comparison (a) fails in the updater —
+  // the outcome is unchanged, but by the QUEUE ORDER, not by guard pass —
+  // this header pins that the skip survives the re-keying.) The skip branch
+  // is LOAD-BEARING for the same-turn case
   // (stamping there would resolve the shared marker AFTER the fresh read
   // froze it unstamped — re-firing the approval-round defect), so this
-  // interleaving is an ACCEPTED RESIDUAL (the DD's "distinct-marker
+  // interleaving is an ACCEPTED RESIDUAL (the "distinct-marker
   // deferred window" row): the prior round's transcript RECORD is
   // timing-dependent; the server-side record is authoritative. These
   // assertions PIN the residual behavior so any change to it surfaces.
@@ -3548,8 +4273,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
   // Payload for the notice-guard cells: per-round REASON text (the
   // observable that distinguishes the cards) and an OPTIONAL token
-  // (absent = the tokenless replacement read).
-  const noticeGuardRead = (reason: string, reviewToken?: string): McpResult => ({
+  // (absent = the tokenless replacement read). The DTO uid rides the
+  // read (the round identity the notice baselines key on).
+  const noticeGuardRead = (reason: string, reviewToken?: string, rarUid?: string): McpResult => ({
     result: {
       content: [{ type: "text", text: JSON.stringify({
         metadata: { name: "kubernaut-system/rar-binding", namespace: "kubernaut-system" },
@@ -3559,6 +4285,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
           reason,
           requiredBy: new Date(Date.now() + 300_000).toISOString(),
           ...(reviewToken ? { review_token: reviewToken } : {}),
+          ...(rarUid ? { rar_uid: rarUid } : {}),
         },
       }) }],
     },
@@ -3627,12 +4354,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     let heldApprove: ((v: McpResult) => void) | undefined;
     const h = wireNoticeGuardHarness(
       [
-        () => Promise.resolve(noticeGuardRead("First round", `v1:${"aa".repeat(32)}`)),
-        () => Promise.resolve(noticeGuardRead("Second round", `v2:${"bb".repeat(32)}`)),
-        // The denial branch's own refresh: transport failure, no bump.
+        () => Promise.resolve(noticeGuardRead("First round", `v1:${"aa".repeat(32)}`, "uid-1")),
+        () => Promise.resolve(noticeGuardRead("Second round", `v2:${"bb".repeat(32)}`, "uid-2")),
+        // The denial branch's own refresh: transport failure, no landing.
         () => Promise.reject(new Error("refresh transport failed")),
         // The re-decision's missing-binding refresh: lands with a fresh token.
-        () => Promise.resolve(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`)),
+        () => Promise.resolve(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`, "uid-3")),
       ],
       [
         // The first decision's response is held so the re-arm lands
@@ -3740,13 +4467,13 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Control objectives: AC-12, SOC2 CC6.1.
     const heldReads: Array<(v: McpResult) => void> = [];
     const h = wireNoticeGuardHarness([
-      () => Promise.resolve(noticeGuardRead("First round", `v1:${"aa".repeat(32)}`)),
+      () => Promise.resolve(noticeGuardRead("First round", `v1:${"aa".repeat(32)}`, "uid-1")),
       // The first re-arm's replacement read carries NO token.
-      () => Promise.resolve(noticeGuardRead("Second round")),
+      () => Promise.resolve(noticeGuardRead("Second round", undefined, "uid-2")),
       // The missing-binding refresh — HELD, then superseded.
       () => new Promise<McpResult>((resolve) => { heldReads.push(resolve); }),
       // The second re-arm's status read (started later, lands first).
-      () => Promise.resolve(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`)),
+      () => Promise.resolve(noticeGuardRead("Third round", `v3:${"cc".repeat(32)}`, "uid-3")),
     ]);
     renderChat();
     await sendFromComposer("investigate");
@@ -4023,15 +4750,28 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // The read's own record renders for every DECIDED wire
   // value. Cancelled is a terminal RAR decision on the server's CRD
   // contract, so it maps onto the resolution view like
-  // Approved/Rejected/Expired; the camelCase `decidedBy` spelling maps like
-  // every sibling field (AU-3 attribution).
+  // Approved/Rejected/Expired; the DTO's canonical snake `decided_by`
+  // spelling maps the attribution (AU-3; the dual-read collapse removed the
+  // camel spelling — its mapper-level abstain is pinned by
+  // UT-CONSOLE-473-017, its END-TO-END abstain by UT-CONSOLE-406-056).
   it.each([
     {
       cell: "UT-CONSOLE-406-051",
-      summary: "a camelCase decidedBy payload maps the read's attribution",
+      summary: "a snake_case decided_by payload maps the read's attribution",
+      decision: "Approved",
+      decidedByFields: { decided_by: "reviewer@acme.com" },
+      expected: "Approved by reviewer@acme.com",
+    },
+    {
+      // The camel spelling no longer maps (the dual read is gone): the
+      // card renders the decision with NO attribution — a regression that
+      // re-adds the camel read renders "Approved by reviewer@acme.com"
+      // and fails here.
+      cell: "UT-CONSOLE-406-056",
+      summary: "a camelCase decidedBy payload abstains — the dual read is gone (end-to-end)",
       decision: "Approved",
       decidedByFields: { decidedBy: "reviewer@acme.com" },
-      expected: "Approved by reviewer@acme.com",
+      expected: "Approved",
     },
     {
       cell: "UT-CONSOLE-406-052",
