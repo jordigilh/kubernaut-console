@@ -23,7 +23,12 @@ echo ""
 # that moves the number (as #397's re-anchor does). Every bump needs its
 # measured delta and rationale in the commit message; never move the line to
 # silence a failing build without that record.
-BUDGET_KB=162
+# #503: the untrusted-wire abstain gates (parseDuration's crash-class guard,
+# toWorkflowOption/toRcaData/textPartsToString shared normalizers, the
+# verification-step membership gates, the WorkflowCards latch guards)
+# measured 162.2 KB gzip on CI — legitimate validation growth the slice's
+# review loop demanded, re-anchored to 163 with this delta receipt.
+BUDGET_KB=163
 PASS=0
 FAIL=0
 
