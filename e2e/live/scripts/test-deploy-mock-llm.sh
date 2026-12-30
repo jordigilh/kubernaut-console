@@ -219,11 +219,15 @@ assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 # Every signal-driven selector is scoped to the autonomous RCA moment and every
 # keyword-driven selector af-gated — either losing its gate can steal KA requests.
 # The sweep is property-keyed on signal_patterns/keywords, the discriminator
-# fields the current emitters set; a selector carrying NEITHER property (e.g. a
-# future emitter matching on tool_call shape alone) falls outside this sweep.
+# fields the current emitters set; a selector carrying NEITHER property is a
+# loud failure below (it would fall outside the caller/phase sweep).
 # The call-site-specific fields stay name-pinned: sig/mem/cl below (pattern,
 # action_type, tool_call) — the shared emitter's payload shape is pinned via sig.
 for sel_name, sel in by.items():
+    assert "signal_patterns" in sel or "keywords" in sel, (
+        f"{sel_name}: selector carries neither discriminator; it would fall "
+        "outside the caller/phase sweep (#514)"
+    )
     if "signal_patterns" in sel:
         assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
     if "keywords" in sel:
