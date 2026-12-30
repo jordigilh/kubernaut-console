@@ -6953,7 +6953,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
   it("UT-CONSOLE-497-001: truthy non-string statusMetadata fields abstain from the investigation-context bar", async () => {
     wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {
+      opts.onPhaseChange("Analyzing", {
         alert_name: { bad: 1 }, namespace: { bad: 1 },
         target: { bad: 1 }, cluster_id: { bad: 1 },
       });
@@ -6983,7 +6983,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     // fallback spelling, which renders. Only the real convention passes.
     wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {
+      opts.onPhaseChange("Analyzing", {
         alert_name: "", signal_name: "HighMemoryUsage",
         namespace: "", target_namespace: "staging",
         target: "", resource: "Deployment/api",
@@ -7006,7 +7006,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
   it("UT-CONSOLE-497-007: valid statusMetadata strings render the investigation-context bar fields verbatim", async () => {
     wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {
+      opts.onPhaseChange("Analyzing", {
         alert_name: "KubePodCrashLooping", namespace: "demo",
         target: "Pod/my-pod", cluster_id: "cluster-1",
       });
@@ -7026,7 +7026,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
   it("UT-CONSOLE-497-007b: the secondary fallback branches render when only the alternate spellings are present", async () => {
     wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {
+      opts.onPhaseChange("Analyzing", {
         signal_name: "HighMemoryUsage", target_namespace: "staging", resource: "Deployment/api",
       });
     });
