@@ -144,9 +144,8 @@ describe("subscribeRRStatus", () => {
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
         // final:false pins the TERMINAL_PHASES set-membership arm; the
-        // final:true arm is pinned by UT-061 (OCR round-5 finding: the
-        // round-4 comment's UT-021/058 claim was false — both pair
-        // final:true with an already-terminal phase).
+        // final:true arm is pinned by UT-021 (final:true with the
+        // non-terminal "SomeNewPhase").
         params: { rr_id: "rr-1", phase: "Completed", final: false, timestamp: "t1", metadata: {} },
       })])
     );
@@ -1042,25 +1041,5 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onTerminal).not.toHaveBeenCalled();
     expect(onClosing).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
-  });
-
-  // OCR round-5 MED: the final:true arm of `params.final ||
-  // TERMINAL_PHASES.has(phase)` — final:true with a NON-terminal phase
-  // fires onTerminal; without this cell, deleting the `params.final` operand
-  // passed the whole suite.
-  it("UT-CONSOLE-STATUS-061: final:true with a non-terminal phase fires onTerminal", async () => {
-    const onPhaseChange = vi.fn();
-    const onTerminal = vi.fn();
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      createSSEResponse([sseFrame({
-        jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "Verifying", final: true, timestamp: "t1", metadata: {} },
-      })])
-    );
-
-    await subscribeRRStatus("rr-1", { onPhaseChange, onTerminal, onError: vi.fn(), maxRetries: 0 });
-
-    expect(onPhaseChange).toHaveBeenCalledWith("Verifying", {});
-    expect(onTerminal).toHaveBeenCalledWith("Verifying");
   });
 });

@@ -317,9 +317,9 @@ test.describe("Standalone Mode E2E", () => {
       // client's narrowing guard skips non-conforming frames), and the
       // phases are CRD-vocabulary names (Investigating is not).
       const sseFrames = [
-        `data: ${JSON.stringify({ jsonrpc: "2.0", method: "status/update", params: { rr_id: rrId, phase: "Analyzing", timestamp: "t1", final: false, metadata: {} } })}\n\n`,
-        `data: ${JSON.stringify({ jsonrpc: "2.0", method: "status/update", params: { rr_id: rrId, phase: "Executing", timestamp: "t2", final: false, metadata: { workflow_id: "git-revert-v2" } } })}\n\n`,
-        `data: ${JSON.stringify({ jsonrpc: "2.0", method: "status/update", params: { rr_id: rrId, phase: "Verifying", timestamp: "t3", final: false, metadata: { ea_phase: "Stabilizing" } } })}\n\n`,
+        `data: ${JSON.stringify({ jsonrpc: "2.0", method: "status/update", params: { rr_id: rrId, phase: "Analyzing", timestamp: "2026-12-30T15:00:00Z", final: false, metadata: {} } })}\n\n`,
+        `data: ${JSON.stringify({ jsonrpc: "2.0", method: "status/update", params: { rr_id: rrId, phase: "Executing", timestamp: "2026-12-30T15:00:01Z", final: false, metadata: { workflow_id: "git-revert-v2" } } })}\n\n`,
+        `data: ${JSON.stringify({ jsonrpc: "2.0", method: "status/update", params: { rr_id: rrId, phase: "Verifying", timestamp: "2026-12-30T15:00:02Z", final: false, metadata: { ea_phase: "Stabilizing" } } })}\n\n`,
       ];
 
       await route.fulfill({

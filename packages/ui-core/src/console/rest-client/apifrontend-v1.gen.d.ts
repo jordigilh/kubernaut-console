@@ -14,7 +14,7 @@
  *    permits the combination. Runtime enforcement lives in
  *    investigations-read.ts: a withheld outcome carrying workspace data
  *    fails closed as unavailable (AC-6).
- * 2. BackendIncarnationConditional429 (yaml lines 2035-2037): the schema
+ * 2. BackendIncarnationConditional429 (yaml lines 2036-2038): the schema
  *    marks X-Kubernaut-Backend-Incarnation `required: false` (a
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
@@ -48,13 +48,14 @@
  * 7.13 and introduce NO new over-statement — they use only constructs the
  * existing contract already exercises (enum, const — emitted as literal
  * types, e.g. source: "workflow-execution-history" — additionalProperties:
- * false, format, pattern, length bounds). The two records above remain the
- * complete list; their yaml line citations were re-anchored to the new spec.
+ * false, format, pattern, length bounds). The records then listed (1-2)
+ * remained the complete list at that pin; their yaml line citations were
+ * re-anchored to the new spec.
  * Re-audit note (issue #386, pin 44c62c813, 2026-12-19): the delta vs the
  * previous pin is DESCRIPTION-ONLY (77 lines inside description blocks —
  * observed_at envelope wording and the #2842 row-qualified effectiveness
- * semantics); no schema, example, or response-shape change, so the two
- * records above remain the complete list; their line citations were
+ * semantics); no schema, example, or response-shape change, so the records
+ * then listed (1-2) still stood at that pin; their line citations were
  * re-anchored once more.
  * Re-audit note (issue #509, pin 51e97aaf, 2026-12-30): the delta vs the
  * previous pin adds the six Status* schemas (the ratified /a2a/status SSE
@@ -72,7 +73,7 @@
  * over-statements are minted by this very delta and recorded above:
  * record 3 (the postA2AStatus SSE body sequence) and record 4
  * (StatusSubscribeRequest.id precision); their yaml line citations were
- * re-anchored along with the existing records' (3448-3449, 2035-2037).
+ * re-anchored along with the existing records' (3448-3449, 2036-2038).
  * Reassessment of the records is AUTOMATED (issue #317): oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift

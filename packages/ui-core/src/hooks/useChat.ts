@@ -1161,9 +1161,11 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           );
         }
         if (event.metadata.phase) {
-          // Investigating retained per the #509 plan receipt (both maps keep
-          // the display key; not a CRD phase, carried by chat-stream
-          // metadata fixtures, caught equally by the fallback below).
+          // Investigating is kept for vocabulary parity with ChatContainer's
+          // PHASE_MAP (which has no fallback and needs the key); here it is
+          // redundant — the `?? "investigation"` fallback below maps an
+          // absent key identically. Not a CRD phase; the backend never
+          // emits it.
           const phaseMap: Record<string, ChatMessage["phase"]> = {
             Pending: "investigation",
             Processing: "investigation",

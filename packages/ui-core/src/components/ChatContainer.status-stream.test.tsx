@@ -128,8 +128,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // #509: PHASE_MAP's new Cancelling entry — the CRD's in-flight
   // cancellation phase maps to the remediation banner (label "Executing"),
   // never a terminal stage. Near-miss pair with Cancelled → complete,
-  // pinned by the IT-CONSOLE-BANNER-007 sibling below.
-  it("IT-CONSOLE-BANNER-005: a Cancelling phase maps to the remediation banner, never a terminal one", async () => {
+  // pinned by the IT-CONSOLE-BANNER-012 sibling below.
+  it("IT-CONSOLE-BANNER-010: a Cancelling phase maps to the remediation banner, never a terminal one", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
@@ -163,7 +163,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // so the status lane is the ONLY source of the investigation state (a
   // fixture carrying phase "Investigating" would let both lanes satisfy
   // the assertion).
-  it("IT-CONSOLE-BANNER-006: the retained Investigating display key still maps to the investigation banner", async () => {
+  it("IT-CONSOLE-BANNER-011: the retained Investigating display key still maps to the investigation banner", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
@@ -199,8 +199,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
   // #509: the terminal half of the near-miss pair — Cancelled (terminal)
   // maps to the complete banner on the STATUS lane, complementing
-  // IT-CONSOLE-BANNER-005's Cancelling (in-flight) → remediation.
-  it("IT-CONSOLE-BANNER-007: a Cancelled phase maps to the complete banner on the status lane", async () => {
+  // IT-CONSOLE-BANNER-010's Cancelling (in-flight) → remediation.
+  it("IT-CONSOLE-BANNER-012: a Cancelled phase maps to the complete banner on the status lane", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
@@ -1163,7 +1163,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.queryByText(/Investigating/)).not.toBeInTheDocument();
   });
 
-  it("IT-CONSOLE-BANNER-005: stale Investigating status does not regress banner after workflow execution", async () => {
+  it("IT-CONSOLE-BANNER-005: stale status does not regress banner after workflow execution", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
