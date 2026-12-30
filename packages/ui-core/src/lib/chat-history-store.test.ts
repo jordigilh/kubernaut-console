@@ -4138,7 +4138,7 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
 
   it("UT-CONSOLE-510-002: a keyless-only read-side eviction never marks — and a wrong-typed stored marker counts as absent for both fields", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    const keyless = Array.from({ length: 201 }, (_, i) => message({ id: `rc-kl-${i}`, timestamp: i + 1 }));
+    const keyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 1 }, (_, i) => message({ id: `rc-kl-${i}`, timestamp: i + 1 }));
     seedLegacySnapshot(keyless);
     const restored = store.load();
     expect(restored).not.toBeNull();
@@ -4156,11 +4156,16 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
 
   it("UT-CONSOLE-510-003: a stored marker survives a keyless-only read-side trim (the OR never loses the stored value)", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    const keyless = Array.from({ length: 201 }, (_, i) => message({ id: `rc-so-${i}`, timestamp: i + 1 }));
+    const keyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 1 }, (_, i) => message({ id: `rc-so-${i}`, timestamp: i + 1 }));
     seedLegacySnapshot(keyless, { historyIncomplete: true });
     const restored = store.load();
     expect(restored).not.toBeNull();
     expect(restored!.historyIncomplete).toBe(true);
+    // The trim RAN (the over-cap window was cut to cap) and dropped only
+    // keyless messages — the stored marker survived it, not the absence of
+    // a trim.
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages.some((m) => m.id === "rc-so-0")).toBe(false);
     // The seed field sees the stored true too — projected and stored agree
     // here, so the hook's omit-carry semantics are unchanged.
     expect(restored!.storedHistoryIncomplete).toBe(true);
@@ -4168,11 +4173,11 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
 
   it("UT-CONSOLE-510-004: the anchor exemption holds on the read side — a cap+1 whose only keyed pair is the floor anchor never marks", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    // 201 messages with ONE complete pair at the OLDEST position: the pair is
+    // Cap+1 messages with ONE complete pair at the OLDEST position: the pair is
     // the floor anchor, exempt from both sweeps — the trim drops keyless
     // only, so no keyed loss, no marker (CC6.1: no false incomplete note).
     const keyedAnchor = message({ id: "rc-a1", timestamp: 1, serverMessageId: "mid-rc-a1", serverTime: "2026-12-21T09:00:00Z" });
-    const keyless = Array.from({ length: 200 }, (_, i) => message({ id: `rc-ak-${i}`, timestamp: 10 + i }));
+    const keyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => message({ id: `rc-ak-${i}`, timestamp: 10 + i }));
     seedLegacySnapshot([keyedAnchor, ...keyless]);
     const restored = store.load();
     expect(restored).not.toBeNull();
@@ -4201,12 +4206,15 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(raw005.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES + 1);
   });
 
-  it("UT-CONSOLE-510-007: an EXACTLY-at-cap snapshot never marks — the read-side `>` guard's boundary (an off-by-one would trim at cap)", () => {
+  it("UT-CONSOLE-510-007: an EXACTLY-at-cap snapshot never marks — the boundary is guarded twice, so the observable behavior is pinned", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed: the trim's `<= cap`
-    // early return means no eviction, no marker (CC6.1: no false
-    // incomplete note) — the exact mirror of UT-CONSOLE-493-005's save-side
-    // boundary. A `>=` off-by-one in the guard would trim here and fire.
+    // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed: the projection's `>`
+    // guard skips the trim AND trimToCountCap's own `<= cap` early return
+    // would skip it too — the at-cap window restores untrimmed and
+    // unmarked (CC6.1: no false incomplete note). The second layer means
+    // an off-by-one in the projection guard alone is unobservable here;
+    // this cell pins the boundary BEHAVIOR, and UT-CONSOLE-493-005 pins
+    // the save-side twin.
     const pairs = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => message({
       id: `rc-b-${i}`, timestamp: i + 1, serverMessageId: `mid-rc-b-${i}`,
       serverTime: `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,

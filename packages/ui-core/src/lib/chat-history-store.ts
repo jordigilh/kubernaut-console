@@ -1706,8 +1706,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     : [];
   // #510: the pre-OR stored marker, computed once — the projected marker's
   // first arm and the hook's race-free seed (storedHistoryIncomplete) share
-  // it (gate round: the inline double evaluation read as an unparenthesized
-  // `a || b ? c : d`).
+  // it; parenthesized so the OR-then-ternary reads unambiguously.
   const storedMarker = snapshot.historyIncomplete === true;
   return {
     conversationId: snapshot.conversationId,

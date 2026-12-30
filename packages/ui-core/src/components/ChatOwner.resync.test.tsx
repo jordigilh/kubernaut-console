@@ -137,8 +137,7 @@ async function seedCappedTailScenarioPreChange(originalsCount: number, tailLengt
 /** #510 fixture discipline: hand-push a stamped message onto an AT-CAP
  * snapshot without crossing the read-side cap — an over-cap push trips the
  * #510 read-side trim marker and masks the cell's own convert
- * discriminator. Asserts the cap premise (ensemble finding: nothing checked
- * the snapshot was exactly at cap before the push). */
+ * discriminator. The at-cap premise is asserted, not assumed. */
 function appendStampAtCap(storage: Storage, key: string, stamp: Record<string, unknown>): void {
   const raw = JSON.parse(String(storage.getItem(key))) as { messages: unknown[] };
   expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
