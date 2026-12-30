@@ -1044,8 +1044,8 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
 
   // ─── #510: the read-side keyed-loss marker through the hook's seed. ──
 
-  /** Seeds the legacy-loss shape both #510 hook cells share: a 201-message
-   * raw snapshot (save() can never write one — #493 pre-trims) with TWO
+  /** Seeds the legacy-loss shape the #510 hook cells share: a cap+1 raw
+   * snapshot (save() can never write one — #493 pre-trims) with TWO
    * complete pairs ascending, so the read-side trim buries the oldest pair
    * and the projection marks the restored view (UT-CONSOLE-510-001's seam).
    * AU-2/AU-3: the trimmed window must never render as complete history. */
@@ -1058,7 +1058,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
       messages: [
         { id: `${prefix}-oldest`, role: "agent" as const, text: "t", timestamp: 1, serverMessageId: `mid-${prefix}-oldest`, serverTime: "2026-12-21T09:00:00Z" },
         { id: `${prefix}-anchor`, role: "agent" as const, text: "t", timestamp: 2, serverMessageId: `mid-${prefix}-anchor`, serverTime: "2026-12-21T11:00:00Z" },
-        ...Array.from({ length: 199 }, (_, i) => ({ id: `${prefix}-k-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i })),
+        ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 1 }, (_, i) => ({ id: `${prefix}-k-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i })),
       ],
       draft: "", phase: null, interruptedAtSave: false,
       stitchingProvenance: "bridge",
@@ -1074,10 +1074,10 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     const { storage, keys, store, restored } = await seedLegacyLossSnapshot("rd");
     const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
+    // One act flush suffices: the mount persist effect is synchronous
+    // store.save inside a passive effect act flushes (the 069 setTimeout
+    // precedent covers the post-sendMessage ASYNC stream, not mount saves).
     await act(async () => {});
-    // The 069 settle pattern: the persist save's flush is not guaranteed
-    // within one empty act in all environments — settle before reading bytes.
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     expect(result.current.historyIncomplete).toBe(true); // the live mount renders the note
 
     // The mount's persist save: the ref (restored true) is dirty against the
@@ -1091,17 +1091,24 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect((raw.messages as Array<{ id: string }>).some((m) => m.id === "rd-oldest")).toBe(false);
   });
 
-  it("UT-CONSOLE-CHAT-071 (#510): an AUTOMATIC rotation's successor save carries the read-side marker — the dirty branch of automaticGapInputs, never the marker-less carry", async () => {
+  it("UT-CONSOLE-CHAT-071 (#510): an AUTOMATIC rotation's successor save carries the read-side marker — the dirty branch of automaticGapInputs, never the carry", async () => {
     // Same legacy-loss shape as 070: the restored view carries the marker
-    // while the raw bytes do not, so the seed (the store's gap state) is
-    // dirty against the ref. AU-2/AU-3: pre-fix the rotation's
+    // while the raw bytes do not, so the seed (the load-time stored value)
+    // is dirty against the ref. AU-2/AU-3: pre-fix the rotation's
     // automaticGapInputs took the carried branch (the marker-less raw
     // value) and the marker was silently dropped through the rotation.
-    const { storage, store, restored } = await seedLegacyLossSnapshot("rr");
+    const { storage, keys: keysA, store, restored } = await seedLegacyLossSnapshot("rr");
     const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
     await act(async () => {});
     expect(result.current.historyIncomplete).toBe(true);
+    // Branch isolation (ensemble 4/4): the mount save has already
+    // persisted true into drawer A, so the carry would ALSO pass true —
+    // clear the marker from A's bytes first; the carry now reads false, so
+    // a true successor proves the DIRTY branch (the ref) won.
+    const clearedA = JSON.parse(String(storage.getItem(keysA.snapshot))) as Record<string, unknown>;
+    delete clearedA.historyIncomplete;
+    storage.setItem(keysA.snapshot, JSON.stringify(clearedA));
 
     // The automatic rotation (resetContext): the successor save's
     // automaticGapInputs takes the DIRTY branch (ref !== seed) and passes
@@ -1118,7 +1125,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     gating = true;
     await act(async () => { derivationGates[0](keysB); });
     const successorRaw = JSON.parse(String(storage.getItem(keysB.snapshot))) as Record<string, unknown>;
-    expect(successorRaw.historyIncomplete).toBe(true); // the read-side marker survived the rotation
+    expect(successorRaw.historyIncomplete).toBe(true); // the read-side marker survived the rotation via the ref, not the carry
     expect((successorRaw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
 
@@ -1151,8 +1158,8 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
 
     const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
+    // One act flush suffices (same mount-effect reasoning as 070).
     await act(async () => {});
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     expect(result.current.historyIncomplete).toBe(false); // this tab's own view is marker-free
 
     // This tab's mount save OMITTED (ref == seed, both from the load-time

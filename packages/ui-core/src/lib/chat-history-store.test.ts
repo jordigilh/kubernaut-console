@@ -4119,7 +4119,7 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(restored!.messages.some((m) => m.id === "rc-anchor")).toBe(true);
     expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     // Presentation-only: load() wrote nothing — the legacy bytes keep their
-    // (absent) marker; persistence is the hook seed's job (UT-510-006).
+    // (absent) marker; persistence is the hook seed's job (UT-CONSOLE-CHAT-070).
     expect(readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!).historyIncomplete).toBeUndefined();
     expect(readRawSnapshot<{ messages: unknown[] }>(storage, keys!).messages.length).toBe(201);
   });
@@ -4173,6 +4173,25 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(result.restored.messages.some((m) => m.id === "rc-r-oldest")).toBe(false);
     // Non-destructive: the raw bytes are untouched (no marker persisted).
     expect(readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!).historyIncomplete).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-510-007: an EXACTLY-at-cap snapshot never marks — the read-side `>` guard's boundary (an off-by-one would trim at cap)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed: the trim's `<= cap`
+    // early return means no eviction, no marker (CC6.1: no false
+    // incomplete note) — the exact mirror of UT-CONSOLE-493-005's save-side
+    // boundary. A `>=` off-by-one in the guard would trim here and fire.
+    const pairs = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => message({
+      id: `rc-b-${i}`, timestamp: i + 1, serverMessageId: `mid-rc-b-${i}`,
+      serverTime: `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
+    }));
+    seedLegacySnapshot(pairs);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBeUndefined();
+    expect(restored!.storedHistoryIncomplete).toBe(false);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages.some((m) => m.id === "rc-b-0")).toBe(true);
   });
 
   it("UT-CONSOLE-466-005: the capped-gap checkpoint round-trips — set, carry, explicit clear, wrong-typed sanitize", () => {
