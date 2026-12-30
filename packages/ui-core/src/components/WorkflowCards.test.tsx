@@ -558,6 +558,9 @@ describe("WorkflowCards", () => {
         screen.getByText("Not recommended by the Agent for this scenario"),
       ).toBeInTheDocument();
       expect(container.textContent).not.toContain("undefined");
+      // The spy exists to FAIL this cell on any React error log, not
+      // to swallow one silently.
+      expect(spy).not.toHaveBeenCalled();
     });
 
     it("UT-CONSOLE-503-004: recommended option with a valid parameters record renders the params line", () => {
