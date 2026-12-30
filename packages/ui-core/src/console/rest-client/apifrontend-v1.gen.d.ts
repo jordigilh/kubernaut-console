@@ -27,9 +27,10 @@
  *    interleaved `: heartbeat` comment frames per DD-AF-008). The generated
  *    type over-states the body by a frame-count of one-to-many. No console
  *    code consumes the 200 body type (zero non-generated references);
- *    runtime enforcement lives in sse-reader.ts, which parses the stream
- *    frame-by-frame and hands each parsed payload to a2a-status-client.ts's
- *    narrowing guards.
+ *    sse-reader.ts is the frame TRANSPORT (it splits frames and JSON-parses
+ *    each data line, checking nothing against the frame schemas), and the
+ *    runtime enforcement is a2a-status-client.ts's narrowing guards
+ *    (asStatusUpdateParams / asStatusClosingParams).
  * 4. Request-id precision (issue #509, pin 51e97aaf; yaml lines
  *    2316-2327): StatusSubscribeRequest.id — and its pre-existing twins
  *    JsonRpcRequest.id / JsonRpcResponse.id — declare the request id as
@@ -40,8 +41,10 @@
  *    echo rides the HTTP 400 error envelope, and postForSSE never reads a
  *    non-OK body (it returns only {kind, status, statusText}); the
  *    client only WRITES string ids. (The in-stream `parsed.error` branch
- *    is a legacy lane — the ratified contract sends failures HTTP-level,
- *    never in-stream.)
+ *    is a legacy lane the ratified backend never emits — failures are
+ *    HTTP-level; the 400 envelope's rr_not_found is therefore surfaced as
+ *    a generic fatal today. Receipted as a #509 plan residual:
+ *    400-envelope parsing is follow-up work.)
  *
  * Hand-narrowing the generated types is deliberately NOT done: gen:oas
  * overwrites this file wholesale, so any hand override would be silently
@@ -52,8 +55,9 @@
  * 7.13 and introduce NO new over-statement — they use only constructs the
  * existing contract already exercises (enum, const — emitted as literal
  * types, e.g. source: "workflow-execution-history" — additionalProperties:
- * false, format, pattern, length bounds). The records then listed (1-2)
- * remained the complete list at that pin; their yaml line citations were
+ * false, format, pattern, length bounds). The records listed then (1-2)
+ * were the audit's complete list at that pin (record 4 was later found to
+ * have been carried unrecorded); their yaml line citations were
  * re-anchored to the new spec.
  * Re-audit note (issue #386, pin 44c62c813, 2026-12-19): the delta vs the
  * previous pin is DESCRIPTION-ONLY (77 lines inside description blocks —

@@ -73,9 +73,9 @@ describe("checkInstalledGenerator (the verify:oas/gen:oas gate)", () => {
     expect(check.diagnostic).toContain("GENERATOR-LIMITATIONS");
     expect(check.diagnostic).toContain("317");
     // The gate guards the runtime-enforcement lanes (AC-6 record 1, the
-    // SSE-parsing record 3): a rush to delete them is checked by the
+    // narrowing-guard record 3): a rush to delete them is checked by the
     // diagnostic itself.
-    expect(check.diagnostic).toContain("investigations-read.ts (record 1) or sse-reader.ts (record 3) STAYS");
+    expect(check.diagnostic).toContain("investigations-read.ts (record 1) or a2a-status-client.ts's narrowing guards (record 3) STAYS");
   });
 
   it("fails a downgrade and a patch-level drift too — the records name an exact version", () => {
@@ -117,10 +117,13 @@ describe("parsePin (fail-closed pin handling)", () => {
     const parsed = parsePin(readFileSync(join(repoRoot, "packages/ui-core/oas/pin.json"), "utf8"));
     expect(parsed.ok).toBe(true);
     expect(parsed.pin["openapi-typescript"]).toBe("7.13.0");
-    // The CURRENT_PIN fixture's sync claim is ENFORCED here (OCR round-6):
-    // a pin bump that leaves the fixture stale fails this cell.
-    expect(parsed.pin.commit).toBe(CURRENT_PIN.commit);
-    expect(parsed.pin.spec_sha256).toBe(CURRENT_PIN.spec_sha256);
+  });
+
+  it("keeps the CURRENT_PIN fixture in sync with the real pin.json (the whole fixture, not two fields)", () => {
+    const parsed = parsePin(readFileSync(join(repoRoot, "packages/ui-core/oas/pin.json"), "utf8"));
+    expect(parsed.ok).toBe(true);
+    // A pin bump that leaves any fixture field stale fails here.
+    expect(parsed.pin).toMatchObject(CURRENT_PIN);
   });
 
   it("refuses syntax-broken JSON with the diagnostic voice, not a stack trace", () => {

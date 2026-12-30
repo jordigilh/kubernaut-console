@@ -868,6 +868,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     const onPhaseChange = vi.fn();
     const onTerminal = vi.fn();
     const onError = vi.fn();
+    const onClosing = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
         sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "", timestamp: "t1", final: true, metadata: {} } }),
@@ -875,11 +876,14 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
       ])
     );
 
-    await subscribeRRStatus("rr-1", { onPhaseChange, onError, onTerminal, maxRetries: 0 });
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, onTerminal, onClosing, maxRetries: 0 });
 
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onTerminal).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+    // Continuation proof: the stream kept reading past the skipped frame —
+    // a "complete"-instead-of-"continue" regression fails here.
+    expect(onClosing).toHaveBeenCalledWith("done");
   });
 
   // Closing-lane narrowing (#509 decision 3): a malformed close is never a
@@ -917,6 +921,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
   it("UT-CONSOLE-STATUS-055: a status/update missing required params members is skipped, never dispatched", async () => {
     const onPhaseChange = vi.fn();
     const onError = vi.fn();
+    const onClosing = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
         sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1" } }),
@@ -925,10 +930,13 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
       ])
     );
 
-    await subscribeRRStatus("rr-1", { onPhaseChange, onError, maxRetries: 0 });
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, onClosing, maxRetries: 0 });
 
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+    // Continuation proof (OCR round-8 MED): the stream kept reading past
+    // both skipped frames.
+    expect(onClosing).toHaveBeenCalledWith("done");
   });
 
   // #90 (F-12) restoration (OCR round 1): a present-but-non-record params
@@ -957,6 +965,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
   it("UT-CONSOLE-STATUS-057: a status/update with params:null is skipped, not fatal", async () => {
     const onPhaseChange = vi.fn();
     const onError = vi.fn();
+    const onClosing = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
         sseFrame({ jsonrpc: "2.0", method: "status/update", params: null }),
@@ -964,10 +973,12 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
       ])
     );
 
-    await subscribeRRStatus("rr-1", { onPhaseChange, onError, maxRetries: 0 });
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, onClosing, maxRetries: 0 });
 
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+    // Continuation proof (OCR round-8 MED).
+    expect(onClosing).toHaveBeenCalledWith("done");
   });
 
   // OCR round-3 F6: null metadata is the JSON-RPC absent idiom — the frame
@@ -997,6 +1008,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
   it("UT-CONSOLE-STATUS-059: a status/update with an empty rr_id is skipped, never dispatched", async () => {
     const onPhaseChange = vi.fn();
     const onError = vi.fn();
+    const onClosing = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
         sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "", phase: "Executing", timestamp: "t1", final: false, metadata: {} } }),
@@ -1004,10 +1016,12 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
       ])
     );
 
-    await subscribeRRStatus("rr-1", { onPhaseChange, onError, maxRetries: 0 });
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, onClosing, maxRetries: 0 });
 
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+    // Continuation proof (OCR round-8 MED).
+    expect(onClosing).toHaveBeenCalledWith("done");
   });
 
   // OCR round-4: the narrowing guards' remaining rejection branches, table-
@@ -1026,20 +1040,34 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     ["update: terminal phase with missing final", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} } }],
     ["closing: missing reconnect", { jsonrpc: "2.0", method: "status/closing", params: { reason: "token_expiry" } }],
     ["closing: non-string reason", { jsonrpc: "2.0", method: "status/closing", params: { reason: 42, reconnect: true } }],
+    // Closing-lane isRecord arms (OCR round-8): absent/null/non-record
+    // params — guard removal would throw inside readSSEStream's try (a
+    // swallowed TypeError → disconnected → silent retry).
+    ["closing: absent params", { jsonrpc: "2.0", method: "status/closing" }],
+    ["closing: null params", { jsonrpc: "2.0", method: "status/closing", params: null }],
+    ["closing: string params", { jsonrpc: "2.0", method: "status/closing", params: "garbage" }],
   ])("UT-CONSOLE-STATUS-060: %s is skipped, never dispatched, never fatal", async (_label, frame) => {
     const onPhaseChange = vi.fn();
     const onTerminal = vi.fn();
     const onClosing = vi.fn();
     const onError = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      createSSEResponse([sseFrame(frame)])
+      createSSEResponse([
+        sseFrame(frame),
+        // Continuation proof (OCR round-8 MED): a legal close AFTER the
+        // rejected frame must fire onClosing exactly once — a
+        // "complete"-instead-of-"continue" regression on the skip arm, or a
+        // dispatched rejected close, both fail the once-with-"done" assert.
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ])
     );
 
     await subscribeRRStatus("rr-1", { onPhaseChange, onTerminal, onClosing, onError, maxRetries: 0 });
 
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onTerminal).not.toHaveBeenCalled();
-    expect(onClosing).not.toHaveBeenCalled();
+    expect(onClosing).toHaveBeenCalledTimes(1);
+    expect(onClosing).toHaveBeenCalledWith("done");
     expect(onError).not.toHaveBeenCalled();
   });
 });

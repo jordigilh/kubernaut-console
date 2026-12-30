@@ -1182,7 +1182,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             Skipped: "complete",
             Cancelled: "complete",
           };
-          rrUpdate.phase = phaseMap[event.metadata.phase as string] ?? "investigation";
+          // Own-property lookup only: a near-miss inherited name like
+          // "constructor" must not resolve to Object.prototype members.
+          rrUpdate.phase = Object.hasOwn(phaseMap, event.metadata.phase as string) ? phaseMap[event.metadata.phase as string] : "investigation";
           setCurrentPhase((prev) => maxChatPhase(prev, rrUpdate.phase) ?? rrUpdate.phase);
 
           if (event.metadata.phase === "Verifying" || event.metadata.phase === "Executing") {

@@ -154,7 +154,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const { statusPhase, statusConnection, statusMetadata, isTerminal, sawExecutionPhase, neverConnectedNotFound, resync } = useRRStatus(effectiveRrId);
   const lastAgentPhase = messages.findLast(m => m.role === "agent" && m.phase)?.phase;
   const chatPhase = currentPhase ?? lastAgentPhase;
-  const statusMapped = statusPhase ? PHASE_MAP[statusPhase] : undefined;
+  // Own-property lookups only (OCR round-8): a near-miss inherited name
+  // like "constructor" must not resolve to Object.prototype members.
+  const statusMapped = statusPhase && Object.hasOwn(PHASE_MAP, statusPhase) ? PHASE_MAP[statusPhase] : undefined;
   const rawBannerPhase = maxChatPhase(statusMapped, chatPhase) ?? chatPhase;
   const workflowResolved = isWorkflowResolved(rrId, session.storage);
   const bannerPhase = !investigationEngaged
@@ -691,7 +693,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   }, [statusPhase, statusMetadata, setMessages, setCurrentPhase, setError, mcpOptions, effectiveRrId, lifecycle, getConversationGeneration, isConversationCurrent, isSameInvestigation]);
 
   useEffect(() => {
-    if (statusPhase && PHASE_MAP[statusPhase]) {
+    if (statusPhase && Object.hasOwn(PHASE_MAP, statusPhase)) {
       const mapped = PHASE_MAP[statusPhase];
       if (statusPhase === "AwaitingApproval") {
         setCurrentPhase("decision");
@@ -1298,7 +1300,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       markWorkflowResolved(dispatchedRrId, session.storage);
       setCurrentPhase((prev) => maxChatPhase(prev, "remediation") ?? "remediation");
       const resBody = res.result as { phase?: string } | undefined;
-      if (resBody?.phase && PHASE_MAP[resBody.phase]) {
+      if (resBody?.phase && Object.hasOwn(PHASE_MAP, resBody.phase)) {
         const mapped = PHASE_MAP[resBody.phase];
         setCurrentPhase((prev) => maxChatPhase(prev, mapped) ?? mapped);
       }

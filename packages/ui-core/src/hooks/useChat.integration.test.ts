@@ -293,7 +293,7 @@ describe("IT: Status event metadata extracts RR context for early banner populat
     expect(agentMsg.text).toBe("");
   });
 
-  it("IT-CONSOLE-STATUS-META-003: phase mapping covers all CRD phases", async () => {
+  it("IT-CONSOLE-STATUS-META-003: phase mapping covers all CRD phases and falls back for unrecognized names", async () => {
     vi.useRealTimers();
     const { streamA2A: streamFn } = await import("../lib/a2a-client");
     const mockedStream = vi.mocked(streamFn);

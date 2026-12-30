@@ -196,12 +196,13 @@ async function attemptSubscription(
         // number, array) or a non-string phase is genuinely malformed
         // server output and stays fatal. Absent-or-null params skips —
         // the same abstention as the closing lane, and the pre-#509
-        // behavior for null. A STRING phase always flows — including
-        // unrecognized names (UT-CONSOLE-STATUS-021 forward compat) and,
-        // per #509, the empty string: the backend passes an unset
-        // overallPhase through (no omitempty on the SSE wire type), so
-        // phase:"" is the legitimate pre-first-reconcile state and is
-        // skipped below — never a false-fatal on a brand-new RR.
+        // behavior for null. Any STRING phase avoids the fatal path;
+        // only NON-EMPTY phases are dispatched — unrecognized names flow
+        // (UT-CONSOLE-STATUS-021 forward compat), while per #509 the
+        // EMPTY string is the legitimate unset overallPhase (the backend
+        // passes it through with no omitempty on the SSE wire type,
+        // pre-first-reconcile) and is skipped below — never a false-fatal
+        // on a brand-new RR.
         if (!isRecord(parsed.params) || typeof parsed.params.phase !== "string") {
           console.error("[a2a] status/update payload has a missing/invalid phase field", parsed.params);
           options.onError(new Error("Received a malformed status update from the server."));
