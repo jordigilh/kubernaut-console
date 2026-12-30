@@ -1,0 +1,78 @@
+# Implementation Plan: #509 — adopt the ratified /a2a/status SSE frame contract (kubernaut#2971/#2974)
+
+Status: plan of record, revision 1 (pre-implementation).
+Branch: `feat/509-a2a-status-sse-contract`, cut from `origin/main`.
+
+## 0. Preflight conclusions (evidence-grounded)
+
+- **Upstream contract is merged and frozen**: kubernaut `main` @ `51e97aaf` (merge of kubernaut#2974, 2026-12-30). New vendored spec sha256 `a600e37da1019019a134920ca0c36766152840c40a106af019475a7719389dd6` (4152 → 4729 lines).
+- **Structural delta vs the current pin `44c62c813`** (verified by diffing the vendored spec against the fetched spec at `51e97aaf`):
+  1. `/a2a/status` requestBody now refs `StatusSubscribeRequest` (was `JsonRpcRequest`); the 200 `text/event-stream` media type is `oneOf[StatusUpdateFrame, StatusClosingFrame]` (was bare `type: string`); the 400 description names the four HTTP-level failure codes.
+  2. Five new `Status*` schemas (`StatusSubscribeParams`, `StatusSubscribeRequest`, `StatusUpdateParams`, `StatusUpdateFrame`, `StatusClosingParams`, `StatusClosingFrame`).
+  3. Carried deltas from OTHER upstream merges between the two pins (not this issue's scope, but ride the mechanical pin bump): the `message/send` fresh-start/session-attachment descriptions (BR-SESS-020/026, kubernaut#2884), the new `/api/v1/console/sessions/{sessionID}/events` route + `SessionEvent*`/`SessionTranscriptPage`/`TranscriptCursor` schemas, and prose de-referencing of issue numbers.
+- **Frame shapes ratified** (spec `components.schemas`, mirrored from `pkg/apifrontend/handler/status_types.go`):
+  - `StatusUpdateParams`: required `[rr_id, phase, timestamp, final]`; `phase` deliberately UNENUMERATED (CRD vocabulary evolves independently); `metadata` optional open record.
+  - `StatusClosingParams`: required `[reason, reconnect]`.
+  - `StatusSubscribeRequest`: required `[jsonrpc, method, params]`; `id` is `oneOf[string, integer]` (raw-echo contract, kubernaut#2887); `params.rr_id` `minLength: 1`.
+- **Empty-phase divergence is REAL, not hypothetical** (work item 3 probe, read from kubernaut source @ `51e97aaf`):
+  - `status_types.go` `StatusUpdateParams.Phase` has NO `omitempty` — the SSE frame always carries `phase`, but `writeStatusUpdate` passes `string(rr.Status.OverallPhase)` (`status_handler.go:158`, `:427`) straight through.
+  - The CRD `Status.OverallPhase` is `omitempty` and a brand-new RemediationRequest pre-first-reconcile has an empty value → the backend EMITS `phase: ""` on subscribe-to-brand-new-RR. The OAS's declined `minLength: 1` is the receipted acknowledgement of this reachability.
+  - The console's current guard (`a2a-status-client.ts:162-166`) treats `""` as malformed → kills the stream with a fatal error. **Latent false-fatal confirmed.**
+- **RRPhase drift confirmed** (work item 2): the CRD `RemediationPhase` enum is `Pending;Processing;Analyzing;AwaitingApproval;Executing;Verifying;Blocked;Cancelling;Completed;Failed;TimedOut;Skipped;Cancelled`. The hand-written union at `a2a-status-client.ts:5-8` contains `Investigating` (NOT in the CRD enum) and is missing `Cancelling` (in it). The OAS deliberately leaves `phase` unenumerated, so this is a console-side vocabulary fix, not a generated-type conflict.
+
+## 1. Scope decisions
+
+| # | Decision | Choice | Rationale |
+| --- | --- | --- | --- |
+| 1 | Pin target | kubernaut @ `51e97aaf` (the #2974 merge commit named in the issue's unblock receipt), not a moving `main` HEAD | Deterministic, receipted; matches the issue's contract receipt |
+| 2 | `StatusSubscribeRequest` | Delete the hand-written interface; `buildStatusSubscribeRequest` returns `components["schemas"]["StatusSubscribeRequest"]` imported from the generated client | Work item 1: the ratified shape is machine-visible; deletion over addition. The builder's string id satisfies the generated `id: string \| number` union |
+| 3 | `parsed.params` casts | Replace both blind casts with narrowing guards that validate the members the handler actually consumes and return the GENERATED param types (`components["schemas"]["StatusUpdateParams" \| "StatusClosingParams"]`) or `null`; `null` → the frame is skipped exactly as a params-less frame is today (`UT-CONSOLE-STATUS-048` semantics preserved) | Work item 1 + the #497/#473 wire-normalization discipline: unvalidated JSON is narrowed against the ratified contract, never trusted by cast. No NEW fatality surface: guards reject exactly what the current code rejects |
+| 4 | `RRPhase` union | Fix in place: drop `Investigating`, add `Cancelling`; keep it hand-maintained (OAS leaves `phase` unenumerated — there is no generated source to derive from; the union is the console's display vocabulary) | Work item 2; matches the CRD enum and the generated `overall_phase` enums already in the client |
+| 5 | Empty-phase (`""`) | **Tolerate-and-skip**: a `status/update` frame with `phase: ""` is skipped (no `onPhaseChange`, no `onError`, stream continues). Non-string/missing phase REMAINS fatal (`UT-CONSOLE-STATUS-026` unchanged) | Work item 3 probe: `""` is server-reachable and legitimate (unset `overallPhase` pre-reconcile); abstention is the safe-direction decline — dispatching `""` to phase consumers would render an empty chip, mapping to a real phase would fabricate state. Backend change is out of scope (merged, deliberately declined `minLength`) |
+| 6 | Off-vocabulary `"Investigating"` in existing tests | Update cells that construct RRPhase-typed values from the removed name (`a2a-status-client.test.ts` stale-session cell; `useRRStatus.mock-stream.test.ts` expectations) to a valid phase; leave display-string usages (`ThinkingPanel`/`AgentBubble` labels, chat-stream metadata) untouched | Those are not RRPhase-typed; the permissive forward-compat path (`UT-CONSOLE-STATUS-027`) keeps unrecognized strings flowing |
+
+## 2. Files
+
+1. `packages/ui-core/oas/apifrontend-v1.yaml` — re-vendor from kubernaut@`51e97aaf` (byte-for-byte via the contents API).
+2. `packages/ui-core/oas/pin.json` — commit `51e97aaf...`, branch/upstream delta receipt, `spec_sha256: a600e37d...`, generator unchanged `7.13.0`.
+3. `packages/ui-core/src/console/rest-client/apifrontend-v1.gen.d.ts` — regenerated via `pnpm --filter @kubernaut/ui-core run gen:oas` (wholesale overwrite).
+4. `scripts/oas-banner.mjs` — re-anchor the two GENERATOR-LIMITATIONS yaml line citations to the new spec (`not: required [workspace]` → 3448-3449; `BackendIncarnationConditional429` → 2036-2038) + add the #509 re-audit note: the new `Status*`/`SessionEvent*` schemas use only already-exercised constructs (`const`, `oneOf`, `additionalProperties`); no new over-statement.
+5. `packages/ui-core/src/console/rest-client/oas-reassessment.test.ts` — re-sync the `CURRENT_PIN` fixture (commit + sha256).
+6. `packages/ui-core/src/lib/a2a-status-client.ts` — work items 1-3 (scope decisions 2-5); the #90 F-12 comment block is rewritten to state the NEW invariant (empty = tolerated skip; non-string = fatal).
+7. `packages/ui-core/src/lib/a2a-status-client.test.ts` — new discriminating cells + vocabulary updates (§3).
+8. `packages/ui-core/src/hooks/useRRStatus.mock-stream.test.ts` — replace RRPhase-typed `Investigating` fixtures with a valid phase.
+
+Out of scope: backend changes (kubernaut is merged); the session-events route adoption (rides the pin as unused generated types; its console consumption is #397/#407 follow-up territory); no UI surface changes beyond the vocabulary fix.
+
+## 3. Acceptance cells and probes
+
+New cells (UT-CONSOLE-STATUS prefix, this file's convention):
+
+- `UT-CONSOLE-STATUS-051`: a `status/update` frame with `phase: ""` is skipped — stream continues, later real phases are delivered, `onError` never fires. **RED pre-fix** (today it is a fatal malformed-update error); the RED receipt is quoted in the commit message.
+- `UT-CONSOLE-STATUS-052`: a `status/update` frame whose `params` has a NON-string phase (e.g. `null`) remains fatal — pins that the tolerance did not widen the malformed guard (sibling of UT-026 at the guard boundary).
+- `UT-CONSOLE-STATUS-053`: a `status/closing` frame with malformed params (non-boolean `reconnect`) is skipped as ignorable, consistent with the narrowing-guard contract (method matches, params fail narrowing → skip, never a wrong-but-definitive lane).
+- `UT-CONSOLE-STATUS-054`: `buildStatusSubscribeRequest` satisfies the generated `StatusSubscribeRequest` type at compile time AND serializes to the ratified envelope (`jsonrpc: "2.0"`, `method: "status/subscribe"`, `params.rr_id`, string id) — the r3 compile-truth premise rides `tsc -b` (the builder is typed against the generated schema; a shape drift fails the build), the behavioral assertions pin the wire bytes.
+
+Updated cells: the stale-session cell (`IT-CONSOLE-168-046`) and `useRRStatus.mock-stream.test.ts` cells move off `Investigating` to a CRD-valid phase. Existing cells 001-050 run unchanged (regression: no behavior change beyond scope decisions 4-5).
+
+Probes (empirical, pre-push):
+- `pnpm --filter @kubernaut/ui-core run verify:oas` — pin identity + byte-reproducible generation.
+- `tsc -b` zero new-error files vs main baseline (compile-truth for decision 2).
+- `eslint .` zero errors.
+- Vitest coverage ≥90% changed lines/branches on `a2a-status-client.ts`.
+- Full `a2a-status-client.test.ts` + `useRRStatus*` suites green.
+
+## 4. Sequencing
+
+1. Commit this plan; post the ratification summary on #509.
+2. Adversarial plan review (subagent, memory-grounded) until no new addressable findings.
+3. Phase A — pin bump: re-vendor spec, pin.json, gen:oas, banner re-anchor, fixture re-sync, verify:oas green (own commit, mirrors the #387/#383 pin-bump shape).
+4. Phase B — RED: write UT-051..054, observe 051 fail pre-fix (053 depends on the narrowing guard, lands with GREEN).
+5. Phase C — GREEN: `a2a-status-client.ts` changes (decisions 2-5); all cells green.
+6. Phase D — REFACTOR: mandatory examination of what the batch grew; null receipted if no restructuring is warranted.
+7. Phase E — gates (§3 probes), line-trace + post-implementation adversarial loop, OCR gate (`ocr-gate-run.sh`, then `ensemble-concurrent.sh --from origin/main HEAD`), PR referencing #509.
+
+## 5. Residuals
+
+- `phase: ""` tolerance renders nothing in the UI until the first reconcile populates `overallPhase` — acceptable: the pane already renders an undefined-phase state; no fabrication.
+- The session-events route and fresh-start descriptions arrive via the pin but are unconsumed here; adopting them is separate work if wanted.
