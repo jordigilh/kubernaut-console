@@ -171,7 +171,10 @@ function toRcaData(
   return {
     severity: raw?.severity ?? "",
     confidence: raw?.confidence ?? 0,
-    causalChain: raw?.causal_chain ?? [],
+    // A non-array causal_chain would crash RCACard's render .map —
+    // abstain to the empty chain (the crash class, not the raw-passthrough
+    // residual).
+    causalChain: Array.isArray(raw?.causal_chain) ? raw.causal_chain : [],
     toolCallsCount: raw?.tool_calls_count ?? 0,
     llmTurns: raw?.llm_turns ?? 0,
     promptTokens: raw?.prompt_tokens ?? 0,
@@ -529,6 +532,16 @@ const A2A_NOT_DELIVERED_MESSAGE = "The message was not delivered.";
 // shared by the container's dispatch fallback parameter and the hook-level
 // negative pins so the sibling literal cannot drift.
 export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try again.";
+
+// The untrusted text of a parts array: a non-string part text
+// abstains to "" — every text-part join in this file shares this one
+// spelling so the sites cannot drift.
+function textPartsToString(parts: { kind: string; text?: unknown }[] | undefined): string {
+  return (parts ?? [])
+    .filter((p) => p.kind === "text")
+    .map((p) => asNullableString(p.text) ?? "")
+    .join("");
+}
 
 function parseDuration(value: unknown): number {
   // A truthy non-duration abstains to 0 (the standing invalid
@@ -1698,10 +1711,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           event.artifact.metadata?.type === "investigation_summary";
 
         if (dataPart && isDecision) {
-          const textFallback = event.artifact.parts
-            .filter((p) => p.kind === "text")
-            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
-            .join("");
+          const textFallback = textPartsToString(event.artifact.parts);
 
           // kubernaut-console#90 (F-12): the previous `as unknown as
           // InvestigationSummary` type assertion performed zero runtime
@@ -1867,10 +1877,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
           updateAgent(updates);
         } else {
-          const text = event.artifact.parts
-            .filter((p) => p.kind === "text")
-            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
-            .join("");
+          const text = textPartsToString(event.artifact.parts);
           if (event.append === false) {
             artifactRef.current = text;
           } else {
@@ -2010,10 +2017,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "approval_request") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           const parsed = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): approval_request is
           // operator-decision-critical -- a JSON-syntax-valid but
@@ -2077,10 +2081,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "approval_request_resolved") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           const parsed = JSON.parse(msgText);
           if (!isApprovalResolution(parsed)) {
             console.error("[a2a] approval_request_resolved payload failed shape validation", parsed);
@@ -2184,10 +2185,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "alignment_check_failed") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           const verdict = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): treat a JSON-valid-but-wrong-shape
           // verdict identically to a JSON-syntax error -- degrade to
@@ -2207,10 +2205,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "decision") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           if (msgText.length >= 512 && msgText.endsWith("...")) {
             console.warn("[a2a] Decision payload truncated by backend (>512 chars). See kubernaut#1395.");
             return;
@@ -2290,10 +2285,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "output") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           if (msgText.length >= 512 && msgText.endsWith("...")) {
             console.warn("[a2a] Output payload truncated by backend (>512 chars). See kubernaut#1395.");
             return;
@@ -2341,10 +2333,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return;
         }
 
-        const text = (event.status.message?.parts ?? [])
-          .filter((p) => p.kind === "text")
-          .map((p) => asNullableString((p as { text?: unknown }).text) ?? "")
-          .join("") || "";
+        const text = textPartsToString(event.status.message?.parts);
 
         const phaseMatch = text.match(/(?:Progress|Remediation phase):\s*(Analyzing|Executing|Verifying|Completed|Failed)/i);
         if (phaseMatch) {
