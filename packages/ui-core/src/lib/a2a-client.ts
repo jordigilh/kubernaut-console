@@ -3,7 +3,7 @@ import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isRecord } from "./type-guards";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
-import { asNullableString, WIRE_ERROR_FALLBACK } from "./wire-string";
+import { asNullableString, WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
 
 // kubernaut-console#90 (F-12): every SSE frame was treated as a valid
 // JsonRpcResponse via a bare type assertion. A frame that is valid JSON but
@@ -205,14 +205,9 @@ async function attemptStream(
       const rpc = parsed;
       if (rpc.error) {
         // #497: the whole error frame is untrusted wire payload — the
-        // envelope validator checks presence, not types, so BOTH the
-        // message and the data.error detail abstain through
-        // asNullableString (never template-coercing into the probe
-        // strings or the surfaced Error).
-        const msg = asNullableString(rpc.error.message) ?? "";
-        const errRecord = rpc.error as Record<string, unknown>;
-        const data = isRecord(errRecord.data) ? errRecord.data : undefined;
-        const detail = asNullableString(data?.error) ?? "";
+        // shared normalizeWireError spine abstains message/code/detail;
+        // this arm layers the transient probe and the fatal fallback.
+        const { message: msg, detail } = normalizeWireError(rpc.error);
         if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
           return handleAuthenticationRejection(options, msg || detail || "Authentication required");
         }

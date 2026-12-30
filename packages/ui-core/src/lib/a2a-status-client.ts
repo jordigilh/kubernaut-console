@@ -2,7 +2,7 @@ import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isRecord } from "./type-guards";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
-import { asNullableString, WIRE_ERROR_FALLBACK } from "./wire-string";
+import { asNullableString, WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
 
 export type RRPhase =
   | "Pending" | "Processing" | "Analyzing" | "Investigating"
@@ -137,18 +137,10 @@ async function attemptSubscription(
       // — its single-response contract; this one deliberately differs.
       if (!isRecord(parsed)) return "continue";
       if (parsed.error) {
-        // #497: the WHOLE error envelope at this choke point, not just the
-        // field a finding named: message, code, and the nested data.error
-        // detail are untrusted wire payload; the cast types say so, the
-        // guards enforce it. A non-finite or non-numeric code abstains to
-        // undefined (never misrouting not_found, never surfacing NaN or a
-        // coerced object). The detail feeds the auth probe with a
-        // separator, exactly as the streamA2A sibling spells it.
-        const err = parsed.error as { code: unknown; message: unknown; data?: unknown };
-        const msg = asNullableString(err.message) ?? "";
-        const code = typeof err.code === "number" && Number.isFinite(err.code) ? err.code : undefined;
-        const data = isRecord(err.data) ? err.data : undefined;
-        const detail = asNullableString(data?.error) ?? "";
+        // #497: the whole error envelope abstains through the shared
+        // normalizeWireError spine (message/code/detail); this arm layers
+        // the not_found routing and the StatusStreamError fallbacks.
+        const { message: msg, code, detail } = normalizeWireError(parsed.error);
         if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
           // The match can come from EITHER msg or the detail — mirror the
           // streamA2A twin's fallback chain so the surfaced error is never
