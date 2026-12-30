@@ -3330,6 +3330,74 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
   });
 
+  // The mid-flight supersession guard (the review's Major): a held stale
+  // read must not overwrite a newer SSE-minted marker identity, and the
+  // delayed prior-round response must never stamp the fresh round. The
+  // read-sequence fence orders reads against reads only; this guard orders
+  // the landing against SSE events that landed during its flight.
+  it("UT-CONSOLE-495-010: a stale read returning after an SSE re-arm keeps the newer identity — the delayed response never stamps", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-f",
+      dtoUidForRead: () => "uid-a",
+      holdApproveSuccess: true,
+      holdRefreshRead: true,
+      artifactsByTurn: { 1: [{ name: "rar-f", rarUid: "uid-a", confidence: 0.9, confidenceLevel: "High", reason: "Round A", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The round-A dispatch is HELD in flight; a same-round re-read starts
+    // and is HELD.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+
+    // The SSE re-arm lands MID-FLIGHT: the shared marker's identity
+    // becomes uid-b (a delete/recreate — the server round advanced).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-f", rarUid: "uid-b", confidence: 0.9, confidenceLevel: "High", reason: "Round B", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+
+    // The stale read returns (its serialized payload carries round A):
+    // the landing ABSTAINS — the marker keeps uid-b, the card keeps the
+    // re-arm state.
+    await act(async () => {
+      h.releaseHeldRead();
+      await drainMicrotasks(3);
+    });
+
+    // The delayed round-A response resolves: comparison (b) fails (the
+    // marker's uid-b vs the dispatch-time uid-a) — NO stamp, the latch
+    // releases, the fresh round stays decidable.
+    await act(async () => {
+      h.resolveRound1("approved");
+      await drainMicrotasks(4);
+    });
+    await act(async () => { await drainMicrotasks(4); });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+
+    // Control arm: the fresh round's OWN resolution stamps on the
+    // uid-b marker.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-f", rarUid: "uid-b", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+  });
+
   // The missing-binding branch's PLAIN-FALSE arm (a transport-failure
   // refresh — nothing landed, no writes): the could-not-be-read banner.
   // The re-baselines moved its siblings to the "unbound" wording; this

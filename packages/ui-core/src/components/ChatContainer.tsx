@@ -720,6 +720,18 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     // owns the card/token/marker writes; an older in-flight read landing
     // later must not overwrite a newer read's state.
     const myReadSeq = ++approvalReadSeqRef.current;
+    // The mid-flight supersession snapshot: the identity-owner marker's
+    // uid at read START. The read-sequence fence orders reads against
+    // reads only — an SSE re-arm can land on the marker DURING this
+    // read's flight; the landing guard compares against this snapshot so
+    // a stale read never overwrites a newer SSE-minted identity (the
+    // marker's uid changed mid-flight to one this read does not vouch
+    // for → the landing abstains entirely, keeping the latch released so
+    // a later replay re-fetches). The start lookup bridges spellings
+    // (matchesRarName) — the status metadata's qualified name vs the
+    // marker's canonical ref — landing on the SAME owner marker the
+    // landing guard reads.
+    const markerUidAtReadStart = messagesRef.current.findLast((m) => m.approvalRef?.ref !== undefined && matchesRarName(m.approvalRef.ref, rarName))?.rarUid;
     // A retired fetch releases only ITS OWN entry: a newer fetch (e.g. after
     // clearConversation unlatched and a replay re-fetched) has a different
     // token and must keep its latch.
@@ -800,6 +812,21 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       }
       const parsed = parseApprovalToolResult(res.result);
       const approvalData = toApprovalRequest(parsed, rarName);
+      // The mid-flight supersession guard: an SSE re-arm landing on the
+      // marker DURING this read's flight changed the identity-owner uid to
+      // one this read does not vouch for (its serialized payload predates
+      // the re-arm). The landing abstains ENTIRELY — no freeze, no ref
+      // write, no marker stamp, no card write — keeping the newer
+      // SSE-minted identity and any resolution it cleared; the latch stays
+      // released so a later replay re-fetches under the new round. A
+      // genuine re-arm THIS read is first to report keeps the normal
+      // overwrite (the marker's uid did not change mid-flight).
+      const ownerUidNow = messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.rarUid;
+      const midFlightSuperseded = ownerUidNow !== undefined
+        && markerUidAtReadStart !== undefined
+        && ownerUidNow !== markerUidAtReadStart
+        && ownerUidNow !== approvalData.rarUid;
+      if (midFlightSuperseded) return;
       // Fresh-read precedence: freeze the same-name marker
       // resolution THIS read observed at landing — sideCardResolution
       // compares against it to know the read postdates the resolution.
@@ -1572,6 +1599,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<"denied" | "unbound" | boolean> => {
       // CR #8: this refresh joins the shared latest-read sequence.
       const myReadSeq = ++approvalReadSeqRef.current;
+      // The mid-flight supersession snapshot (same contract as the status
+      // path): an SSE re-arm during this refresh's flight must survive the
+      // landing.
+      const markerUidAtReadStart = messagesRef.current.findLast((m) => m.approvalRef?.ref !== undefined && matchesRarName(m.approvalRef.ref, rarName))?.rarUid;
       let res: Awaited<ReturnType<typeof callMcpTool>>;
       try {
         res = await callMcpTool("kubernaut_get_approval_request", { rar_id: rarName }, mcpOptions);
@@ -1629,6 +1660,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // change's scope.
       if (!hasLiveDtoName(parsed)) return false;
       const approvalData = toApprovalRequest(parsed, rarName);
+      // The mid-flight supersession guard (same contract as the status
+      // path): an SSE re-arm landing on the marker during this refresh's
+      // flight changed the owner uid to one this read does not vouch for
+      // — the landing abstains entirely (plain false; nothing landed).
+      const ownerUidNow = messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.rarUid;
+      const midFlightSuperseded = ownerUidNow !== undefined
+        && markerUidAtReadStart !== undefined
+        && ownerUidNow !== markerUidAtReadStart
+        && ownerUidNow !== approvalData.rarUid;
+      if (midFlightSuperseded) return false;
       // R3: the refresh is a read landing too — it learned the round
       // identity and supersedes a pre-existing resolution REGARDLESS of
       // the binding (a token-less refresh still learned both), so the

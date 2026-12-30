@@ -310,15 +310,17 @@ and the boundary-capture effect block; every added line traces to R1-R5.
   line-level economy (a line with no reachable correct effect); the
   finding's terminal state is this residual row plus RQ-3's fork.
 - SSE-newer-during-flight window: an `approval_request` SSE event for round
-  k+1 landing during a round-k DTO read's network flight, with no newer read
-  started (the read-seq guard otherwise discards the read), lets the read's
-  stamp put the OLD uid on the marker; round k+1's resolution then abstains
-  until the next read re-stamps — or until useChat's own repair: a
-  re-delivered `approval_request` artifact rewrites the marker uid via the
-  overwrite branch (#494 R3). Same class as #494's declined R3 clobber
-  (transport-reordering, transcript-only harm; the card self-heals via
-  fresh-read precedence) — strictly narrower than the boundary-capture race
-  it replaces.
+  k+1 landing during a round-k DTO read's network flight. MID-FLIGHT
+  CASE CLOSED (the review's Major, guard at both read landings): the
+  landing compares the identity-owner marker's uid against a read-START
+  snapshot — a uid that changed mid-flight to one the read does not vouch
+  for makes the landing abstain entirely (no freeze/ref/marker/card
+  writes; the latch stays released), so the newer SSE-minted identity
+  survives and the delayed response fails comparison (b). Pinned by
+  UT-CONSOLE-495-010. The REMAINING window: the SSE event landing AFTER
+  the read's landing puts the OLD uid on the marker until the next read
+  or a re-delivered artifact heals it — the transport-reordering class
+  #494 already accepted.
 - Pre-#2955 backends (uid-less DTO): owner-branch reads ABSTAIN (the
   SSE-minted uid survives — useChat's R4.3 stale-resolution protection
   holds between boundaries); the DELTA vs #494: #494's clear-if-unchanged
