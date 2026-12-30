@@ -55,19 +55,16 @@ export function GlobalIdentityChip() {
     notifyAuthLifecycleChanged("signout-started");
     auth?.lifecycle?.invalidate("signout-started");
   };
-  // The visible prefix: an empty name or an email-BEARING principal (the
-  // name IS the address, or a display string embedding it — an IdP whose
-  // preferredUsername is the UPN) renders the canonical placeholder so the
-  // separator never dangles and no address shows (PII posture). The
-  // boundary is CONTAINMENT of the full address: a bare local part
-  // ("sam.adams") is a legitimate display name and renders as-is — the
-  // posture hides the ADDRESS, not the person's name form. Stricter than
-  // formatUserIdentity's dedup, which governs the accessible name (the
-  // identity still shows there).
+  // The visible prefix: an empty name or an @-BEARING name renders the
+  // canonical placeholder. The @-rule is the whole containment boundary —
+  // it subsumes every address shape (the name IS the address, embeds it,
+  // or embeds a different-domain address, whatever the email claim says)
+  // while a bare local part ("sam.adams") still renders as the name: the
+  // posture hides the ADDRESS, not the person's name form. PII-probed:
+  // empty-claim and different-domain shapes leaked under the previous
+  // includes-the-email rule (ensemble + probe this session).
   const trimmedName = identity.name.trim();
-  const normalizedEmail = identity.email.trim().toLowerCase();
-  const emailLeak = normalizedEmail.length > 0 && trimmedName.toLowerCase().includes(normalizedEmail);
-  const visibleName = !trimmedName || emailLeak ? UNKNOWN_USER : trimmedName;
+  const visibleName = !trimmedName || trimmedName.includes("@") ? UNKNOWN_USER : trimmedName;
   return (
     <span className="kn-console-identity-chip">
       {visibleName} ·{" "}

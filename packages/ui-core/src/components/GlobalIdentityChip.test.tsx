@@ -235,16 +235,17 @@ describe("GlobalIdentityChip — #403 banner sign-out (variant C1)", () => {
     expect(screen.getByRole("link", { name: /sign out as sre-user@kubernaut\.ai/i })).toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-403-010 [PII posture, WCAG 1.3.1]: an ADDRESS-bearing principal never renders it on screen; a bare local part renders as the name", () => {
-    // The containment boundary: the name CONTAINING the full address
-    // (exact, case-only, or embedded in a display string) masks to the
-    // placeholder; a bare local part ("sam.adams") is a legitimate display
-    // name and renders as-is — the posture hides the ADDRESS, not the
-    // name form. The accessible name keeps the identity either way.
+  it("UT-CONSOLE-403-010 [PII posture, WCAG 1.3.1]: an @-bearing name never renders the address — exact, case-only, embedded, empty-claim, and different-domain shapes; a bare local part renders as the name", () => {
+    // The @-rule is the containment boundary (PII-probed: the empty-claim
+    // and different-domain shapes leaked under the includes-the-email
+    // rule). The bare local part is the NEGATIVE control — a legitimate
+    // display name that must keep rendering.
     const masked: Array<{ name: string; email: string }> = [
       { name: "sam.adams@corp.com", email: "sam.adams@corp.com" }, // exact
       { name: "Sam.Adams@corp.com", email: "sam.adams@corp.com" }, // case-only
       { name: "Sam Adams <sam.adams@corp.com>", email: "sam.adams@corp.com" }, // embedded
+      { name: "sam.adams@corp.com", email: "" }, // empty email claim (probed leak)
+      { name: "sam.adams@old-corp.com", email: "sam.adams@corp.com" }, // different domain (probed leak)
     ];
     for (const shape of masked) {
       const auth = makeChipAuth();
