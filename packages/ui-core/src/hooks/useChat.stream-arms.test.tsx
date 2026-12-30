@@ -862,11 +862,21 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     expect(lastAgent(result5)?.phase).toBeUndefined();
 
     // A non-string counter displays as pending, never a genuine zero
-    // (the #90 unavailable-vs-zero contract).
+    // (the unavailable-vs-zero display contract). All OTHER counters
+    // are valid and options are present — pending is attributable to
+    // the malformed counter alone (pre-fix this payload showed 0 as
+    // genuine: every boolean arm was false).
     mockStream(({ onEvent, onComplete }) => {
       onEvent(statusEvent(
         { type: "decision" },
-        JSON.stringify({ rca: { severity: "high", confidence: 0.7, target: "x", causal_chain: [], tool_calls_count: "5" } }),
+        JSON.stringify({
+          options: [{ workflow_id: "w-tool" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: "5", llm_turns: 2,
+            prompt_tokens: 1200, completion_tokens: 450, total_tokens: 1650,
+          },
+        }),
       ));
       onComplete();
     });
@@ -875,6 +885,96 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
 
     expect(lastAgent(result6)?.rca?.toolCallsCount).toBe(0);
     expect(lastAgent(result6)?.rca?.metricsPending).toBe(true);
+
+    // A malformed TOKEN counter is pending too — every other metric
+    // valid and options present, so only prompt_tokens drives it.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{ workflow_id: "w-tok" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: 3, llm_turns: 2,
+            prompt_tokens: "5", completion_tokens: 450, total_tokens: 1650,
+          },
+        }),
+      ));
+      onComplete();
+    });
+    const { result: result6b } = renderHook(() => useTestChat());
+    await act(async () => { await result6b.current.sendMessage("test"); });
+
+    const rca6b = lastAgent(result6b)?.rca;
+    expect(rca6b?.metricsPending).toBe(true);
+    expect(rca6b?.tokenMetricsAvailable).toBe(false);
+    expect(rca6b?.promptTokens).toBe(0);
+
+    // The artifact path inherits the same classification through the
+    // shared helper.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "investigation_summary", schema_version: "1.0", summary: "s",
+          options: [{ workflow_id: "w-art-tok" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: 3, llm_turns: 2,
+            prompt_tokens: "5", completion_tokens: 450, total_tokens: 1650,
+          },
+        },
+        { type: "investigation_summary" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result6c } = renderHook(() => useTestChat());
+    await act(async () => { await result6c.current.sendMessage("test"); });
+
+    const rca6c = lastAgent(result6c)?.rca;
+    expect(rca6c?.metricsPending).toBe(true);
+    expect(rca6c?.tokenMetricsAvailable).toBe(false);
+
+    // Each token counter's malformed arm is pinned independently —
+    // the shared helper's symmetry is probed, not assumed.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{ workflow_id: "w-comp" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: 3, llm_turns: 2,
+            prompt_tokens: 1200, completion_tokens: { bad: 1 }, total_tokens: 1650,
+          },
+        }),
+      ));
+      onComplete();
+    });
+    const { result: result6d } = renderHook(() => useTestChat());
+    await act(async () => { await result6d.current.sendMessage("test"); });
+
+    expect(lastAgent(result6d)?.rca?.metricsPending).toBe(true);
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{ workflow_id: "w-total" }],
+          rca: {
+            severity: "high", confidence: 0.7, target: "x", causal_chain: [],
+            tool_calls_count: 3, llm_turns: 2,
+            prompt_tokens: 1200, completion_tokens: 450, total_tokens: "1650",
+          },
+        }),
+      ));
+      onComplete();
+    });
+    const { result: result6e } = renderHook(() => useTestChat());
+    await act(async () => { await result6e.current.sendMessage("test"); });
+
+    expect(lastAgent(result6e)?.rca?.metricsPending).toBe(true);
+    expect(lastAgent(result6e)?.rca?.tokenMetricsAvailable).toBe(false);
 
     // An all-rejected options list is wire garbage — prior valid
     // options survive; only a genuinely empty list clears.

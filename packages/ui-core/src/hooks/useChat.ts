@@ -531,7 +531,7 @@ export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try agai
 // Shared RCA metrics classification for both ingestion paths: a
 // counter that is absent OR malformed (non-number/non-finite) counts
 // as pending — a malformed counter must not display as a genuine
-// zero (the #90 unavailable-vs-zero display contract).
+// zero (the unavailable-vs-zero display contract).
 function rcaMetrics(
   rca: unknown,
   earlyRca: boolean,
@@ -542,8 +542,13 @@ function rcaMetrics(
   const counter = (v: unknown): number | undefined =>
     typeof v === "number" && Number.isFinite(v) ? v : undefined;
   const has = (v: string): boolean => r[v] !== undefined;
+  // A PRESENT counter that is not a finite number is unavailable, not
+  // a genuine zero — pending covers it (all five counters).
+  const malformed = (v: string): boolean => has(v) && counter(r[v]) === undefined;
   const tokenMetricsPresent = has("prompt_tokens") || has("completion_tokens") || has("total_tokens");
-  const tokenMetricsAvailable = has("prompt_tokens") && has("completion_tokens") && has("total_tokens");
+  const tokenMetricsAvailable = counter(r.prompt_tokens) !== undefined
+    && counter(r.completion_tokens) !== undefined
+    && counter(r.total_tokens) !== undefined;
   const zeroSerialized = counter(r.tool_calls_count) === 0 && counter(r.llm_turns) === 0
     && (!optionsPresent || observedToolCalls > 0);
   return {
@@ -552,6 +557,9 @@ function rcaMetrics(
     metricsPending: earlyRca
       || counter(r.tool_calls_count) === undefined
       || counter(r.llm_turns) === undefined
+      || malformed("prompt_tokens")
+      || malformed("completion_tokens")
+      || malformed("total_tokens")
       || (tokenMetricsPresent && !optionsPresent)
       // Older early-RCA payloads serialized unavailable counters as
       // zero instead of omitting them.
@@ -1839,7 +1847,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               .filter((o): o is WorkflowOption => o !== undefined);
             // An ALL-rejected non-empty list is wire garbage, not a
             // no-matches result — prior valid options survive; only a
-            // genuinely empty list clears (the #127 empty contract).
+            // genuinely empty list clears (a wire no-matches result).
             if (mappedOptions.length > 0 || payload.options.length === 0) {
               updates.workflowOptions = mappedOptions;
             }
@@ -2305,7 +2313,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               .filter((o: WorkflowOption | undefined): o is WorkflowOption => o !== undefined);
             // An ALL-rejected non-empty list is wire garbage, not a
             // no-matches result — prior valid options survive; only a
-            // genuinely empty list clears (the #127 empty contract).
+            // genuinely empty list clears (a wire no-matches result).
             if (mappedOptions.length > 0 || parsed.options.length === 0) {
               updates.workflowOptions = mappedOptions;
             }
