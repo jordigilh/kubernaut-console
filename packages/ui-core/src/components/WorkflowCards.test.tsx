@@ -503,22 +503,25 @@ describe("WorkflowCards", () => {
       vi.restoreAllMocks();
     });
 
-    it("UT-CONSOLE-503-001: recommended card with workflowId undefined renders without 'undefined' text and Execute stays disabled", () => {
+    it("UT-CONSOLE-503-001: an id-bearing recommended card with an abstained name renders clean and stays executable", () => {
+      // The hook-level filter (pinned in useChat.stream-arms 005)
+      // guarantees every option reaching this component carries an id;
+      // the component contract this cell pins is the name-abstain
+      // render: no "undefined" text, Execute usable.
       const opts: WorkflowOption[] = [
-        { name: "nameless-recommended", description: "d", recommended: true },
+        { workflowId: "wf-nameless", description: "d", recommended: true },
       ];
       const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
-      // Renders without throwing (reaching the assertions proves it).
-      expect(screen.getByText("nameless-recommended")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /execute/i })).toBeDisabled();
+      expect(screen.getByText("d")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /execute/i })).toBeEnabled();
       expect(container.textContent).not.toContain("undefined");
     });
 
-    it("UT-CONSOLE-503-002: two ruled-out options with workflowId undefined render with distinct keys and no React duplicate-key warnings", () => {
+    it("UT-CONSOLE-503-002: id-bearing ruled-out siblings render with distinct keys and no duplicate-key warnings", () => {
       const spy = vi.spyOn(console, "error").mockImplementation(() => {});
       const opts: WorkflowOption[] = [
-        { name: "ruled-a", ruledOutReason: "reason a", recommended: false },
-        { name: "ruled-b", ruledOutReason: "reason b", recommended: false },
+        { workflowId: "wf-a", name: "ruled-a", ruledOutReason: "reason a", recommended: false },
+        { workflowId: "wf-b", name: "ruled-b", ruledOutReason: "reason b", recommended: false },
       ];
       const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
       expect(screen.getByText("ruled-a")).toBeInTheDocument();

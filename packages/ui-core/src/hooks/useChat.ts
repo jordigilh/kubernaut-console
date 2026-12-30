@@ -107,9 +107,9 @@ export interface RCAData {
 }
 
 export interface WorkflowOption {
+  workflowId: string;
   // A malformed or absent wire value abstains to undefined — the
   // progressive schema never guaranteed these on every message.
-  workflowId?: string;
   name?: string;
   description?: string;
   risk?: string;
@@ -126,8 +126,12 @@ function toWorkflowOption(o: unknown): WorkflowOption | undefined {
   // A non-record item abstains (the wire-string convention) — a null
   // element must not throw inside the dispatch.
   if (!isRecord(o) || Array.isArray(o)) return undefined;
+  const workflowId = asNullableString(o.workflow_id) ?? asNullableString(o.workflowId);
+  // An option without an id can never execute — abstain the whole
+  // item rather than mint an unusable render surface.
+  if (!workflowId) return undefined;
   return {
-    workflowId: asNullableString(o.workflow_id) ?? asNullableString(o.workflowId) ?? undefined,
+    workflowId,
     name: asNullableString(o.name) ?? undefined,
     description: asNullableString(o.description) ?? undefined,
     risk: asNullableString(o.risk) ?? undefined,

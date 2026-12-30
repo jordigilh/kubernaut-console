@@ -1080,12 +1080,18 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
 
     // The artifact branch maps the same fields through the SAME shared
     // normalizer — pin the parity arm (a decision-only probe would miss
-    // a reintroduced divergent copy).
+    // a reintroduced divergent copy). An id-less option abstains the
+    // whole item; a null element abstains without throwing (the
+    // item-shape gate).
     mockStream(({ onEvent, onComplete }) => {
       onEvent(progressArtifact(
         {
           type: "investigation_summary", schema_version: "1.0",
-          options: [{ workflow_id: { bad: 1 }, name: { bad: 1 }, ruled_out_reason: { bad: 1 }, parameters: 42 }],
+          options: [
+            { workflow_id: { bad: 1 }, name: { bad: 1 }, ruled_out_reason: { bad: 1 }, parameters: 42 },
+            null,
+            { workflow_id: "w-art", name: { bad: 1 } },
+          ],
         },
         { type: "investigation_summary" },
         "",
@@ -1095,11 +1101,12 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     const { result: result4 } = renderHook(() => useTestChat());
     await act(async () => { await result4.current.sendMessage("test"); });
 
-    const opt3 = lastAgent(result4)?.workflowOptions?.[0];
-    expect(opt3?.workflowId).toBeUndefined();
-    expect(opt3?.name).toBeUndefined();
-    expect(opt3?.ruledOutReason).toBeUndefined();
-    expect(opt3?.parameters).toBeUndefined();
+    expect(result4.current.error).toBeNull();
+    // Only the id-bearing item survives; its malformed name abstains.
+    const opts4 = lastAgent(result4)?.workflowOptions ?? [];
+    expect(opts4).toHaveLength(1);
+    expect(opts4[0]?.workflowId).toBe("w-art");
+    expect(opts4[0]?.name).toBeUndefined();
   });
 
   it("UT-CONSOLE-503-006: an empty-string boundary abstains like a non-string at the execution_progress and verification_step sites", async () => {
