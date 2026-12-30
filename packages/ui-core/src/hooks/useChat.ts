@@ -2270,7 +2270,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           if (Array.isArray(parsed.options)) {
             updates.workflowOptions = parsed.options
               .map(toWorkflowOption)
-              .filter((o): o is WorkflowOption => o !== undefined);
+              .filter((o: WorkflowOption | undefined): o is WorkflowOption => o !== undefined);
           }
 
           artifactRef.current = "";
