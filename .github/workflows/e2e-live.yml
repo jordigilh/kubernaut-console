@@ -1411,6 +1411,9 @@ jobs:
         # fixture (test/infrastructure/keycloak-realm-demo.json).
         env:
           LIVE_E2E_DENY_CLIENT_SECRET: ${{ vars.LIVE_E2E_DENY_CLIENT_SECRET || 'e2e-apifrontend-secret' }}
+          # Same realm direct-grant client as the deny secret; sre-named var
+          # falls back to the deny-named repo var.
+          LIVE_E2E_SRE_CLIENT_SECRET: ${{ vars.LIVE_E2E_SRE_CLIENT_SECRET || vars.LIVE_E2E_DENY_CLIENT_SECRET || 'e2e-apifrontend-secret' }}
         run: |
           set -euo pipefail
           args=(
@@ -1444,6 +1447,11 @@ jobs:
           # (the deny-persona credentials ride the env: the persona pair at
           # the job level — LIVE_E2E_DENY_USERNAME / LIVE_E2E_DENY_PASSWORD —
           # and the step-scoped LIVE_E2E_DENY_CLIENT_SECRET above)
+          # #489: fail the lane HERE if the sre persona is denied any
+          # consumed tool, instead of hours of suite timeouts.
+          e2e/live/scripts/kind-verify-sre-persona.sh \
+            --hub-kubeconfig "${HUB_KUBECONFIG}" \
+            --keycloak-url "${LIVE_E2E_KEYCLOAK_URL}"
 
       - name: Create fresh live fault fixtures
         id: fixtures

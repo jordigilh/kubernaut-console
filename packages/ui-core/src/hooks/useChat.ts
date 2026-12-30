@@ -20,6 +20,7 @@ import { deriveChatHistoryKeys, type ChatHistoryScope, type ChatHistoryStore, ty
 import { maxChatPhase } from "../lib/phase-rank";
 import { isRecord } from "../lib/type-guards";
 import { liveRarApprovalRef, type ApprovalRefMarker } from "../lib/approval-ref";
+import { asNullableString } from "../lib/wire-string";
 import { isInvestigationSummary, type InvestigationSummary } from "../lib/schemas/investigation-summary";
 import {
   FOLLOWUP_MAX_QUESTION_BYTES,
@@ -133,6 +134,9 @@ export interface ApprovalRequest {
    * side card's token comes from that read — the SSE artifact's copy is
    * discarded at the marker write. */
   reviewToken?: string;
+  /** The RAR instance UID — the approval-round identity on the wire.
+   * Keys the marker's round. */
+  rarUid?: string;
   /** The read's own decision record, verbatim from the
    * kubernaut_get_approval_request DTO: "Pending" while no decision is
    * recorded, the decision value ("Approved" | "Rejected" | "Expired" |
@@ -153,6 +157,9 @@ export interface ApprovalResolution {
   decidedAt?: string;
   decisionMessage?: string;
   workflowOverride?: { workflowName: string; parameters?: Record<string, string>; rationale?: string };
+  /** The RAR instance UID — keys which round's marker this resolution may
+   * stamp. */
+  rarUid?: string;
 }
 
 // approval_request / approval_request_resolved are
@@ -160,10 +167,10 @@ export interface ApprovalResolution {
 // payload must surface visibly, never silently vanish (these events
 // render ONLY the reference marker; the side card is fed solely by the
 // verified kubernaut_get_approval_request read, never by this payload).
-// The full card shape is validated deliberately (the plan of record
-// keeps shape validation), even though the marker write consumes only
-// the name; optional fields are left unchecked, matching the interfaces
-// above.
+// Shape validation stays; optional fields unchecked. rarUid is normalized
+// per handler via the wire family's asNullableString — a malformed value
+// never reaches the MARKER; the stored resolution object keeps the parsed
+// payload verbatim (its rarUid read through the same normalization).
 export function isApprovalRequest(data: unknown): data is ApprovalRequest {
   if (!isRecord(data)) return false;
   return (
@@ -181,6 +188,13 @@ export function isApprovalResolution(data: unknown): data is ApprovalResolution 
     typeof data.name === "string" &&
     (data.decision === "Approved" || data.decision === "Rejected" || data.decision === "Expired" || data.decision === "Cancelled")
   );
+}
+
+/** Same approval round when both sides carry the same RAR instance UID, or
+ * when either side lacks it (the status-minted and restored surfaces —
+ * those fall to the name-only fallback). */
+function isSameApprovalRound(markerUid: string | undefined, eventUid: string | undefined): boolean {
+  return !markerUid || !eventUid || markerUid === eventUid;
 }
 
 export interface AlignmentFinding {
@@ -252,6 +266,12 @@ export interface ChatMessage {
    */
   approvalRef?: ApprovalRefMarker;
   approvalResolution?: ApprovalResolution;
+  /** The RAR instance UID stamped with the marker — the approval-round
+   * identity. Absent on status-minted and restored markers; those fall to
+   * the name-only fallback. Never persisted: the history store's save-side
+   * allowlist (toSnapshotMessage) drops it — identity rides every wire
+   * event, not client state. */
+  rarUid?: string;
   rrId?: string;
   alertName?: string;
   namespace?: string;
@@ -1937,18 +1957,36 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // already converged a marker for this RAR (it can append its own
           // `approval-<rar>` message before this SSE artifact lands), the
           // artifact must not stamp a SECOND one.
+          const rarUid = asNullableString(parsed.rarUid) ?? undefined;
           setMessages((prev) => {
-            // The dedup is TURN-SCOPED (the current turn is at/after the
-            // last user message): only a marker the CURRENT turn already
-            // set suppresses this write — a re-armed same-name RAR on a
-            // later turn gets a fresh marker.
+            // Turn-scoped, uid-keyed dedup: a re-armed round converges onto
+            // the in-turn marker's own message (never a second marker).
+            // Ordering contract: DD R3/R4.
             const lastUserIdx = prev.findLastIndex((m) => m.role === "user");
-            if (prev.some((m, i) => i >= lastUserIdx && m.approvalRef?.ref === parsed.name)) return prev;
-            return prev.map((m) => (m.id === target.agentMsgId
-              // CR #6 sibling: writing this RAR's marker drops any prior
-              // RAR's resolution (the dedup above means the target's ref is
-              // absent or different — never this RAR's preserved pair).
-              ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: undefined }
+            const scanFloor = Math.max(lastUserIdx, 0);
+            let inTurnMarkerIdx = -1;
+            for (let i = prev.length - 1; i >= scanFloor; i--) {
+              if (prev[i].approvalRef?.ref === parsed.name) { inTurnMarkerIdx = i; break; }
+            }
+            if (inTurnMarkerIdx !== -1) {
+              const markerUid = prev[inTurnMarkerIdx].rarUid;
+              const resolutionUid = asNullableString(prev[inTurnMarkerIdx].approvalResolution?.rarUid) ?? undefined;
+              if (markerUid !== undefined && isSameApprovalRound(markerUid, rarUid)) return prev;
+              if (markerUid === undefined && rarUid === undefined) return prev;
+              // An uid-LESS marker ADOPTS the request's uid; a same-round
+              // resolution (its own rarUid matching) survives the adoption.
+              const keepResolution = markerUid === undefined && resolutionUid === rarUid;
+              const writeIdx = inTurnMarkerIdx;
+              return prev.map((m, i) => (i === writeIdx
+                ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: keepResolution ? prev[writeIdx].approvalResolution : undefined, rarUid }
+                : m));
+            }
+            const writeIdx = prev.findIndex((m) => m.id === target.agentMsgId);
+            if (writeIdx === -1) return prev;
+            return prev.map((m, i) => (i === writeIdx
+              // The re-arm write drops whatever pair the message carried
+              // (the fresh round is PENDING); rarUid is set-or-clear.
+              ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: undefined, rarUid }
               : m));
           });
         } catch {
@@ -1979,11 +2017,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // both show it and the card stops offering decisions on a decided
           // request. Falls back to the active agent message when no marker
           // exists yet (the pre-split behavior).
+          const rarUid = asNullableString(parsed.rarUid) ?? undefined;
           setMessages((prev) => {
-            // findLastIndex (newest) matches sideCardResolution's findLast:
-            // a re-armed RAR converges onto the current turn's marker.
+            // The CANDIDATE is the single newest name-matching marker; its
+            // uid selects the branch — a mismatch ABSTAINS (DD R4).
             const idx = prev.findLastIndex((m) => m.approvalRef?.ref === parsed.name);
             if (idx !== -1) {
+              if (!isSameApprovalRound(prev[idx].rarUid, rarUid)) return prev;
+              // The stamp never BACK-FILLS the marker's uid — identity
+              // comes from the mint, never the stamp.
               const updated = [...prev];
               updated[idx] = { ...updated[idx], approvalResolution: parsed };
               return updated;
@@ -1992,8 +2034,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
             // resolution arriving before any marker strands the resolution
             // on the turn message while the marker later lands elsewhere —
             // the ref+resolution same-message match (sideCardResolution,
-            // AgentBubble) never converges.
-            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: parsed } : m));
+            // AgentBubble) never converges. rarUid is set-or-clear.
+            return prev.map((m) => (m.id === target.agentMsgId ? { ...m, approvalRef: liveRarApprovalRef(parsed.name), approvalResolution: parsed, rarUid } : m));
           });
         } catch {
           // Non-JSON approval_request_resolved payload
