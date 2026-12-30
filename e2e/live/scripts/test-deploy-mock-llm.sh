@@ -203,6 +203,7 @@ print("deployment env pinned")
 
 # Autonomous chain with fleet cluster_id.
 a = by["console_e2e_autonomous_fix"]
+assert a["caller"] == "af", "the autonomous selector must stay af-gated or it can match KA requests (#514 sibling pin)"
 assert a["tool_call"]["name"] == "kubernaut_remediate"
 assert a["tool_call"]["arguments"]["cluster_id"] == "remote-cluster"
 assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remediate:rr_id"
@@ -210,6 +211,15 @@ assert a["next_tool_call"]["arguments"]["name"] == "$from_tool:kubernaut_remedia
 # Signal-based selectors carry registered workflow IDs.
 sig = by["console_e2e_signal_statefulset"]
 assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
+# Scoped to the autonomous RCA submission (kubernaut@6431bfa0 scenarios/selector.go
+# gates caller+phase): signal_patterns alone match ANY request whose accumulated
+# conversation carries the signal name, so an unscoped selector steals KA's
+# interactive discovery requests and serves a phase-illegal submit_result (#514).
+for sel_name in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop"):
+    sel = by[sel_name]
+    assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
+mem = by["console_e2e_signal_memory"]
+assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
