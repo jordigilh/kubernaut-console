@@ -4210,11 +4210,15 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(raw005.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES + 1);
   });
 
-  it("UT-CONSOLE-510-006: BOTH OR arms at once — a stored marker over an over-cap keyed-loss trim stays true while the trim still runs (the OR's full matrix)", () => {
+  it("UT-CONSOLE-510-006: BOTH OR arms at once — a stored marker over an over-cap keyed-loss trim stays true while the trim still runs", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    // 001's trim-loss shape PLUS 003's stored marker: an implementation
-    // that XORs the arms, lets the stored value suppress the trim's
-    // detection, or vice versa, fails here. AU-2/AU-3/CC6.1.
+    // 001's trim-loss shape PLUS 003's stored marker: this input fails XOR
+    // and AND combinations of the two arms (the marker reads false where
+    // the honest OR reads true). Variants that keep true on
+    // (stored=true, trim=true) — e.g. stored-suppresses-trim — are
+    // equivalent mutants AT THIS SURFACE (the projection's only observable
+    // is the boolean); the trim-ran assertions below pin that the trim
+    // itself still executed. AU-2/AU-3/CC6.1.
     seedLegacySnapshot(overCapKeyedLossMessages("rc-both"), { historyIncomplete: true });
     const restored = store.load();
     expect(restored).not.toBeNull();
@@ -4227,15 +4231,15 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(restored!.messages.some((m) => m.id === "rc-both-anchor")).toBe(true);
   });
 
-  it("UT-CONSOLE-510-007: an EXACTLY-at-cap snapshot never marks — the boundary is guarded twice, so the observable behavior is pinned", () => {
+  it("UT-CONSOLE-510-007: an EXACTLY-at-cap snapshot restores untrimmed and unmarked — the observable at-cap behavior", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed: the projection's `>`
     // guard skips the trim AND trimToCountCap's own `<= cap` early return
     // would skip it too — the at-cap window restores untrimmed and
-    // unmarked (CC6.1: no false incomplete note). The second layer means
-    // an off-by-one in the projection guard alone is unobservable here;
-    // this cell pins the boundary BEHAVIOR, and UT-CONSOLE-493-005 pins
-    // the save-side twin.
+    // unmarked (CC6.1: no false incomplete note). The two layers make a
+    // projection-guard off-by-one UNOBSERVABLE at this surface (the same
+    // input reaches the trim's own early return); this cell pins the
+    // observable BEHAVIOR, and UT-CONSOLE-493-005 pins the save-side twin.
     const pairs = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => message({
       id: `rc-b-${i}`, timestamp: i + 1, serverMessageId: `mid-rc-b-${i}`,
       serverTime: `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,

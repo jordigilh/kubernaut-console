@@ -60,8 +60,15 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     // undoes the transcript's margin-0/pre-wrap capture so the note body
     // gets the same UA defaults the chat surface gets. Parity is pinned
     // against the chat stylesheet itself: FULL declaration values, exact
-    // equality (a prefix match would pass on a longer shorthand).
-    const declarationOf = (block: string, property: string) => new RegExp(`${property}: ([^;]+);`).exec(block)?.[1];
+    // equality, extracted the same hardened way as
+    // investigations-page.css.test.ts (comments stripped first, exact
+    // property anchoring, LAST declared value wins — a prefix match or an
+    // earlier duplicate cannot pass).
+    const declarationOf = (block: string, property: string): string | undefined => {
+      const withoutComments = block.replace(/\/\*[\s\S]*?\*\//g, "");
+      const matches = [...withoutComments.matchAll(new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+);`, "g"))];
+      return matches.at(-1)?.[1]?.trim();
+    };
     const chatBlock = /\.kn-chat \.kn-restored-notice \{([^}]*)\}/.exec(chatCss);
     expect(chatBlock).not.toBeNull();
     const chatPadding = declarationOf(chatBlock![1], "padding");
@@ -69,12 +76,12 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     const paneBlock = /\.kn-inv-history-transcript \.kn-restored-notice \{([^}]*)\}/.exec(css);
     expect(paneBlock).not.toBeNull();
     expect(declarationOf(paneBlock![1], "padding")).toBe(chatPadding);
-    // Declaration-presence pins, each anchored by its terminating semicolon
-    // — the specificity argument is structural in the selector itself.
+    // The p override's declarations, each anchored by its terminating
+    // semicolon — the specificity argument is structural in the selector.
     const override = /\.kn-inv-history-transcript \.kn-restored-notice p \{([^}]*)\}/.exec(css);
     expect(override).not.toBeNull();
-    for (const declaration of ["margin: 1em 0;", "white-space: normal;", "word-break: normal;"]) {
-      expect(override![1]).toContain(declaration);
+    for (const [property, value] of [["margin", "1em 0"], ["white-space", "normal"], ["word-break", "normal"]] as const) {
+      expect(declarationOf(override![1], property)).toBe(value);
     }
   });
 });

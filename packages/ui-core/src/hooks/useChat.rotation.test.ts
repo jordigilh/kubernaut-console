@@ -1197,9 +1197,12 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     expect(readRaw(storage, keysB.snapshot).historyIncomplete).toBeUndefined(); // no read-side-loss inheritance
     // A later ordinary save from this mount stays clean — the re-based
-    // ref does not resurrect the loss.
+    // ref does not resurrect the loss. The sent text proves the save RAN
+    // (a vacuous pass reads the already-undefined field).
     act(() => { void result.current.sendMessage("post-clear work"); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
-    expect(readRaw(storage, keysB.snapshot).historyIncomplete).toBeUndefined();
+    const successorFinal = readRaw(storage, keysB.snapshot) as { historyIncomplete?: boolean; messages: Array<{ text: string }> };
+    expect(successorFinal.messages.some((m) => m.text === "post-clear work")).toBe(true); // the save ran
+    expect(successorFinal.historyIncomplete).toBeUndefined();
   });
 });
