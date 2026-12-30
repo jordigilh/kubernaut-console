@@ -1081,4 +1081,47 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     // The burial stays honest: the evicted pair is absent from the window.
     expect((raw.messages as Array<{ id: string }>).some((m) => m.id === "rd-oldest")).toBe(false);
   });
+
+  it("UT-CONSOLE-CHAT-071 (#510): an AUTOMATIC rotation's successor save carries the read-side marker — the dirty branch of automaticGapInputs, never the marker-less carry", async () => {
+    const storage = new MemoryStorage();
+    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keysA) throw new Error("key derivation unavailable in test environment");
+
+    // Same legacy-loss shape as 070: the restored view carries the marker
+    // while the raw bytes do not, so the seed (the store's gap state) is
+    // dirty against the ref. AU-2/AU-3: pre-fix the rotation's
+    // automaticGapInputs took the carried branch (the marker-less raw
+    // value) and the marker was silently dropped through the rotation.
+    const keyedOldest = { id: "rr-oldest", role: "agent" as const, text: "t", timestamp: 1, serverMessageId: "mid-rr-oldest", serverTime: "2026-12-21T09:00:00Z" };
+    const keyedAnchor = { id: "rr-anchor", role: "agent" as const, text: "t", timestamp: 2, serverMessageId: "mid-rr-anchor", serverTime: "2026-12-21T11:00:00Z" };
+    const keyless = Array.from({ length: 199 }, (_, i) => ({ id: `rr-k-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i }));
+    storage.setItem(keysA.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: Date.now(),
+      messages: [keyedOldest, keyedAnchor, ...keyless], draft: "", phase: null, interruptedAtSave: false,
+      stitchingProvenance: "bridge",
+    }));
+    const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+    const restored = store.load();
+    expect(restored!.historyIncomplete).toBe(true);
+    const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
+    const { result } = renderHook(() => useScopedChat(integration));
+    await act(async () => {});
+    expect(result.current.historyIncomplete).toBe(true);
+
+    // The automatic rotation (resetContext): the successor save's
+    // automaticGapInputs takes the DIRTY branch (ref !== seed) and passes
+    // the ref's true — the marker survives into the successor drawer.
+    gating = true;
+    act(() => { result.current.resetContext(); });
+    const rotatedId = result.current.getConversationId();
+    expect(rotatedId).toBeTruthy();
+    expect(rotatedId).not.toBe(CONVERSATION_A);
+    gating = false;
+    const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+    gating = true;
+    await act(async () => { derivationGates[0](keysB!); });
+    const successorRaw = JSON.parse(String(storage.getItem(keysB!.snapshot))) as Record<string, unknown>;
+    expect(successorRaw.historyIncomplete).toBe(true); // the read-side marker survived the rotation
+    expect((successorRaw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
 });

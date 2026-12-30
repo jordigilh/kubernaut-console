@@ -874,7 +874,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // at mount and the first save persists it, mirroring the fresh-owner
   // rule; when stored and restored agree the seed equals the old value and
   // the omit-carry semantics are unchanged.
-  const historyIncompleteSeedRef = useRef<boolean>(restored ? history!.store.readPersistedGapState().historyIncomplete : false);
+  // The useState initializer runs ONCE — useRef's argument would re-run the
+  // store read (getItem + JSON.parse of the snapshot) on every render; the
+  // ref stays the mutable seed the rotation/clear paths re-base.
+  const [historyIncompleteSeedInit] = useState(() => restored ? history!.store.readPersistedGapState().historyIncomplete : false);
+  const historyIncompleteSeedRef = useRef<boolean>(historyIncompleteSeedInit);
+  // #510 (D4): the checkpoint seed deliberately keeps the PROJECTED view —
+  // the read trim never touches the checkpoint, so store and projection
+  // cannot diverge for it.
   const cappedGapFloorSeedRef = useRef<string | null>(restored?.cappedGapFloor ?? null);
   // The recoverable-gap checkpoint: the earliest time among the tail events
   // the eviction guard's cap withheld. The ref is the synchronous authority
