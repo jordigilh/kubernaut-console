@@ -24,8 +24,8 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-// The MemoryStorage instance is per FILE, not per cell — the sign-out cells
-// below run mode-all sweeps, so each cell starts from a clean store.
+// The runner clears no storage between cells — the sign-out cells below run
+// mode-all sweeps, so each cell starts from a clean store itself.
 beforeEach(() => {
   localStorage.clear();
 });
@@ -98,12 +98,14 @@ describe("Chat presentation authentication control", () => {
   // can cover a key that did not exist at sweep time. Only the session
   // sentinel at the owner's drawerPrefix can refuse it, and the two arms
   // below are exactly the ones where no other sentinel lands.
-  const requireScopeKeys = async (scope: { source: string; principal: string; session: string }) => {
+  type FixtureScope = { source: string; principal: string; session: string };
+  const makeScope = (session: string): FixtureScope => ({ source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session });
+  const requireScopeKeys = async (scope: FixtureScope) => {
     const scopeKeys = await deriveChatHistoryScopeKeys(scope);
     if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
     return scopeKeys;
   };
-  const drawerKeysUnderOutgoingPrefix = async (scope: { source: string; principal: string; session: string }): Promise<string[]> => {
+  const drawerKeysUnderOutgoingPrefix = async (scope: FixtureScope): Promise<string[]> => {
     const prefix = (await requireScopeKeys(scope)).drawerPrefix;
     const drawers: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
@@ -133,7 +135,7 @@ describe("Chat presentation authentication control", () => {
   // Positive control: the persist pipeline is PROVEN live before the
   // sign-out click (the draft lands under the predecessor drawer via the
   // 250ms debounce) — the later absence assertion cannot pass vacuously.
-  const waitForDraftPersisted = async (scope: { source: string; principal: string; session: string }): Promise<void> => {
+  const waitForDraftPersisted = async (scope: FixtureScope): Promise<void> => {
     await waitFor(async () => {
       const drawers = await drawerKeysUnderOutgoingPrefix(scope);
       expect(drawers.join("\n")).toContain("secret-kept-draft");
@@ -141,16 +143,27 @@ describe("Chat presentation authentication control", () => {
   };
   // Positive post-state: the fix's own artifact — the session sentinel at
   // the owner's prefix (written synchronously in handleSignOut).
-  const expectSentinelPresent = async (scope: { source: string; principal: string; session: string }): Promise<void> => {
+  const expectSentinelPresent = async (scope: FixtureScope): Promise<void> => {
     const scopeKeys = await requireScopeKeys(scope);
     expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys.drawerPrefix))).not.toBeNull();
+  };
+  const clickSignOut = (link: HTMLElement): MouseEvent => {
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(link, click);
+    return click;
+  };
+  const clickSignOutAndAssertBlocked = (link: HTMLElement): void => {
+    expect(clickSignOut(link).defaultPrevented).toBe(true);
+  };
+  const clickSignOutAndAssertNavigated = (link: HTMLElement): void => {
+    expect(clickSignOut(link).defaultPrevented).toBe(false);
   };
   it("IT-CONSOLE-AUTH-007 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when the invalidation's own cleanup failed (blocked arm)", async () => {
     // The #403 receipted quota-cliff arm: invalidate returns false — its
     // sweep and sentinel never land. Pre-fix (RED), the async rekey save and
     // the pagehide flush wrote {"messages":[],"draft":"secret-kept-draft"}
     // under the un-tombstoned successor key (probe receipt, DD §1).
-    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505a" };
+    const scope = makeScope("sess-505a");
     const invalidate = vi.fn(() => false);
     render(
       <AuthContext.Provider value={{ ...makeChipAuth(), lifecycle: { generation: 1, isCurrent: () => true, invalidate, observeBackendIncarnation: vi.fn() } }}>
@@ -163,9 +176,7 @@ describe("Chat presentation authentication control", () => {
     const link = await screen.findByRole("link", { name: /sign out as/i });
     await typeKeptDraft();
     await waitForDraftPersisted(scope);
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    fireEvent(link, click);
-    expect(click.defaultPrevented).toBe(true);
+    clickSignOutAndAssertBlocked(link);
     // The owner's own sentinel landed synchronously — the blocked arm's only
     // fence (the ratified DD §8 residual: no rollback on a blocked sign-out).
     await expectSentinelPresent(scope);
@@ -183,7 +194,7 @@ describe("Chat presentation authentication control", () => {
     // tombstones it and nothing refuses the later writes. The mock models
     // that arm exactly; the OWNER's own keys are derived (the pre-control
     // proves it) — the two derivations are distinct (DD §1).
-    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505b" };
+    const scope = makeScope("sess-505b");
     const invalidate = vi.fn(() => {
       sweepScopedChatHistory(localStorage, { mode: "all" });
       return true;
@@ -199,9 +210,7 @@ describe("Chat presentation authentication control", () => {
     const link = await screen.findByRole("link", { name: /sign out as/i });
     await typeKeptDraft();
     await waitForDraftPersisted(scope);
-    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    fireEvent(link, click);
-    expect(click.defaultPrevented).toBe(false);
+    clickSignOutAndAssertNavigated(link);
     await expectSentinelPresent(scope);
     await settleRekeyWindow();
     fireEvent(window, new Event("pagehide"));
@@ -213,7 +222,7 @@ describe("Chat presentation authentication control", () => {
     // through the SAME rekey save, and the intentional draft survival
     // (IT-CONSOLE-170-004) must keep working — with no sentinel at the
     // prefix, which would silently close the store on the next save.
-    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505c" };
+    const scope = makeScope("sess-505c");
     render(
       <AuthContext.Provider value={makeChipAuth()}>
         <ScopedChatOwnerProvider scope={scope}>
@@ -227,10 +236,7 @@ describe("Chat presentation authentication control", () => {
     fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
     // The rekey save is the POSITIVE condition — the repo's waitFor-on-
     // storage convention (ChatOwner.history.test.tsx:347).
-    await waitFor(async () => {
-      const drawers = await drawerKeysUnderOutgoingPrefix(scope);
-      expect(drawers.join("\n")).toContain("secret-kept-draft");
-    });
+    await waitForDraftPersisted(scope);
     fireEvent(window, new Event("pagehide"));
     const drawers = await drawerKeysUnderOutgoingPrefix(scope);
     expect(drawers.join("\n")).toContain("secret-kept-draft");
