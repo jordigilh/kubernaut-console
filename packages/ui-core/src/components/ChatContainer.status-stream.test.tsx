@@ -2330,10 +2330,18 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // shape (a retry read, NOT a re-arm — the discriminating case).
     const readToken = () => (options?.sameToken ? `v1:` : `v${readSeq}:`) + "aa".repeat(32);
     // The DTO uid derives at RESOLVE time (the same discipline as the
-    // token): cells resolve their held reads after the rendered-content
-    // gates settle, so the sequence is stable at resolve time.
+    // token): the held read's payload is built when the cell resolves it,
+    // so a second read started before the resolve would derive the
+    // then-current sequence — cells resolve promptly after their
+    // rendered-content gates, and the harness's held-read fault flag
+    // catches a second concurrent hold.
     const readUid = () => options?.fixedUid ?? `uid-${readSeq}`;
-    const readReason = () => (readSeq === 1 ? "Production approval required" : "Re-armed round content");
+    // fixedUid = the same-round retry shape: the reason must NOT claim a
+    // re-arm (the cell's premise is that this is the SAME round).
+    const readReason = () => {
+      if (options?.fixedUid) return "Re-read round content";
+      return readSeq === 1 ? "Production approval required" : "Re-armed round content";
+    };
     // Read holding: once armed, reads resolve only
     // via resolveHeldRead until one is released (single-shot — the arming
     // clears with it); for the deferred-window interleaving. A
@@ -3310,6 +3318,36 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
   });
 
+  // The missing-binding branch's PLAIN-FALSE arm (a transport-failure
+  // refresh — nothing landed, no writes): the could-not-be-read banner.
+  // The re-baselines moved its siblings to the "unbound" wording; this
+  // pins the arm that remains.
+  it("UT-CONSOLE-495-009: a transport-failure binding refresh renders the could-not-be-read banner", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-e",
+      dtoUidForRead: () => "uid-1",
+      tokenForRead: () => null,
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // From here the refresh's re-read REJECTS (transport failure): the
+    // refresh returns plain false — nothing landed, no writes.
+    mockCallMcpTool.mockImplementation(async (toolName: string) => {
+      throw new Error(`transport failure: ${toolName}`);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await drainMicrotasks(6);
+    });
+    await act(async () => { await drainMicrotasks(8); });
+    await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request could not be read\. Re-read the request before deciding/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+  });
+
   // DTO-uid acceptance cells (DD docs/tests/495, G1/G2/G4/G7 + G6/G8 below).
   // The prior-slice re-baselines above carry G3/G5 (GREEN-only pins — the
   // useChat resolution guard and the proven-uid invalidation) and the
@@ -3478,7 +3516,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // Gate on the RENDERED read-2 content (a landing regression that
     // suppressed the card write fails here), then the same-uid no-remount
     // claim: the typed reason survives.
-    await waitFor(() => expect(screen.getByText(/Re-armed round content/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Re-read round content/i)).toBeInTheDocument());
     expect(screen.getByRole("textbox", { name: /reason/i })).toHaveValue("looks safe to me");
 
     // The uid-change arm: a genuine re-arm (new uid) on the IDENTICAL token
