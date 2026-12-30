@@ -58,7 +58,14 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     // padding (the .kn-chat-scoped rule never matches here), and the p
     // override undoes the transcript's margin-0/pre-wrap capture so the
     // note body renders with the same UA defaults the chat surface gets.
-    expect(css).toMatch(/\.kn-inv-history-transcript \.kn-restored-notice \{\s*padding: 0\.5rem 1rem;\s*\}/);
-    expect(css).toMatch(/\.kn-inv-history-transcript \.kn-restored-notice p \{\s*margin: 1em 0;\s*white-space: normal;\s*word-break: normal;\s*\}/);
+    // Declaration-presence pins (not order/format): the override must
+    // out-specify .kn-inv-history-transcript p, which is structural in the
+    // selector itself.
+    expect(css).toMatch(/\.kn-inv-history-transcript \.kn-restored-notice \{[^}]*padding: 0\.5rem 1rem;/);
+    const override = /\.kn-inv-history-transcript \.kn-restored-notice p \{([^}]*)\}/.exec(css);
+    expect(override).not.toBeNull();
+    for (const declaration of ["margin: 1em 0", "white-space: normal", "word-break: normal"]) {
+      expect(override![1]).toContain(declaration);
+    }
   });
 });

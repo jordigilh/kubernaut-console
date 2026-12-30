@@ -482,9 +482,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // unchanged value is OMITTED (the store's carry preserves a PEER
       // tab's persisted marker/checkpoint for the same drawer — a
       // pagehide flush passing explicit false/null would clear it); a
-      // deliberate set or clear (this mount changed the ref from its
-      // seed) passes explicitly. The store-atomic trim persist is
-      // unaffected (it overrides inside save()).
+      // deliberate set/clear, or a read-side projection loss at mount
+      // (#510), changed the ref from its seed and passes explicitly. The
+      // store-atomic trim persist is unaffected (it overrides inside
+      // save()).
       historyIncomplete: historyIncompleteRef.current !== historyIncompleteSeedRef.current ? historyIncompleteRef.current : undefined,
       cappedGapFloor: cappedGapFloorRef.current !== cappedGapFloorSeedRef.current ? cappedGapFloorRef.current : undefined,
     });

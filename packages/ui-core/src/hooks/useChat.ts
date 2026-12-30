@@ -3229,7 +3229,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     cappedGapFloorRef,
     /** The MOUNT SEEDS of the gap state — the flush's dirty-tracking pair:
      * an unchanged value omits (the carry preserves a peer tab's persisted
-     * protection); a deliberate set/clear passes explicitly. */
+     * protection); a deliberate set/clear — or a read-side projection
+     * loss at mount (#510) — passes explicitly. */
     historyIncompleteSeedRef,
     cappedGapFloorSeedRef,
     /** Syncs the marker ref AND state after a trim-signalled save (the
