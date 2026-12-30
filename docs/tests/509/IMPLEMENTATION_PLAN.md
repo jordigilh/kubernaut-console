@@ -1,6 +1,12 @@
 # Implementation Plan: #509 — adopt the ratified /a2a/status SSE frame contract (kubernaut#2971/#2974)
 
-Status: plan of record, revision 4 (pre-implementation; round-1 findings 1-7 and round-2 findings A-D folded; round-3 closed with two text-only corrections).
+Status: plan of record, revision 5 (implementation phase; round-1 findings 1-7 and round-2 findings A-D folded; rev 5 records the phase-C implementation deviations below).
+
+## Implementation deviations (rev 5, folded during GREEN)
+
+1. **The e2e `standalone.spec.ts` /a2a/status fixture was updated after all** — decision 6's leave-as-is receipt covered type-safety only; the narrowing guard makes the old non-conforming frames (no `jsonrpc`, no `rr_id`/`timestamp`/`final`) SKIPPED, which would have broken the spec's banner assertion behaviorally. Frames made contract-legal and CRD-vocabulary.
+2. **37 `opts.onPhaseChange("Investigating")` sites across 5 ChatContainer suites were swept** — round-1 finding 7's "untyped vi.mock seam" classification was wrong for these call sites: the mock implementations are typed against `subscribeRRStatus`'s options, so the union change minted new tsc errors (`"Investigating" is not assignable to RRPhase`). `ChatContainer.followup.test.tsx` was a new-error FILE vs the main baseline. All swept to `Analyzing`.
+3. **Pre-ratification unit fixtures made contract-legal** — the narrowing guard skips frames missing the now-required `timestamp`/`final`, so ~20 fixtures in `a2a-status-client.test.ts` gained them (terminal phases get `final: true`); UT-048's fixture note receipts the legality fix. `docs/api.md`'s `status/update` section re-aligned to the ratified envelope.
 Branch: `feat/509-a2a-status-sse-contract`, cut from `origin/main`.
 
 ## 0. Preflight conclusions (evidence-grounded)
