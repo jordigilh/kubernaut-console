@@ -2735,6 +2735,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     approveError?: { code: number; message: string };
     onApproveError?: () => void;
     holdRefreshRead?: boolean;
+    /** Hold reads from this sequence number (default 2 — the refresh's
+     * re-read; 1 holds the FIRST status read for the first-pickup
+     * cells). */
+    holdReadFrom?: number;
     /** The DTO's rar_uid per read (the server's CURRENT round
      * identity — a recreated round reads under its NEW uid). Absent entry
      * = the uid-less, field-less backend shape. */
@@ -2798,8 +2802,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
           }) }] },
         });
         // The refresh's re-read is HELD until released — the mid-await
-        // window the pre-await invalidation probe drives.
-        if (options.holdRefreshRead && readSeq > 1) {
+        // window the pre-await invalidation probe drives. holdReadFrom
+        // moves the hold's start (1 = the first status read).
+        if (options.holdRefreshRead && readSeq >= (options.holdReadFrom ?? 2)) {
           return new Promise((resolve) => { releaseHeldRead = () => resolve(undefined); }).then(read);
         }
         return read();
@@ -3396,6 +3401,89 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await drainMicrotasks(4);
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+
+    // Recovery (the latch release): the abstaining landing released the
+    // fetch latch, so a phase replay starts a NEW read (the watchdog can
+    // re-fetch the current round's card).
+    const readsAfterStale = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => {
+      expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBeGreaterThan(readsAfterStale);
+    });
+  });
+
+  // The FIRST-PICKUP supersession (the review's follow-up Major): a read
+  // that starts BEFORE any marker exists (start uid undefined — UNKNOWN,
+  // not "no change") must still abstain when an SSE re-arm mints the
+  // marker mid-flight to a uid the read does not vouch for. Pre-fix, the
+  // defined-start requirement let the stale read overwrite the minted
+  // identity.
+  it("UT-CONSOLE-495-011: a first-pickup read starting before the marker abstains when an SSE re-arm lands mid-flight — the minted identity survives and the replay re-fetches", async () => {
+    const h = wireWireIdentityApprovalHarness({
+      rarName: "rar-g",
+      dtoUidForRead: () => "uid-a",
+      holdRefreshRead: true,
+      holdReadFrom: 1,
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1 starts HELD — no marker exists (no artifacts on the turn).
+    await waitFor(() => {
+      expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBe(1);
+    });
+
+    // The SSE re-arm mints the marker MID-FLIGHT with uid-b.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-g", rarUid: "uid-b", confidence: 0.9, confidenceLevel: "High", reason: "Mid-flight mint", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-g"));
+
+    // The stale read returns (its serialized payload carries uid-a): the
+    // landing ABSTAINS — the marker keeps uid-b (a stale uid-a would make
+    // uid-b's resolution abstain and uid-a's stale decision stamp).
+    await act(async () => {
+      h.releaseHeldRead();
+      await drainMicrotasks(3);
+    });
+    await act(async () => { await drainMicrotasks(4); });
+
+    // uid-b's resolution STAMPS (the minted identity survived).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-g", rarUid: "uid-b", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+
+    // The stale uid-a resolution ABSTAINS against the uid-b marker (a
+    // pre-fix overwrite would have stamped uid-a's rejection).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-g", rarUid: "uid-a", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
+
+    // The latch was released: a phase replay starts a new read.
+    const readsAfterStale = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => {
+      expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBeGreaterThan(readsAfterStale);
+    });
   });
 
   // The missing-binding branch's PLAIN-FALSE arm (a transport-failure
