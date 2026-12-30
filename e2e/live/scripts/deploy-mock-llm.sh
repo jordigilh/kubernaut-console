@@ -329,7 +329,7 @@ emit_signal_selector() {
 YAML
 }
 
-# emit_discovery_selector <selector-name> <ns> <workflow-name> <severity> <summary>
+# emit_discovery_selector <selector-name> <ns> <workflow-name> <action-type> <severity> <summary>
 # KA's internal workflow-discovery completion (caller ka, phase
 # workflow_discovery). The interactive journey's conversation carries the
 # fixture namespace, but per the upstream selector gate's caller+phase
