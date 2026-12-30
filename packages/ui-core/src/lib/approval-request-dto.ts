@@ -137,14 +137,22 @@ function asPolicyEvaluation(value: unknown): ApprovalRequest["policyEvaluation"]
  * Whether a parsed kubernaut_get_approval_request payload carries the
  * DTO's identity field at any mapped level. The backend ALWAYS emits
  * `name` (non-omitempty), so a payload without one is not live data — a
- * caller can refuse to fabricate a card from it. Owns the SAME
- * resolution levels toApprovalRequest maps (metadata, then data =
- * spec ?? parsed), so the guard and the mapper cannot diverge.
+ * caller can refuse to fabricate a card from it. Shares the mapper's own
+ * resolution levels (dtoNameLevels), so the guard and toApprovalRequest
+ * cannot diverge.
  */
 export function hasLiveDtoName(parsed: Record<string, unknown>): boolean {
-  const meta = asRecordOrNull(parsed.metadata);
-  const data = asRecordOrNull(parsed.spec) ?? parsed;
+  const { meta, data } = dtoNameLevels(parsed);
   return asNullableString(meta?.name) !== null || asNullableString(data.name) !== null;
+}
+
+/** The mapper's data-resolution levels, shared by toApprovalRequest and
+ * hasLiveDtoName: metadata, and data = spec ?? parsed. */
+function dtoNameLevels(parsed: Record<string, unknown>): { meta: Record<string, unknown> | null; data: Record<string, unknown> } {
+  return {
+    meta: asRecordOrNull(parsed.metadata),
+    data: asRecordOrNull(parsed.spec) ?? parsed,
+  };
 }
 
 /** Extracts the JSON payload of a kubernaut_get_approval_request tool result. */
@@ -171,9 +179,7 @@ export function parseApprovalToolResult(result: unknown): Record<string, unknown
  * ApprovalRequest.
  */
 export function toApprovalRequest(parsed: Record<string, unknown>, rarName: string): ApprovalRequest {
-  const spec = asRecordOrNull(parsed.spec);
-  const data = spec ?? parsed;
-  const meta = asRecordOrNull(parsed.metadata);
+  const { meta, data } = dtoNameLevels(parsed);
   return {
     name: asNullableString(meta?.name) ?? asNullableString(data.name) ?? rarName,
     namespace: asNullableString(meta?.namespace) ?? asNullableString(data.namespace) ?? undefined,
@@ -216,9 +222,8 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     // The round-identity fields (reviewToken, decidedBy, rarUid) read the
     // DTO's canonical wire spelling ONLY (the backend DTO's json tags) —
     // one key per value per the owner's naming directive (see the
-    // boundary note above; the live-adapter sibling
-    // approval-live.ts/projectionFromDto maps the same backend tool DTO
-    // with its own read — a separate boundary). The SSE artifact
+    // boundary note above; approval-live.ts reads the same backend tool
+    // DTO's snake fields directly — a separate boundary). The SSE artifact
     // family is a DIFFERENT wire with its own spelling: its camelCase
     // rarUid is read by the text-payload mappers (useChat) per the backend
     // event contract, and the resolution's decidedBy rides the parsed

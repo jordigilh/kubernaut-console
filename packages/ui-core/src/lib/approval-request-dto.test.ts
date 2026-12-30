@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { toApprovalRequest } from "./approval-request-dto";
+import { toApprovalRequest, hasLiveDtoName } from "./approval-request-dto";
 import { asNullableString } from "./wire-string";
 
 // Control objectives: OWASP ASVS V5.1 — the
@@ -141,6 +141,26 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(empty.reviewToken).toBeUndefined();
     expect(empty.decision).toBeUndefined();
     expect(empty.decidedBy).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-473-018 (the no-data guard's contract): hasLiveDtoName keys on the DTO's identity field at the mapper's own resolution levels", () => {
+    // Control objectives: ASVS V5.1 (the fabricated-stub refusal).
+    expect(hasLiveDtoName({ name: "rar-1" })).toBe(true);
+    // metadata-only name (the mapper's first level).
+    expect(hasLiveDtoName({ metadata: { name: "rar-meta" } })).toBe(true);
+    // spec-nested name (data = spec ?? parsed).
+    expect(hasLiveDtoName({ spec: { name: "rar-spec" } })).toBe(true);
+    // The no-data shapes: empty, near-miss keys, an empty spec record
+    // (spec wins the routing wholesale — its emptiness masks top-level
+    // fields), and malformed names.
+    expect(hasLiveDtoName({})).toBe(false);
+    expect(hasLiveDtoName({ foo: 1 })).toBe(false);
+    expect(hasLiveDtoName({ spec: {} })).toBe(false);
+    expect(hasLiveDtoName({ name: 42, metadata: { name: "" }, spec: { name: { evil: 1 } } })).toBe(false);
+    // The mapper's precedence: a payload with BOTH metadata.name and a
+    // top-level name is live (the guard only asks whether ANY level has
+    // one — the mapper picks the winner).
+    expect(hasLiveDtoName({ name: "top", metadata: { name: "meta" } })).toBe(true);
   });
 
   it("UT-CONSOLE-473-016 (the round-identity boundary): rar_uid maps once at the boundary to camelCase rarUid — absent (omitempty) and malformed spellings abstain to undefined, never a wrong-state", () => {

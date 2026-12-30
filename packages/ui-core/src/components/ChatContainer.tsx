@@ -1927,9 +1927,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
             // re-send the token the backend just rejected). The denial
             // proves the round moved HERE TOO — retire the dispatched uid
             // so the drifted transcript's fresh round does not abstain
-            // against it (the same-investigation branch's reasoning).
-            delete approvalReviewTokensRef.current[rarName];
-            delete approvalTokenRoundUidRef.current[rarName];
+            // against it (the same-investigation branch's reasoning). The
+            // strip deletes both cache entries.
             invalidateStaleMarkerUid(rarName, provenStaleUid);
             stripCardBindingToken(rarName);
           }
