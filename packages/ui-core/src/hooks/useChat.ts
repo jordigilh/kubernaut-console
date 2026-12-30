@@ -150,37 +150,28 @@ function toWorkflowOption(o: unknown): WorkflowOption | undefined {
 }
 
 // Shared RCAData construction for the artifact and decision ingestion
-// paths (the toWorkflowOption precedent): the stamp fields normalize
-// once so the two branches cannot drift; severity/confidence pass
-// through unvalidated by design (the plausibility gate owns that
-// surface), and the counter fields keep their standing ?? 0 spellings.
+// paths (the toWorkflowOption precedent): every field normalizes once
+// so the two branches cannot drift.
 function toRcaData(
-  raw: {
-    severity: string;
-    confidence: number;
-    causal_chain?: string[];
-    tool_calls_count?: number;
-    llm_turns?: number;
-    prompt_tokens?: number;
-    completion_tokens?: number;
-    total_tokens?: number;
-    target?: unknown;
-  } | undefined,
+  raw: unknown,
   normalized: Pick<RCAData, "summary" | "rrId" | "signalName" | "namespace" | "clusterId" | "tokenMetricsAvailable" | "metricsPending">,
 ): RCAData {
+  const r = isRecord(raw) ? raw : {};
+  const counter = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : 0;
   return {
-    severity: raw?.severity ?? "",
-    confidence: raw?.confidence ?? 0,
-    // A non-array causal_chain would crash RCACard's render .map —
-    // abstain to the empty chain (the crash class, not the raw-passthrough
-    // residual).
-    causalChain: Array.isArray(raw?.causal_chain) ? raw.causal_chain : [],
-    toolCallsCount: raw?.tool_calls_count ?? 0,
-    llmTurns: raw?.llm_turns ?? 0,
-    promptTokens: raw?.prompt_tokens ?? 0,
-    completionTokens: raw?.completion_tokens ?? 0,
-    totalTokens: raw?.total_tokens ?? 0,
-    target: asNullableString(raw?.target) ?? undefined,
+    severity: asNullableString(r.severity) ?? "",
+    confidence: counter(r.confidence),
+    // Only string elements reach RCACard's per-entry parsing — a
+    // non-string element would crash the render.
+    causalChain: (Array.isArray(r.causal_chain) ? r.causal_chain : [])
+      .filter((e): e is string => typeof e === "string"),
+    toolCallsCount: counter(r.tool_calls_count),
+    llmTurns: counter(r.llm_turns),
+    promptTokens: counter(r.prompt_tokens),
+    completionTokens: counter(r.completion_tokens),
+    totalTokens: counter(r.total_tokens),
+    target: asNullableString(r.target) ?? undefined,
     ...normalized,
   };
 }
@@ -538,8 +529,9 @@ export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try agai
 // spelling so the sites cannot drift.
 function textPartsToString(parts: { kind: string; text?: unknown }[] | undefined): string {
   // A null/non-record part element abstains (the item-shape class) —
-  // the kind dereference must not throw.
-  return (parts ?? [])
+  // the kind dereference must not throw; a non-array parts value
+  // abstains whole.
+  return (Array.isArray(parts) ? parts : [])
     .filter((p) => isRecord(p) && p.kind === "text")
     .map((p) => asNullableString(p.text) ?? "")
     .join("");
@@ -2250,6 +2242,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               rrId: parsedRrId,
               signalName: parsedSignalName,
               namespace: parsedNamespace,
+              // The envelope metadata is this event type's only
+              // cluster_id carrier — the same field the artifact
+              // branch reads from its body.
+              clusterId: decisionClusterId ?? undefined,
               tokenMetricsAvailable,
               metricsPending,
             });

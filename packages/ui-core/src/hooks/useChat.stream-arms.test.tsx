@@ -788,6 +788,8 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
 
     const agent = lastAgent(result);
     expect(result.current.error).toBeNull();
+    // The dispatch survived the malformed fields — the Verifying
+    // mapping landed (a whole-update drop would leave phase unset).
     expect(agent?.phase).toBe("verifying");
     // A numeric started_at is a valid Date input — the abstain spelling
     // leaves verifyingStartedAt undefined for the same wire value.
@@ -1144,7 +1146,13 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     const { result: result2 } = renderHook(() => useTestChat());
     await act(async () => { await result2.current.sendMessage("test"); });
 
-    expect(lastAgent(result2)?.verificationSteps?.[0]?.detail).toBeUndefined();
+    // The step LANDED — only its detail abstained (a whole-update drop
+    // would also leave detail undefined and pass vacuously).
+    const steps6 = lastAgent(result2)?.verificationSteps ?? [];
+    expect(steps6).toHaveLength(1);
+    expect(steps6[0]?.step).toBe("alert_check");
+    expect(steps6[0]?.status).toBe("in_progress");
+    expect(steps6[0]?.detail).toBeUndefined();
   });
 
   it("UT-CONSOLE-503-007: a non-string text part abstains from the summary fallback — the wire parts are untrusted too", async () => {

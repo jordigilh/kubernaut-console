@@ -503,7 +503,7 @@ describe("WorkflowCards", () => {
       vi.restoreAllMocks();
     });
 
-    it("UT-CONSOLE-503-001: an id-bearing recommended card with an abstained name renders clean and stays executable", () => {
+    it("UT-CONSOLE-503-001: an id-bearing recommended card with an abstained name renders clean and stays enabled", () => {
       // The hook-level filter (pinned in useChat.stream-arms 005)
       // guarantees every option reaching this component carries an id;
       // the component contract this cell pins is the name-abstain
