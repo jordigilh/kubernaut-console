@@ -286,6 +286,19 @@ and the boundary-capture effect block; every added line traces to R1-R5.
 
 ## Residuals
 
+- Mixed-emission interleave (transitional backend): a marker minted by a
+  uid-LESS read whose round later emits uids — a locally stamped decision
+  (round-guarded on the undefined===undefined conjunction) is CLEARED when
+  the same round's first uid-ful read lands (the adoption predicate
+  requires the resolution to carry the uid it never had; no stamp-time
+  value can know a future uid). The clear is R3-conformant (a uid change
+  is treated as a re-arm — the aggressive direction; a uid-less local
+  stamp never proved its round); the window requires emission skew WITHIN
+  one round (a pre-#2955 or mixed-replica backend). Transcript-only harm;
+  the server record is authoritative and the card self-heals via
+  fresh-read precedence. Owner may flip to the permissive keep (extend
+  the adoption predicate to uid-LESS resolutions) at the cost of reopening
+  stale-survival for uid-less markers — RQ-3.
 - SSE-newer-during-flight window: an `approval_request` SSE event for round
   k+1 landing during a round-k DTO read's network flight, with no newer read
   started (the read-seq guard otherwise discards the read), lets the read's
@@ -360,3 +373,9 @@ and the boundary-capture effect block; every added line traces to R1-R5.
   adopts), or keep a view-only per-read remount counter (retains the
   sequence under another name — rejected here as re-litigating the
   retirement). Owner arbitrates.
+- RQ-3 (mixed-emission local stamps): the mixed-emission residual (see
+  the Residuals section) has two conformant behaviors — the DD's
+  aggressive clear (a uid change is a re-arm; a uid-less local stamp never
+  proved its round) or the permissive keep (extend the adoption predicate
+  to uid-less resolutions, at the cost of stale-survival on uid-less
+  markers). The DD ships the clear; the owner may flip it.
