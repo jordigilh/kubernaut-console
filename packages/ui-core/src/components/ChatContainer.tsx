@@ -1974,23 +1974,18 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // used to carry). Uid-less on both sides of either comparison degrades
   // to equality (the name-only fallback).
   const stampRoundGuardedResolution = useCallback((rarName: string, dispatchedUid: string | undefined, markerUid: string | undefined, markerId: string | undefined, resolution: ApprovalResolution): boolean => {
-    // Two derivations BY DESIGN: setMessages is a plain
-    // useState setter — the updater is DEFERRED to render, and a fresh
-    // same-RAR read freezing inside that window (ref write) must still
-    // govern the STAMP, so the updater re-derives both comparisons
-    // (read-only: never mutate inside an updater — StrictMode replays are
-    // idempotent). The call-time derivation feeds the synchronous return
-    // only. Post-clearConversation the updater re-derives a mismatch in
-    // every REACHABLE path (the conversation-generation fence discards the
-    // response first); a hypothetical render-tick aliasing window remains
-    // theoretical and is the DD's named residual.
-    const roundCurrentAtCall = approvalRoundUidRef.current[rarName] === dispatchedUid
-      && messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName)?.rarUid === markerUid;
+    // The round-current conjunction, derived from TWO sources BY DESIGN
+    // (the call-time messages snapshot feeds the synchronous return; the
+    // updater re-derives from its OWN prev — a read landing in the deferred
+    // window must still govern the stamp). Both derivations share the SAME
+    // predicate so the two can drift only in their message source, never
+    // in their logic.
+    const roundCurrent = (msgs: ChatMessage[]) =>
+      approvalRoundUidRef.current[rarName] === dispatchedUid
+      && (msgs.findLast((m) => m.approvalRef?.ref === rarName)?.rarUid === markerUid);
+    const roundCurrentAtCall = roundCurrent(messagesRef.current);
     setMessages((prev) => {
-      const ownerIdx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
-      const roundCurrentInUpdater = approvalRoundUidRef.current[rarName] === dispatchedUid
-        && (ownerIdx === -1 ? undefined : prev[ownerIdx].rarUid) === markerUid;
-      if (roundCurrentInUpdater) {
+      if (roundCurrent(prev)) {
         // Stamp every same-name marker EXCEPT ones already carrying another
         // round's resolution: the CURRENT round's decision must not rewrite
         // prior-round history on distinct markers (an approve-then-decline
