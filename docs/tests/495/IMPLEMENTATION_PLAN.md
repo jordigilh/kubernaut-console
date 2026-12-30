@@ -232,7 +232,8 @@ no-op):
 - G8 (RED): a `refreshApprovalBinding` landing stamps the marker's uid AND
   freezes read-observed resolution — including a TOKEN-LESS refresh (the
   round identity and the precedence fact are learned regardless of the
-  binding).
+  binding). Pinned by UT-CONSOLE-495-004 (the tokenless stamp + the
+  banner-suppression drift) and UT-CONSOLE-495-005 (the G6 trade window).
 - Control objectives: AC-12, SOC2 CC6.1, ASVS V5.1 (untrusted-payload
   normalization at the boundary), FedRAMP AU-2/AU-3 (decision attribution
   unchanged).
@@ -287,7 +288,8 @@ and the boundary-capture effect block; every added line traces to R1-R5.
   This trade (SSE-identity preservation between boundaries vs
   artifact-lost-at-boundary healing) is deliberate — the artifact-lost
   case is the same transport-reordering class #494 already accepted — and
-  it is what G6 pins. The denial invalidation falls back to
+  it is what G6 pins (UT-CONSOLE-495-005: the trade window, then the
+  artifact self-heal). The denial invalidation falls back to
   the marker uid (the retained R5 fallback — the only trigger on that
   backend class); the remount key falls back to name+token, so a same-token
   re-arm's fresh round does NOT remount the card — re-opening the
@@ -309,7 +311,11 @@ and the boundary-capture effect block; every added line traces to R1-R5.
   watchdog-resync same-round read landing during a missing-token refresh
   lets the "No decision was sent… re-read" banner land on a card the newer
   read just refreshed — arguably more accurate (the decision genuinely was
-  not sent); behavior change, pinned here.
+  not sent); behavior change, pinned here. The symmetric direction: a
+  TOKEN-LESS refresh that learned a NEW uid suppresses the missing-binding
+  banner for that dispatch cycle (the round-advanced baseline wins; the
+  card stays decidable and the next dispatch self-heals) — pinned by
+  UT-CONSOLE-495-004.
 - Restored markers stay uid-less (not persisted, #494 R2): discriminating
   events fall to the name-only fallback for them; the adoption path in
   useChat survives for exactly that surface.

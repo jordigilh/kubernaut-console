@@ -3241,19 +3241,20 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled());
   });
 
-  // DTO-uid acceptance cells (DD docs/tests/495, G1/G2/G4/G7). The prior-slice
-  // re-baselines above carry G3/G5 (GREEN-only pins — the useChat resolution
-  // guard and the proven-uid invalidation) and the mechanism windows they
-  // already exercise; G6 is pinned by UT-CONSOLE-494-009 (uid-less
-  // end-to-end) and G8's stamp lands through the same owner-branch code
-  // path the 494 cells pin. Control objectives: AC-12, SOC2 CC6.1,
-  // ASVS V5.1 (boundary normalization).
+  // DTO-uid acceptance cells (DD docs/tests/495, G1/G2/G4/G7 + G6/G8 below).
+  // The prior-slice re-baselines above carry G3/G5 (GREEN-only pins — the
+  // useChat resolution guard and the proven-uid invalidation) and the
+  // mechanism windows they already exercise. Control objectives: AC-12,
+  // SOC2 CC6.1, ASVS V5.1 (boundary normalization).
 
   // The DTO-uid harness: SSE-emitting stream, per-read DTO uids, and a HELD
   // first approve (the latency window the guard cells drive). Lazy
   // accessors throw NAMED errors (the file's harness discipline).
   function wireDtoUidHarness(options: {
     dtoUidForRead: (readSeq: number) => string | undefined;
+    /** The DTO's review_token per read — null = the tokenless shape (the
+     * missing-binding refresh arm); absent option = a token every read. */
+    tokenForRead?: (readSeq: number) => string | null;
     artifactsByTurn?: Record<number, Array<Record<string, unknown>>>;
   }) {
     let emit: ((event: unknown) => void) | undefined;
@@ -3293,9 +3294,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (toolName === "kubernaut_get_approval_request") {
         readSeq += 1;
         const dtoUid = options.dtoUidForRead(readSeq);
+        const dtoToken = options.tokenForRead ? options.tokenForRead(readSeq) : `v${readSeq}:${"aa".repeat(32)}`;
         return Promise.resolve({
           result: { content: [{ type: "text", text: JSON.stringify({
-            name: "rar-n", namespace: "kubernaut-system", review_token: `v${readSeq}:${"aa".repeat(32)}`,
+            name: "rar-n", namespace: "kubernaut-system",
+            ...(typeof dtoToken === "string" ? { review_token: dtoToken } : {}),
             ...(dtoUid !== undefined ? { rar_uid: dtoUid } : {}),
             reason: readSeq === 1 ? "Production approval required" : "Recreated round content",
             confidence: 0.95, confidence_level: "High",
@@ -3483,6 +3486,109 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // the fresh instance's default ("Reviewed by operator" in this
     // harness's user mock).
     await waitFor(() => expect(screen.getByRole("textbox", { name: /reason/i })).toHaveValue("Reviewed by operator"));
+  });
+
+  // G8 — a TOKEN-LESS refresh still stamps the marker's uid (the stamp,
+  // ref-write, and freeze all precede the token check): the learned round
+  // identity survives without a binding, and the stale uid's resolution
+  // abstains against it. The token-less refresh that learned a NEW uid
+  // also suppresses the missing-binding banner for that dispatch cycle
+  // (the round-advanced baseline — the fresher round's state wins; it
+  // self-heals on the next dispatch): pinned here as the accepted drift.
+  it("UT-CONSOLE-495-004: a tokenless refresh stamps the marker's uid — the stale round's resolution abstains, the fresh round's stamps", async () => {
+    const h = wireDtoUidHarness({
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
+      tokenForRead: () => null,
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1: tokenless card (the missing-binding surface), marker uid-1.
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+
+    // The decision takes the missing-binding path: its refresh re-reads
+    // the recreated round (tokenless, uid-2) — the stamp lands WITHOUT a
+    // binding, and the round-advanced baseline suppresses the banner.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      await drainMicrotasks(6);
+    });
+    await act(async () => { await drainMicrotasks(4); });
+    await waitFor(() => expect(h.readSeq()).toBe(2));
+    expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+
+    // The STALE round's resolution abstains against the stamped uid-2 —
+    // the tokenless stamp is the only thing that could have re-keyed the
+    // marker (pre-fix the refresh never touched it and the name-only
+    // fallback stamped).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-1", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The FRESH round's resolution stamps on the uid match.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
+  });
+
+  // G6 — the field-less backend trade window: the DTO carries no uid, the
+  // re-arm boundary advanced, and the fresh round's SSE artifact was LOST
+  // in transit. The owner-branch abstention KEEPS the stale SSE-minted uid
+  // (the retired machinery would have cleared it at the boundary), so the
+  // fresh round's resolution abstains until a fresh artifact arrives —
+  // the deliberate trade the DD's residual row owns: SSE-identity
+  // protection between boundaries, at the cost of artifact-lost-at-
+  // boundary healing.
+  it("UT-CONSOLE-495-005: a uid-less DTO keeps the stale SSE uid across the boundary — the trade window, then the artifact self-heal", async () => {
+    const h = wireDtoUidHarness({
+      dtoUidForRead: () => undefined,
+      artifactsByTurn: { 1: [{ name: "rar-n", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Prior arming", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
+    });
+
+    renderChat();
+    await sendFromComposer("investigate");
+    // Read 1 (uid-less DTO): the marker keeps the artifact's uid-1.
+    await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
+
+    // The re-arm boundary passes; the fresh artifact is LOST — read 2
+    // lands uid-less and ABSTAINS (the stale uid-1 survives; the retired
+    // clear-if-unchanged machinery would have cleared it here).
+    await act(async () => {
+      h.phase("Executing");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      h.phase("AwaitingApproval");
+      await drainMicrotasks(2);
+    });
+    await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+
+    // The fresh round's resolution abstains against the stale uid-1 —
+    // the trade's cost, pinned (any change to this behavior surfaces).
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
+
+    // The self-heal: the LATE fresh artifact re-keys the marker to uid-2
+    // (the overwrite branch), and a re-delivered resolution stamps.
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request", { name: "rar-n", rarUid: "uid-2", confidence: 0.9, confidenceLevel: "High", reason: "Late fresh artifact", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
+      await drainMicrotasks(2);
+    });
+    expect(screen.getAllByTestId("approval-ref-marker")).toHaveLength(1);
+    await act(async () => {
+      h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-2", decision: "Approved", decidedBy: "reviewer@acme.com" }));
+      await drainMicrotasks(4);
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
   });
 
   // A SAME-TOKEN re-arm — the card's

@@ -1563,9 +1563,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // R3: the refresh is a read landing too — it learned the round
       // identity and supersedes a pre-existing resolution REGARDLESS of
       // the binding (a token-less refresh still learned both), so the
-      // ref-write, the marker stamp, and the freeze all precede the token
-      // check — aligned with the status path, where the freeze fires at
-      // every landing.
+      // freeze, the ref-write, and the marker stamp all precede the token
+      // check — the SAME ordering as the status path (freeze first), so
+      // the two landing sites cannot diverge as either grows.
+      freezeReadObservedResolution(approvalData.name);
       approvalRoundUidRef.current[approvalData.name] = approvalData.rarUid;
       setMessages((prev) => {
         // Owner branch, same split rule as the status path: abstain when
@@ -1578,9 +1579,6 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         updated[ownerIdx] = { ...prev[ownerIdx], rarUid: approvalData.rarUid };
         return updated;
       });
-      // Fresh-read precedence: the refresh is a read landing too —
-      // freeze the marker resolution it supersedes.
-      freezeReadObservedResolution(approvalData.name);
       if (!approvalData.reviewToken) return false;
       // Key the cache on the read's canonical name: the decision handler
       // receives the card's name, which is the name this read returned.
