@@ -178,7 +178,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const { statusPhase, statusConnection, statusMetadata, isTerminal, sawExecutionPhase, neverConnectedNotFound, resync } = useRRStatus(effectiveRrId);
   const lastAgentPhase = messages.findLast(m => m.role === "agent" && m.phase)?.phase;
   const chatPhase = currentPhase ?? lastAgentPhase;
-  const statusMapped = statusPhase ? PHASE_MAP[statusPhase] : undefined;
+  // Own-property lookup: the status client forwards ANY non-empty string
+  // phase (forward-compat), so a near-miss key ("toString") would resolve
+  // to an inherited truthy value without the guard.
+  const statusMapped = statusPhase && Object.hasOwn(PHASE_MAP, statusPhase) ? PHASE_MAP[statusPhase] : undefined;
   const rawBannerPhase = maxChatPhase(statusMapped, chatPhase) ?? chatPhase;
   const workflowResolved = isWorkflowResolved(rrId, session.storage);
   const bannerPhase = !investigationEngaged
@@ -264,21 +267,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       (lastDecisionMessage?.workflowOptions?.length ?? 0) > 0);
   const interactiveShapeBlocksWatchdog = currentRrDecisionHasContent
     || (hasWorkflowOptions && lastDecisionMessage !== undefined && lastDecisionMessage.rrId === undefined);
+  // Contract: statusMetadata is untrusted wire payload — truthy
+  // non-strings and empty strings abstain before any render.
   const alertName = messages.findLast(m => m.role === "agent" && m.alertName)?.alertName
     ?? lastRca?.signalName
-    ?? (statusMetadata?.alert_name as string | undefined)
-    ?? (statusMetadata?.signal_name as string | undefined);
+    ?? asNullableString(statusMetadata?.alert_name)
+    ?? asNullableString(statusMetadata?.signal_name)
+    ?? undefined;
   const namespace = messages.findLast(m => m.role === "agent" && m.namespace)?.namespace
     ?? lastRca?.namespace
-    ?? (statusMetadata?.namespace as string | undefined)
-    ?? (statusMetadata?.target_namespace as string | undefined);
+    ?? asNullableString(statusMetadata?.namespace)
+    ?? asNullableString(statusMetadata?.target_namespace)
+    ?? undefined;
   const resource = messages.findLast(m => m.role === "agent" && m.resource)?.resource
     ?? lastRca?.target
-    ?? (statusMetadata?.target as string | undefined)
-    ?? (statusMetadata?.resource as string | undefined);
+    ?? asNullableString(statusMetadata?.target)
+    ?? asNullableString(statusMetadata?.resource)
+    ?? undefined;
   const cluster = messages.findLast(m => m.role === "agent" && m.clusterId)?.clusterId
     ?? lastRca?.clusterId
-    ?? (statusMetadata?.cluster_id as string | undefined);
+    ?? asNullableString(statusMetadata?.cluster_id)
+    ?? undefined;
   const recoverySignal = messages.findLast(m => m.role === "agent" && m.recoverySignal)?.recoverySignal ?? null;
   const authCtx = useContext(AuthContext);
   const configCtx = useContext(ConfigContext);
@@ -896,7 +905,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   }, [statusPhase, statusMetadata, setMessages, setCurrentPhase, setError, mcpOptions, effectiveRrId, lifecycle, getConversationGeneration, isConversationCurrent, isSameInvestigation, freezeReadObservedResolution]);
 
   useEffect(() => {
-    if (statusPhase && PHASE_MAP[statusPhase]) {
+    if (statusPhase && Object.hasOwn(PHASE_MAP, statusPhase)) {
       const mapped = PHASE_MAP[statusPhase];
       if (statusPhase === "AwaitingApproval") {
         setCurrentPhase("decision");
@@ -938,10 +947,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (isTerminal && !neverConnectedNotFound && effectiveRrId && !sessionResetRef.current.has(effectiveRrId)) {
       sessionResetRef.current.add(effectiveRrId);
       const meta = statusMetadata ?? {};
+      // Contract: the deferred context never carries a coerced value.
+      const metaKind = asNullableString(meta.kind);
+      const metaTarget = asNullableString(meta.target);
       addPendingContext(buildDeferredContext(effectiveRrId, statusPhase ?? "unknown", {
-        target: (meta.kind && meta.target) ? `${meta.kind}/${meta.target}` : (meta.target as string | undefined),
-        resource: meta.resource as string | undefined,
-        alert_name: (meta.alert_name ?? meta.signal_name) as string | undefined,
+        target: metaKind && metaTarget ? `${metaKind}/${metaTarget}` : (metaTarget ?? undefined),
+        resource: asNullableString(meta.resource) ?? undefined,
+        alert_name: (asNullableString(meta.alert_name) ?? asNullableString(meta.signal_name)) ?? undefined,
       }));
       resetContext();
     }
@@ -1536,7 +1548,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       markWorkflowResolved(dispatchedRrId, session.storage);
       setCurrentPhase((prev) => maxChatPhase(prev, "remediation") ?? "remediation");
       const resBody = res.result as { phase?: string } | undefined;
-      if (resBody?.phase && PHASE_MAP[resBody.phase]) {
+      if (resBody?.phase && Object.hasOwn(PHASE_MAP, resBody.phase)) {
         const mapped = PHASE_MAP[resBody.phase];
         setCurrentPhase((prev) => maxChatPhase(prev, mapped) ?? mapped);
       }
