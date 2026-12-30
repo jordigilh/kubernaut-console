@@ -221,8 +221,9 @@ assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 # The sweep is property-keyed on signal_patterns/keywords, the discriminator
 # fields the current emitters set; a selector carrying NEITHER property is a
 # loud failure below (it would fall outside the caller/phase sweep).
-# The call-site-specific fields stay name-pinned: sig/mem/cl below (pattern,
-# action_type, tool_call) — the shared emitter's payload shape is pinned via sig.
+# The call-site-specific fields stay name-pinned: sig/mem for pattern,
+# action_type, tool_call; cl for pattern, action_type, tool_call — the
+# shared emitter's payload shape is pinned via sig.
 for sel_name, sel in by.items():
     assert "signal_patterns" in sel or "keywords" in sel, (
         f"{sel_name}: selector carries neither discriminator; it would fall "
@@ -230,8 +231,10 @@ for sel_name, sel in by.items():
     )
     if "signal_patterns" in sel:
         assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
+        assert "keywords" not in sel, sel_name
     if "keywords" in sel:
         assert sel["caller"] == "af", sel_name
+        assert "phase" not in sel, sel_name
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
@@ -263,6 +266,7 @@ assert "force_text" not in sig, "force_text breaks discovery turns: the three-st
 assert sig["action_type"] == "FixStatefulSetPVC", "signal selectors must carry the workflow's real action type (the discovery planner queries list_workflows by it)"
 cl = by["console_e2e_signal_crashloop"]
 assert cl["signal_patterns"] == ["kubepodcrashlooping"], cl
+assert cl["tool_call"]["name"] == "submit_result", cl
 assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is RestartDeployment (crashloop-config-fix) which no catalog workflow matches"
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
