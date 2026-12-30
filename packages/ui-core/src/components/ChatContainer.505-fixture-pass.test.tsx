@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
@@ -12,27 +12,32 @@ import {
   isSessionFenceKey,
   sessionFenceKeyOf,
   sweepScopedChatHistory,
-  writeSessionFenceStrict,
+  writeSessionFenceThenSweep,
+  type ChatHistoryScope,
 } from "../lib/chat-history-store";
 import { AuthContext, type AuthLifecycle } from "../providers/auth";
 
-// #505 fixture pass: edge probes around the handleSignOut session-fence write
-// (commit 5f164e62). One cell per probed edge; the harness mirrors
-// ChatContainer.auth.test.tsx (cells IT-CONSOLE-AUTH-007/008/009 — do not
-// duplicate them, they own the pagehide arms).
+// #505 fixture pass: edge probes around the handleSignOut session-fence write.
+// One cell per probed edge; the harness mirrors ChatContainer.auth.test.tsx
+// (cells IT-CONSOLE-AUTH-007/008/009 — do not duplicate them, they own the
+// pagehide arms). Each cell uses a DISTINCT draft string: the file's storage
+// is shared, and a whole-storage scan in one cell must not depend on another.
 
 beforeAll(() => {
   Element.prototype.scrollTo = vi.fn();
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-type FixtureScope = { source: string; principal: string; session: string };
+const requireScopeKeys = async (scope: ChatHistoryScope) => {
+  const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+  if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
+  return scopeKeys;
+};
 
 // 3-segment drawer keys only: the 2-segment session-fence sentinel lives at
 // prefix-minus-colon and matches a naive prefix test (the 007/008 convention).
-const drawerKeysUnderOutgoingPrefix = async (scope: FixtureScope): Promise<string[]> => {
-  const scopeKeys = await deriveChatHistoryScopeKeys(scope);
-  const prefix = scopeKeys!.drawerPrefix;
+const drawerKeysUnderPrefix = async (scope: ChatHistoryScope): Promise<string[]> => {
+  const prefix = (await requireScopeKeys(scope)).drawerPrefix;
   const drawers: string[] = [];
   for (let i = 0; i < localStorage.length; i += 1) {
     const key = localStorage.key(i)!;
@@ -46,12 +51,14 @@ const typeKeptDraft = async (text: string): Promise<void> => {
   fireEvent.change(textarea, { target: { value: text } });
 };
 
-// Two macrotask turns settle the rekey's promise chain (007/008 convention).
+// Macrotask turns settle the rekey's promise chain (the 007/008 convention:
+// generous flush count, still no fixed real-time sleep).
 const settleRekeyWindow = async (): Promise<void> => {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  for (let i = 0; i < 10; i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
 };
 
 const lifecycleWith = (invalidate: (reason?: string) => boolean): AuthLifecycle => ({ generation: 1, isCurrent: () => true, invalidate, observeBackendIncarnation: vi.fn() });
@@ -62,7 +69,7 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     // IT-CONSOLE-AUTH-007; the visibilitychange arm must hit the same
     // save() refusal through its own listener registration. jsdom never
     // leaves "visible" on its own, so the hidden state is mocked.
-    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp1" };
+    const scope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp1" };
     const invalidate = vi.fn(() => false);
     render(
       <AuthContext.Provider value={{ ...makeChipAuth(), lifecycle: lifecycleWith(invalidate) }}>
@@ -73,7 +80,20 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
       </AuthContext.Provider>,
     );
     const link = await screen.findByRole("link", { name: /sign out as/i });
-    await typeKeptDraft("secret-kept-draft");
+    await typeKeptDraft("secret-fp1-draft");
+    // Positive control FIRST (non-vacuity): the visibilitychange listener is
+    // registered and its flush WRITES while the store is unfenced — this cell
+    // proves the flush path is live before proving it is later refused.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    try {
+      await waitFor(async () => {
+        fireEvent(document, new Event("visibilitychange"));
+        const drawers = await drawerKeysUnderPrefix(scope);
+        expect(drawers.join("\n")).toContain("secret-fp1-draft");
+      });
+    } finally {
+      delete (document as { visibilityState?: string }).visibilityState;
+    }
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     fireEvent(link, click);
     expect(click.defaultPrevented).toBe(true);
@@ -81,22 +101,24 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     // Diagnostic pin: the fix's fence write must have landed (if this fails
     // while the drawer assertion also fails, the sign-out raced the owner's
     // async key derivation and the guard skipped the fence).
-    const fp1ScopeKeys = await deriveChatHistoryScopeKeys(scope);
-    expect(localStorage.getItem(sessionFenceKeyOf(fp1ScopeKeys!.drawerPrefix))).not.toBeNull();
+    const fp1ScopeKeys = await requireScopeKeys(scope);
+    expect(localStorage.getItem(sessionFenceKeyOf(fp1ScopeKeys.drawerPrefix))).not.toBeNull();
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     try {
       fireEvent(document, new Event("visibilitychange"));
     } finally {
       delete (document as { visibilityState?: string }).visibilityState;
     }
-    const drawers = await drawerKeysUnderOutgoingPrefix(scope);
-    expect(drawers.join("\n")).not.toContain("secret-kept-draft");
+    const drawers = await drawerKeysUnderPrefix(scope);
+    expect(drawers.join("\n")).not.toContain("secret-fp1-draft");
   });
 
-  it("UT-CONSOLE-505-FP-002: sign-out on a page-memory owner (no keys, no store) neither throws nor writes a session sentinel (keys-absent skip arm)", async () => {
+  it("UT-CONSOLE-505-FP-002: sign-out on a page-memory owner (no keys, no store) neither blocks navigation, nor surfaces an error, nor writes a session sentinel (keys-absent skip arm)", async () => {
     // Edge: the `history?.keys` guard's false branch. A page-memory owner
-    // has neither store nor keys; the fence write must skip without
-    // throwing and without landing any sentinel anywhere.
+    // has neither store nor keys; the fence write must skip. The outcomes
+    // assert the skip's OBSERVABLE contract (handleSignOut's own catch makes
+    // a bare not.toThrow vacuous): navigation unblocked, no error banner,
+    // no new sentinel anywhere.
     render(
       <AuthContext.Provider value={makeChipAuth()}>
         <PageLifetimeChatOwnerProvider>
@@ -106,8 +128,8 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
       </AuthContext.Provider>,
     );
     const link = await screen.findByRole("link", { name: /sign out as/i });
-    await typeKeptDraft("secret-page-memory-draft");
-    // localStorage is file-scoped (shared MemoryStorage); the baseline of
+    await typeKeptDraft("secret-fp2-draft");
+    // localStorage is file-scoped (shared storage); the baseline of
     // pre-existing sentinels from earlier cells is captured so this cell
     // asserts the sign-out wrote NO NEW sentinel.
     const fenceKeysBefore = new Set<string>();
@@ -116,7 +138,7 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
       if (isSessionFenceKey(key)) fenceKeysBefore.add(key);
     }
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
-    expect(() => fireEvent(link, click)).not.toThrow();
+    fireEvent(link, click);
     expect(click.defaultPrevented).toBe(false);
     expect(screen.queryByText(/unable to clear conversation history/i)).toBeNull();
     await settleRekeyWindow();
@@ -135,8 +157,8 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     // drawerPrefix but a DIFFERENT conversation must be refused after
     // sign-out — with an unfenced scope as the positive control, proving
     // the refusal is the sentinel and not the save shape.
-    const fencedScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp4" };
-    const openScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp4b" };
+    const fencedScope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp4" };
+    const openScope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp4b" };
     const invalidate = vi.fn(() => false);
     render(
       <AuthContext.Provider value={{ ...makeChipAuth(), lifecycle: lifecycleWith(invalidate) }}>
@@ -147,56 +169,62 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
       </AuthContext.Provider>,
     );
     const link = await screen.findByRole("link", { name: /sign out as/i });
-    await typeKeptDraft("secret-kept-draft");
+    await typeKeptDraft("secret-fp3-draft");
     fireEvent(link, new MouseEvent("click", { bubbles: true, cancelable: true }));
     await settleRekeyWindow();
     // The sentinel must have landed at the fenced scope's prefix.
-    const fencedScopeKeys = await deriveChatHistoryScopeKeys(fencedScope);
-    expect(localStorage.getItem(sessionFenceKeyOf(fencedScopeKeys!.drawerPrefix))).not.toBeNull();
+    const fencedScopeKeys = await requireScopeKeys(fencedScope);
+    expect(localStorage.getItem(sessionFenceKeyOf(fencedScopeKeys.drawerPrefix))).not.toBeNull();
     const peerConversationId = "55555555-5555-4555-8555-555555555555";
     const peerKeys = await deriveChatHistoryKeys(fencedScope, peerConversationId);
-    const peer = createChatHistoryStore({ keys: peerKeys!, tabId: "tab-peer" });
+    if (!peerKeys) throw new Error("key derivation unavailable in the test environment");
+    const peer = createChatHistoryStore({ keys: peerKeys, tabId: "tab-peer" });
     expect(peer.save({ conversationId: peerConversationId, messages: [], draft: "peer-tab-secret-draft", phase: undefined })).toBe(false);
-    expect(localStorage.getItem(peerKeys!.snapshot)).toBeNull();
+    expect(localStorage.getItem(peerKeys.snapshot)).toBeNull();
     // Positive control: the SAME save shape succeeds on an unfenced scope.
     const controlKeys = await deriveChatHistoryKeys(openScope, peerConversationId);
-    const control = createChatHistoryStore({ keys: controlKeys!, tabId: "tab-control" });
+    if (!controlKeys) throw new Error("key derivation unavailable in the test environment");
+    const control = createChatHistoryStore({ keys: controlKeys, tabId: "tab-control" });
     expect(control.save({ conversationId: peerConversationId, messages: [], draft: "peer-tab-secret-draft", phase: undefined })).toBe(true);
-    expect(localStorage.getItem(controlKeys!.snapshot)).not.toBeNull();
+    expect(localStorage.getItem(controlKeys.snapshot)).not.toBeNull();
   });
 
   it("UT-CONSOLE-505-FP-004 [SOC 2 CC6.1]: the accepted refreshOwnClaim residual lands only content-free timestamp claims after the sentinel (no draft text, no messages)", async () => {
     // Edge: refreshOwnClaim (the 45s pane heartbeat) is NOT fence-gated —
     // the DD names this residual as accepted BECAUSE claim entries carry no
-    // conversation content. This cell pins that boundary: after a sign-out
-    // sweep + sentinel, the claim writes under the outgoing drawer key are
-    // pure timestamps, and nothing at rest carries the secret.
-    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp5" };
+    // conversation content. This cell pins that boundary: after the
+    // production fence-first sign-out sequence, the claim writes under the
+    // outgoing drawer key are pure timestamps, and nothing at rest carries
+    // the secret.
+    const scope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp5" };
     const conversationId = "66666666-6666-4666-8666-666666666666";
     const keys = await deriveChatHistoryKeys(scope, conversationId);
-    const store = createChatHistoryStore({ keys: keys! });
-    expect(store.save({ conversationId, messages: [], draft: "secret-kept-draft", phase: undefined })).toBe(true);
-    // The production sign-out sequence: owner sweep, then the #505 fence.
-    sweepScopedChatHistory(localStorage, { mode: "all" });
-    writeSessionFenceStrict(localStorage, keys!.drawerPrefix, Date.now());
-    expect(localStorage.getItem(keys!.snapshot)).toBeNull();
+    if (!keys) throw new Error("key derivation unavailable in the test environment");
+    const store = createChatHistoryStore({ keys });
+    expect(store.save({ conversationId, messages: [], draft: "secret-fp4-draft", phase: undefined })).toBe(true);
+    // The production sign-out sequence: the #505 fence FIRST (the D9
+    // fence-first discipline — writeSessionFenceThenSweep's own ordering),
+    // then the mode-all sweep.
+    writeSessionFenceThenSweep(localStorage, keys.drawerPrefix, Date.now(), () => sweepScopedChatHistory(localStorage, { mode: "all" }));
+    expect(localStorage.getItem(keys.snapshot)).toBeNull();
     // A peer-tab heartbeat store refreshing its claim AFTER the sentinel.
-    const heartbeat = createChatHistoryStore({ keys: keys!, tabId: "tab-heartbeat" });
+    const heartbeatTabId = "tab-heartbeat-fp4";
+    const heartbeat = createChatHistoryStore({ keys, tabId: heartbeatTabId });
     expect(() => heartbeat.refreshOwnClaim()).not.toThrow();
     const claimKeys: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i)!;
-      if (key.startsWith(`${CHAT_HISTORY_OWNERS_KEY}:`)) claimKeys.push(key);
+      if (key.startsWith(`${CHAT_HISTORY_OWNERS_KEY}:`) && key.includes(keys.snapshot) && key.includes(heartbeatTabId)) claimKeys.push(key);
     }
-    // The residual actually landed (otherwise the cell passes vacuously):
-    // a claim entry exists for the outgoing drawer key.
-    expect(claimKeys.some((key) => key.includes(keys!.snapshot))).toBe(true);
+    // The residual actually landed under THIS tab's claim (otherwise the
+    // cell passes vacuously on some other tab's pre-existing claim).
+    expect(claimKeys.length).toBeGreaterThan(0);
     for (const key of claimKeys) {
       expect(localStorage.getItem(key)).toMatch(/^\d+$/);
     }
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i)!;
-      expect(`${key} => ${localStorage.getItem(key)}`).not.toContain("secret-kept-draft");
+      expect(`${key} => ${localStorage.getItem(key)}`).not.toContain("secret-fp4-draft");
     }
   });
 
@@ -205,25 +233,36 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     // permanently bricked by an expired sentinel: the save-time gate reads
     // the sentinel as unfenced once its timestamp is at/beyond the TTL (or
     // future beyond the 5-minute skew window — the unexported
-    // CLOCK_SKEW_MS in chat-history-store.ts).
-    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp6" };
-    const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+    // CLOCK_SKEW_MS in chat-history-store.ts). The FRESH-sentinel control
+    // first proves the gate DOES fence (both directions pinned).
+    const scope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp6" };
+    const scopeKeys = await requireScopeKeys(scope);
     const conversationId = "77777777-7777-4777-8777-777777777777";
-    const staleKeys = await deriveChatHistoryKeys(scope, conversationId);
-    writeSessionFenceStrict(localStorage, scopeKeys!.drawerPrefix, Date.now() - CHAT_HISTORY_TTL_MS);
-    const staleStore = createChatHistoryStore({ keys: staleKeys!, tabId: "tab-stale" });
+    const freshKeys = await deriveChatHistoryKeys(scope, conversationId);
+    if (!freshKeys) throw new Error("key derivation unavailable in the test environment");
+    // Control: a FRESH sentinel refuses the save (the gate is live).
+    writeSessionFenceThenSweep(localStorage, scopeKeys.drawerPrefix, Date.now(), () => undefined);
+    const freshStore = createChatHistoryStore({ keys: freshKeys, tabId: "tab-fresh" });
+    expect(freshStore.save({ conversationId, messages: [], draft: "fresh-session-draft", phase: undefined })).toBe(false);
+    // Stale arm: at/beyond the TTL the same gate reads unfenced.
+    writeSessionFenceThenSweep(localStorage, scopeKeys.drawerPrefix, Date.now() - CHAT_HISTORY_TTL_MS, () => undefined);
+    const staleStore = createChatHistoryStore({ keys: freshKeys, tabId: "tab-stale" });
     expect(staleStore.save({ conversationId, messages: [], draft: "fresh-session-draft", phase: undefined })).toBe(true);
-    expect(localStorage.getItem(staleKeys!.snapshot)).toContain("fresh-session-draft");
+    expect(localStorage.getItem(freshKeys.snapshot)).toContain("fresh-session-draft");
     // Future-skew arm: a sentinel stamped FAR beyond the skew window (a
     // tampered/garbage future timestamp) is equally unfenced. The margin
     // over now + CLOCK_SKEW_MS must exceed the test's own wall-clock drift
     // — a +1ms boundary stamp flips back to "within skew" once save()'s
     // read happens a millisecond later.
-    writeSessionFenceStrict(localStorage, scopeKeys!.drawerPrefix, Date.now() + 60 * 60 * 1000);
+    writeSessionFenceThenSweep(localStorage, scopeKeys.drawerPrefix, Date.now() + 60 * 60 * 1000, () => undefined);
     const skewConversationId = "88888888-8888-4888-8888-888888888888";
     const skewKeys = await deriveChatHistoryKeys(scope, skewConversationId);
-    const skewStore = createChatHistoryStore({ keys: skewKeys!, tabId: "tab-skew" });
+    if (!skewKeys) throw new Error("key derivation unavailable in the test environment");
+    const skewStore = createChatHistoryStore({ keys: skewKeys, tabId: "tab-skew" });
     expect(skewStore.save({ conversationId: skewConversationId, messages: [], draft: "fresh-session-draft", phase: undefined })).toBe(true);
-    expect(localStorage.getItem(skewKeys!.snapshot)).toContain("fresh-session-draft");
+    expect(localStorage.getItem(skewKeys.snapshot)).toContain("fresh-session-draft");
+    // Cleanup: the deliberately-skewed sentinel must not leak into any
+    // later cell enumerating fence keys under this prefix.
+    localStorage.removeItem(sessionFenceKeyOf(scopeKeys.drawerPrefix));
   });
 });

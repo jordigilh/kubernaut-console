@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { makeChipAuth } from "./banner-chip-test-support";
-import { deriveChatHistoryScopeKeys, isSessionFenceKey, sessionFenceKeyOf, sweepScopedChatHistory } from "../lib/chat-history-store";
+import { deriveChatHistoryScopeKeys, isSessionFenceKey, sessionFenceKeyOf, sweepScopedChatHistory, type ChatHistoryScope } from "../lib/chat-history-store";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 
@@ -24,8 +24,9 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
-// The runner clears no storage between cells — the sign-out cells below run
-// mode-all sweeps, so each cell starts from a clean store itself.
+// The runner clears nothing between cells — later cells enumerate storage
+// and the sign-out cells run mode-all sweeps, so every cell clears
+// explicitly and none depends on another's leftovers.
 beforeEach(() => {
   localStorage.clear();
 });
@@ -98,14 +99,14 @@ describe("Chat presentation authentication control", () => {
   // can cover a key that did not exist at sweep time. Only the session
   // sentinel at the owner's drawerPrefix can refuse it, and the two arms
   // below are exactly the ones where no other sentinel lands.
-  type FixtureScope = { source: string; principal: string; session: string };
+  type FixtureScope = ChatHistoryScope;
   const makeScope = (session: string): FixtureScope => ({ source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session });
   const requireScopeKeys = async (scope: FixtureScope) => {
     const scopeKeys = await deriveChatHistoryScopeKeys(scope);
     if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
     return scopeKeys;
   };
-  const drawerKeysUnderOutgoingPrefix = async (scope: FixtureScope): Promise<string[]> => {
+  const drawerKeysUnderPrefix = async (scope: FixtureScope): Promise<string[]> => {
     const prefix = (await requireScopeKeys(scope)).drawerPrefix;
     const drawers: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
@@ -137,7 +138,7 @@ describe("Chat presentation authentication control", () => {
   // 250ms debounce) — the later absence assertion cannot pass vacuously.
   const waitForDraftPersisted = async (scope: FixtureScope): Promise<void> => {
     await waitFor(async () => {
-      const drawers = await drawerKeysUnderOutgoingPrefix(scope);
+      const drawers = await drawerKeysUnderPrefix(scope);
       expect(drawers.join("\n")).toContain("secret-kept-draft");
     });
   };
@@ -183,7 +184,7 @@ describe("Chat presentation authentication control", () => {
     // Post-handler window: the async rekey save resolves here and must refuse.
     await settleRekeyWindow();
     fireEvent(window, new Event("pagehide"));
-    const drawers = await drawerKeysUnderOutgoingPrefix(scope);
+    const drawers = await drawerKeysUnderPrefix(scope);
     expect(drawers.join("\n")).not.toContain("secret-kept-draft");
   });
   it("IT-CONSOLE-AUTH-008 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when the invalidation's sentinel-less sweep arm runs (activeHistoryKeysRef unset)", async () => {
@@ -214,7 +215,7 @@ describe("Chat presentation authentication control", () => {
     await expectSentinelPresent(scope);
     await settleRekeyWindow();
     fireEvent(window, new Event("pagehide"));
-    const drawers = await drawerKeysUnderOutgoingPrefix(scope);
+    const drawers = await drawerKeysUnderPrefix(scope);
     expect(drawers.join("\n")).not.toContain("secret-kept-draft");
   });
   it("IT-CONSOLE-AUTH-009: ordinary 'New conversation' still persists the kept draft and writes NO session sentinel (over-fencing control)", async () => {
@@ -235,10 +236,13 @@ describe("Chat presentation authentication control", () => {
     // handleClearHistory's messages.length === 0 branch).
     fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
     // The rekey save is the POSITIVE condition — the repo's waitFor-on-
-    // storage convention (ChatOwner.history.test.tsx:347).
+    // storage convention (ChatOwner.history.test.tsx:347). The 250ms draft
+    // debounce is DEAD here: clearConversation clears its timer
+    // synchronously (ChatContainer.tsx:639) inside the click, so the
+    // awaited persist can only be the rekey's successor save.
     await waitForDraftPersisted(scope);
     fireEvent(window, new Event("pagehide"));
-    const drawers = await drawerKeysUnderOutgoingPrefix(scope);
+    const drawers = await drawerKeysUnderPrefix(scope);
     expect(drawers.join("\n")).toContain("secret-kept-draft");
     const scopeKeys = await requireScopeKeys(scope);
     expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys.drawerPrefix))).toBeNull();
