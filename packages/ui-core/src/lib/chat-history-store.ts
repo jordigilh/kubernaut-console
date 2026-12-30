@@ -525,6 +525,16 @@ function completePairCount<T extends Pick<ChatMessage, "serverMessageId" | "serv
 }
 
 /**
+ * #493/#510: true when a count-cap trim evicted a COMPLETE bridge pair —
+ * the ONE shared keyed-loss predicate for the save-side trim (store-atomic
+ * marker persist) and the read-side projection (restored-view marker), so
+ * the two detections cannot drift apart.
+ */
+function countTrimDroppedKeyedPair<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(before: T[], after: T[]): boolean {
+  return completePairCount(after) < completePairCount(before);
+}
+
+/**
  * Count-cap trim in two sweeps, both in array order: SERVER-KEYED messages
  * first — their CONTENT is re-readable through the resync read while it
  * stays newer than the retained floor, which re-derives from whatever
@@ -1686,7 +1696,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     const countTrimmed = trimToCountCap(restoredMessages);
     // The over-cap guard above makes the trim's `<= cap` early return
     // unreachable here, so unlike the save side no `!==` check is needed.
-    capTrimKeyedLoss = completePairCount(countTrimmed) < completePairCount(restoredMessages);
+    capTrimKeyedLoss = countTrimDroppedKeyedPair(restoredMessages, countTrimmed);
     restoredMessages = countTrimmed;
   }
   const projected: HistorySnapshotMessage[] = [];
@@ -2395,7 +2405,7 @@ export function createChatHistoryStore(options: {
     // as the byte-trim evictions below — pair-count the trim so the signal
     // and the marker fire identically (store-atomic).
     const countTrimmed = trimToCountCap(input.messages);
-    const capTrimKeyedLoss = countTrimmed !== input.messages && completePairCount(countTrimmed) < completePairCount(input.messages);
+    const capTrimKeyedLoss = countTrimmed !== input.messages && countTrimDroppedKeyedPair(input.messages, countTrimmed);
     let messages = countTrimmed.map(toSnapshotMessage);
     let draft = input.draft;
     // #340 M-6 (CodeRabbit final pass): the #167 automatic saves

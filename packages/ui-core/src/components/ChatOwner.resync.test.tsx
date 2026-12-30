@@ -137,7 +137,10 @@ async function seedCappedTailScenarioPreChange(originalsCount: number, tailLengt
 /** #510 fixture discipline: hand-push a stamped message onto an AT-CAP
  * snapshot without crossing the read-side cap — an over-cap push trips the
  * #510 read-side trim marker and masks the cell's own convert
- * discriminator. The at-cap premise is asserted, not assumed. */
+ * discriminator. The at-cap premise is asserted, not assumed; the shift
+ * drops the oldest original, mirroring the production trim's victim order
+ * (keyed-first from the array head) without disturbing the cells' floors
+ * or withheld boundaries, which live at the window's newer end. */
 function appendStampAtCap(storage: Storage, key: string, stamp: Record<string, unknown>): void {
   const raw = JSON.parse(String(storage.getItem(key))) as { messages: unknown[] };
   expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
