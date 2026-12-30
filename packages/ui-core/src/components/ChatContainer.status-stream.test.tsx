@@ -3453,10 +3453,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // G8 — a TOKEN-LESS refresh still stamps the marker's uid (the stamp,
   // ref-write, and freeze all precede the token check): the learned round
   // identity survives without a binding, and the stale uid's resolution
-  // abstains against it. The token-less refresh that learned a NEW uid
-  // also suppresses the missing-binding banner for that dispatch cycle
-  // (the round-advanced baseline — the fresher round's state wins; it
-  // self-heals on the next dispatch): pinned here as the accepted drift.
+  // abstains against it. The "unbound" return spelling lets the
+  // missing-binding banner ABSORB the refresh's own ref write: the
+  // operator's click always gets feedback (the pre-unbound drift — a
+  // silent no-op when the token-less read observed a changed uid — is
+  // closed).
   it("UT-CONSOLE-495-004: a tokenless refresh stamps the marker's uid — the stale round's resolution abstains, the fresh round's stamps", async () => {
     const h = wireDtoUidHarness({
       dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
@@ -3471,7 +3472,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     // The decision takes the missing-binding path: its refresh re-reads
     // the recreated round (tokenless, uid-2) — the stamp lands WITHOUT a
-    // binding, and the round-advanced baseline suppresses the banner.
+    // binding, and the "unbound" baseline absorbs the refresh's own ref
+    // write so the banner FIRES (the operator gets feedback; the
+    // pre-unbound silent no-op is closed).
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await drainMicrotasks(6);
@@ -3483,7 +3486,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // render that would surface the banner — a synchronous absence check
     // there passes vacuously.
     await act(async () => { await drainMicrotasks(8); });
-    expect(screen.queryByText(/No decision was sent/i)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request could not be read/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
 
     // The STALE round's resolution abstains against the stamped uid-2 —

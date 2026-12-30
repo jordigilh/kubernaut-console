@@ -352,11 +352,11 @@ and the boundary-capture effect block; every added line traces to R1-R5.
   watchdog-resync same-round read landing during a missing-token refresh
   lets the "No decision was sent… re-read" banner land on a card the newer
   read just refreshed — arguably more accurate (the decision genuinely was
-  not sent); behavior change, pinned here. The symmetric direction: a
-  TOKEN-LESS refresh that learned a NEW uid suppresses the missing-binding
-  banner for that dispatch cycle (the round-advanced baseline wins; the
-  card stays decidable and the next dispatch self-heals) — pinned by
-  UT-CONSOLE-495-004.
+  not sent); behavior change, pinned here. The token-less direction is
+  CLOSED by the "unbound" return spelling: a refresh that LANDED without a
+  binding absorbs its own ref write into the baseline, so the operator's
+  click always gets the "could not be read" feedback (the interim
+  silent-no-op drift is gone); pinned by UT-CONSOLE-495-004.
 - Restored markers stay uid-less (not persisted, #494 R2): discriminating
   events fall to the name-only fallback for them; the adoption path in
   useChat survives for exactly that surface.

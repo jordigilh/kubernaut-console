@@ -1535,10 +1535,13 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // nothing was recorded and the only way forward is a fresh read.
   // Returns true only when the re-read succeeded and supplied a binding;
   // "denied" when the re-read was permission-denied (the matching card is
-  // cleared and the access-changed notice set); false when no binding was
-  // obtained.
+  // cleared and the access-changed notice set); "unbound" when the re-read
+  // LANDED but carried no binding (a token-less read — its ref writes
+  // happened, so the caller's baselines absorb them); plain false when the
+  // re-read never landed (transport failure or superseded ownership — no
+  // writes happened).
   const refreshApprovalBinding = useCallback(
-    async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<"denied" | boolean> => {
+    async (rarName: string, conversationGeneration: number, fence?: () => boolean): Promise<"denied" | "unbound" | boolean> => {
       // CR #8: this refresh joins the shared latest-read sequence.
       const myReadSeq = ++approvalReadSeqRef.current;
       let res: Awaited<ReturnType<typeof callMcpTool>>;
@@ -1600,10 +1603,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // Mirror the status path's token-less invalidation: a read that
         // observed no binding must not leave a stale token (or its uid
         // association) cached under the read's canonical name — a name the
-        // caller's emptiness check may not have covered.
+        // caller's emptiness check may not have covered. The LANDED
+        // spelling distinguishes this from a transport failure or a
+        // superseded read (both plain false): the caller's notice
+        // baselines must absorb THIS dispatch's own ref write (the read
+        // landed; nothing superseded it) while still suppressing against a
+        // genuine superseding read.
         delete approvalReviewTokensRef.current[approvalData.name];
         delete approvalTokenRoundUidRef.current[approvalData.name];
-        return false;
+        return "unbound" as const;
       }
       // Key the cache on the read's canonical name: the decision handler
       // receives the card's name, which is the name this read returned.
@@ -1765,10 +1773,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         if (!stillSameInvestigation()) return false;
         // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
         // R2, re-keyed): the baseline absorbs ONLY this dispatch's own
-        // refresh write — a landed refresh's uid IS the ref sampled here
-        // (its tail is synchronous through return; keep this stretch
-        // await-free); otherwise any change is a superseding read's.
-        const baselineUid = refreshed === true ? approvalRoundUidRef.current[rarName] : preRefreshUid;
+        // refresh write when the refresh LANDED (bound or unbound — its
+        // tail is synchronous through return; keep this stretch
+        // await-free); plain false (transport/superseded) wrote nothing,
+        // so any change is a superseding read's and suppresses the SET.
+        const baselineUid = refreshed === false || refreshed === "denied" ? preRefreshUid : approvalRoundUidRef.current[rarName];
         if (approvalRoundUidRef.current[rarName] !== baselineUid) return false;
         approvalNoticeRarRef.current = rarName;
         if (refreshed === "denied") {
@@ -1777,7 +1786,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // operator to re-read a request the server just refused.
           setError("No decision was sent: your access to this approval request was denied. The decision controls have been removed.");
         } else {
-          setError(refreshed
+          setError(refreshed === true
             ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
             : "No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
         }
@@ -1883,10 +1892,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
           // R2, re-keyed): the not-landed baseline is the DISPATCH-TIME
           // approvalRoundUidRef value (a branch-entry capture would absorb a
-          // write landing during the approve's own flight); the landed
-          // refresh's uid is the ref sampled here (its tail is synchronous
-          // through return; keep this stretch await-free).
-          const baselineUid = refreshed === true ? approvalRoundUidRef.current[rarName] : dispatchTimeUid;
+          // write landing during the approve's own flight); a LANDED
+          // refresh's own write (bound or unbound) IS the ref sampled here
+          // (its tail is synchronous through return; keep this stretch
+          // await-free) — plain false (transport/superseded) wrote nothing.
+          const baselineUid = refreshed === false || refreshed === "denied" ? dispatchTimeUid : approvalRoundUidRef.current[rarName];
           if (approvalRoundUidRef.current[rarName] !== baselineUid) return false;
           approvalNoticeRarRef.current = rarName;
           if (refreshed === "denied") {
@@ -1895,7 +1905,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
             // the server just refused.
             setError("No decision was recorded: your access to this approval request was denied. The decision controls have been removed.");
           } else {
-            setError(refreshed
+            setError(refreshed === true
               ? "No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again."
               : "No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
           }
