@@ -262,28 +262,42 @@ for sel_name, sel in by.items():
 # fixture's registered workflow and namespace keyword — the twin's presented
 # option and the twin's keyword/severity/root_cause are the ground truth; a
 # selector bound to a sibling fixture's fields would otherwise pass every
-# truthiness check (the #309 twin-parity class).
-for name in (n for n in by if n.endswith("_discovery")):
-    twin = by[name.removesuffix("_discovery")]
-    assert by[name]["tool_call"]["arguments"]["workflow_id"] == twin["next_tool_call"]["next_tool_call"]["arguments"]["options"][0]["workflow_id"], name
-    assert by[name]["keywords"] == twin["keywords"], name
-    assert by[name]["workflow_id"] == by[name]["tool_call"]["arguments"]["workflow_id"], name
-    assert by[name]["severity"] == twin["severity"], name
-    assert by[name]["root_cause"] == twin["root_cause"], name
-    dra = by[name]["tool_call"]["arguments"]["root_cause_analysis"]
+# truthiness check (the #309 twin-parity class). Keyed on the phase lane,
+# not the name suffix, so a misnamed ka selector cannot skip parity.
+for name, sel in by.items():
+    if sel.get("phase") != "workflow_discovery":
+        continue
+    twin = by.get(name.removesuffix("_discovery"))
+    assert twin is not None, f"{name}: no interactive twin"
+    assert sel["tool_call"]["arguments"]["workflow_id"] == twin["next_tool_call"]["next_tool_call"]["arguments"]["options"][0]["workflow_id"], name
+    assert sel["keywords"] == twin["keywords"], name
+    assert sel["workflow_id"] == sel["tool_call"]["arguments"]["workflow_id"], name
+    assert sel["severity"] == twin["severity"], name
+    assert sel["root_cause"] == twin["root_cause"], name
+    dra = sel["tool_call"]["arguments"]["root_cause_analysis"]
     assert (dra["summary"], dra["severity"]) == (twin["root_cause"], twin["severity"]), name
 # The twinned set is a DELIBERATE boundary (plan §1 sibling examination):
 # the approval-gate family plus the mechanism-shared widened families. The
-# untwinned interactive fixtures (cancel, contract_*, full_remediation,
-# consent_gate, 339_*) are the receipted residual — this assert makes a new
-# untwinned interactive fixture a loud decision, not a silent gap.
+# untwinned interactive fixtures below are the receipted residual — this
+# pair of asserts makes a new untwinned interactive fixture (or a new
+# discovery selector outside the boundary) a loud decision, not a silent
+# gap.
 expected_twinned = {
     "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approval_dismiss",
     "console_e2e_approvals_review", "console_e2e_approvals_review_2",
     "console_e2e_audit_lifecycle", "console_e2e_lifecycle", "console_e2e_lifecycle_oom",
 }
-actual_twinned = {n.removesuffix("_discovery") for n in by if n.endswith("_discovery")}
+actual_twinned = {n.removesuffix("_discovery") for n, s in by.items() if s.get("phase") == "workflow_discovery"}
 assert actual_twinned == expected_twinned, actual_twinned ^ expected_twinned
+expected_residual = {
+    "console_e2e_cancel", "console_e2e_contract_sse", "console_e2e_contract_rr",
+    "console_e2e_contract_summary", "console_e2e_full_remediation", "console_e2e_consent_gate",
+    "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p",
+    "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s",
+}
+interactive = {n for n, s in by.items()
+               if s.get("caller") == "af" and s["tool_call"]["name"] == "kubernaut_investigate"}
+assert interactive - expected_twinned == expected_residual, (interactive - expected_twinned) ^ expected_residual
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
@@ -343,6 +357,17 @@ assert set(cfg["scenarios"]) - {"crashloop", "oomkilled"} <= set(by), (
 )
 for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s", "console_e2e_approval_discovery", "console_e2e_approval_decline_discovery", "console_e2e_approval_dismiss_discovery", "console_e2e_approvals_review_discovery", "console_e2e_approvals_review_2_discovery", "console_e2e_audit_lifecycle_discovery", "console_e2e_lifecycle_discovery", "console_e2e_lifecycle_oom_discovery"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "confidence override required (respondWithSubmitToolCall rebuilds signal submits from typed fields; interactive chat selectors need it for the AF-conversation match)"
+# Pre-existing override asymmetry, pinned as-is (OCR round-2 finding): the
+# interactive twins of the twinned set are in the override loop EXCEPT
+# approval_dismiss and lifecycle_oom, which predate this diff without the
+# override — their journey shapes may not run the submit rebuild. Their
+# discovery twins DO carry it (uniform for the ka lane: every discovery
+# submit is a rebuild candidate). Whether the two interactive journeys
+# also need it is upstream-dependent and a #519 live-validation
+# watch-item; this pin makes the asymmetry visible rather than silently
+# changing either side.
+for twin_missing in ("console_e2e_approval_dismiss", "console_e2e_lifecycle_oom"):
+    assert twin_missing not in cfg["scenarios"], twin_missing
 print("fleet manifest OK")
 PY
 

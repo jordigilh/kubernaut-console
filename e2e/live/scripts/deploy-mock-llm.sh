@@ -342,11 +342,12 @@ YAML
 # The selector carries the FIXTURE's registered workflow id — exactly what
 # the default registry cannot know (upstream 2496 pattern,
 # test/services/mock-llm/scenarios/scenario_history_selection_2496.go:73-76).
-# Selector-level root_cause/severity/workflow_id carry ONLY what the
-# discovery-phase submit rebuild needs (receipt: the live-validated 2496
-# pattern above and the #519 live trace) — deliberately no
-# contributing_factors/action_type, which the interactive and signal
-# emitters set for their own rebuild paths.
+# Selector-level root_cause/severity/workflow_id are the MINIMUM the
+# discovery-phase submit rebuild is ASSUMED to need (upstream 2496
+# pattern); sufficiency of this thin RCA set is a live-validation
+# watch-item (#519 plan §1 "What the suite cannot catch", item d) —
+# deliberately no contributing_factors/action_type, which the interactive
+# and signal emitters set for their own rebuild paths.
 emit_discovery_selector() {
   local sel_name="$1" ns="$2" workflow_name="$3" severity="$4" summary="$5"
   local uuid
