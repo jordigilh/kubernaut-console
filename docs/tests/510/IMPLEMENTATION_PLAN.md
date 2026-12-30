@@ -1,0 +1,73 @@
+# Implementation Plan: #510 — read-side count-cap trims mark keyed drops on the restored view
+
+**Status: PLANNED — awaiting owner ratification on the issue.**
+
+## 0. Contract of record
+
+| Artifact | Value |
+|---|---|
+| Issue | jordigilh/kubernaut-console#510 (follow-up from the #493 OCR ensemble gate, PR #511) |
+| Console baseline | `origin/main` `1f203215` (#515's merge) |
+| Precedent | The save-side count-cap contract (#493, landed as `757b1e22`): pair-count the trim (`completePairCount(trimmed) < completePairCount(input)`), set `wasLastSaveTrimmedKeyged`, persist `historyIncomplete: true` store-atomically into the SAME save, OR-override explicit false |
+| Defect site | `chat-history-store.ts` `projectStoredSnapshot` (~:1661-1711) — the read-side trim (`trimToCountCap` at ~:1671) can drop COMPLETE bridge pairs from a legacy/foreign/tampered snapshot with no `historyIncomplete` on the restored view; the marker projects only the stored field (~:1708). Receipted in the trim-site comment (~:1667-1671) as "marker-exempt BY INVARIANT — save() never writes >CHAT_HISTORY_MAX_MESSAGES, so this fires only on legacy/foreign/tampered snapshots" |
+
+## 1. Outcome
+
+A restored transcript whose read-side count-cap trim evicts a COMPLETE bridge pair carries `historyIncomplete: true` on the restored view — the same AU-2/AU-3 honesty contract #493 closed on the save side — AND the marker persists past the next save, because the hook's dirty-tracking seed is rebased onto the store's persisted gap state (the carry's own source). Two coordinated changes:
+
+1. **Projection (store):** `projectStoredSnapshot` ORs the read-side pair-count loss into the projected marker. Presentation-only in the store: `load()`/`readChatHistoryDrawer()` never write.
+2. **Persistence (hook):** the issue's premise — "the next save's carry keeps it honest" — is FALSE as traced: the same-conversation persist effect (`useChat.ts:1017`), the unload flush (`ChatContainer.tsx:484`), and the automatic rotation (`useChat.ts:617`) all use the dirty-omit rule (`ref !== seed ? ref : undefined`) with BOTH refs seeded from the restored view (`useChat.ts:846,871`), so a restored-true marker over marker-less legacy bytes passes `undefined` and the carry reads the raw stored snapshot (`chat-history-store.ts:2392-2405`) — marker absent, and the restore already trimmed the messages to cap so no later trim can re-derive it: a permanent silent burial. The fix seeds `historyIncompleteSeedRef` from `history.store.readPersistedGapState().historyIncomplete` (the carry's own source) instead of the projected view: when the stored value matches the restored view the seed is identical to today (unchanged → omit → carry, peer protection intact); when they differ (the read-trim loss) the mount-derived marker is dirty at mount and the first save persists explicit `true` — after which the stored marker is the carry's source and the state is stable across remounts.
+
+Keyless-only read-side trims still never mark (browser-only protection parity). Snapshots at or under the cap never mark.
+
+`discoverDrawerByRrId`'s retained-window trim (~:1644) needs NO marker (issue arm 2): it only gates rr_id matching — it never renders a transcript and returns `{key, conversationId, savedAt}` only; the actual restore of the matched drawer goes through `readDrawerSnapshot` → `projectStoredSnapshot`, which now marks. Declined per the in-loop option-selection default.
+
+## 2. Design decisions
+
+| # | Decision | Rationale |
+|---|---|---|
+| D1 | **Pair-count the read trim inside `projectStoredSnapshot`** — when `snapshot.messages.length > CHAT_HISTORY_MAX_MESSAGES`, compare `completePairCount` before/after `trimToCountCap`; a drop sets a local `capTrimKeyedLoss`. Same predicate, same helper, same sweep preference as the save side, so the two windows cannot diverge. | Mirrors #493 D1 exactly; surgical, no shared-helper signature change; the restore-side trim is the only reader that both trims AND renders |
+| D2 | **OR into the projected marker: `snapshot.historyIncomplete === true \|\| capTrimKeyedLoss`** — the stored marker is never lost, the read-side drop adds to it. Presentation-only in the store: nothing is written back by the projection (load is read-only); persistence is closed by D6, not by this code. | #493's OR contract (a stored true plus a keyless-only trim stays true); no new write path |
+| D3 | **Comment/doc receipts** — the trim-site "marker-exempt BY INVARIANT" comment (~:1667-1671) is now half-false (the marker EXEMPTION is retired; the legacy/foreign/tampered reachability note stays); the marker-projection comment (~:1705-1707) names the OR (no longer a pure pass-through); `RestoredChatHistory.historyIncomplete` doc (~:325-333) names the read-side projection class alongside the save-side eviction classes. | Evidence-vocabulary audit (a marker must claim what ran); the #493 loop's receipted load-side invariant comment is amended, not deleted |
+| D4 | **No `cappedGapFloor` interaction** — a read-side count-cap eviction is store-observed permanent loss with no withheld-but-refetchable remainder, same as the save-side count cap. | #493 D4; byte-trim precedent |
+| D5 | **`discoverDrawerByRrId` declined** (no marker at the discovery site) | Matching-only consumer; the restore path that renders already marks via D1; adding a marker to a three-way lookup result has no renderer |
+| D6 | **Rebase `historyIncompleteSeedRef` onto `readPersistedGapState()`** (`useChat.ts:871`, one line + its comment block at :857-870): the seed becomes the STORE's persisted marker — the exact value the save-time carry would read — instead of the projected view. REUSE of an existing exported store seam (already the automatic rotation's carry source, `useChat.ts:617`) ; no new mechanism. When stored == restored the seed equals today's value (unchanged → omit → carry — peer-tab protection intact); when they differ (the read-trim loss, the one case where they CAN differ for this field) the marker is dirty at mount and the first same-conversation save, unload flush, and automatic rotation all pass explicit `true` — mirroring the existing fresh-owner rule ("a fresh owner's newly-set marker (its seed is false, so true is dirty and persists)", `useChat.ts:998-1000`). The ref/state init from the restored view (:846-847) is untouched (rendering + the :842-845 ordering guard). `cappedGapFloorSeedRef` is untouched (D4 — the read trim never touches the checkpoint). | Adversarial plan-review finding 1 (HIGH, refuted the issue's carry premise with the :1017/:484/:617 dirty-omit trace); repairs an existing line rather than adding a guard — the subtractive-first option |
+
+## 3. Architecture (files touched)
+
+| File | Change |
+|---|---|
+| `packages/ui-core/src/lib/chat-history-store.ts` | D1/D2 detection + OR in `projectStoredSnapshot`; D3 comment/doc receipts |
+| `packages/ui-core/src/hooks/useChat.ts` | D6 seed rebase (~:871) + seed comment-block receipt (~:857-870) |
+| `packages/ui-core/src/lib/chat-history-store.test.ts` | `UT-CONSOLE-510-001..005` (below) |
+| `packages/ui-core/src/hooks/useChat.rotation.test.ts` (or the suite holding the marker-persistence cells — final location follows the existing convention) | `UT-CONSOLE-510-006` (below) |
+
+## 4. Test plan (discriminating cells)
+
+All cells seed a LEGACY oversized snapshot by writing raw JSON straight into the fake storage (reachability is none-by-construction — `save()` pre-trims — so the legacy shape is the only honest construction; precedent: the `discoverDrawerByRrId` retained-window cells). Every seeded snapshot carries the full `isLoadableStoredSnapshotShape` field set — `version: CHAT_HISTORY_VERSION`, UUID-v4 conversation id, `savedAt: now` (inside the injected clock's TTL/skew window), `draft: ""`, `phase: null`, `interruptedAtSave: false` — and, because the shapes carry keyed messages, `stitchingProvenance: "bridge"` (the #402 cross-check rejects keyed-but-unstamped snapshots as tampered); texts stay tiny so the byte gate never fires.
+
+- **UT-CONSOLE-510-001 (RED, discriminating):** 201-message raw snapshot, TWO complete pairs ascending in `serverTime` at the oldest positions (rest keyless) — excess=1, the keyed-first sweep drops the OLDEST pair, the newer survives as floor anchor. `load()` restores `historyIncomplete: true`, the evicted pair is absent, the anchor present, exactly `CHAT_HISTORY_MAX_MESSAGES` messages, AND the raw stored bytes still lack the marker (load is read-only — presentation-only pin). Named defect: a read-side keyed burial renders as complete history. Pre-fix on main: marker undefined — the cell fails.
+- **UT-CONSOLE-510-002:** 201 keyless messages — the read trim drops keyless only; no marker (browser-only protection parity with UT-CONSOLE-493-002).
+- **UT-CONSOLE-510-003:** an oversized snapshot ALREADY carrying stored `historyIncomplete: true` keeps the marker even when the trim is keyless-only (the OR never loses the stored value).
+- **UT-CONSOLE-510-004:** cap+1 with the ONLY keyed pair as the floor anchor — the anchor exemption holds; no marker (boundary parity with UT-CONSOLE-493-006; CC6.1: no false incomplete note).
+- **UT-CONSOLE-510-005 (RED):** the `readChatHistoryDrawer` non-destructive reader (#389 strand 1) projects the same marker for the same 001-shaped snapshot — both restore paths mark identically. Pre-fix: marker undefined — the cell fails.
+- **UT-CONSOLE-510-006 (RED, hook-level, D6):** mount the hook over a 001-shaped legacy snapshot; after the mount's first persist (message-change effect or flush), the raw stored snapshot carries `historyIncomplete: true` — the read-side marker PERSISTS through the dirty-omit rule instead of being silently dropped (adversarial-review finding 1). Pre-fix: the save carries from the marker-less legacy bytes — the cell fails.
+
+Control objectives pinned in the cells' comments: FedRAMP AU-2/AU-3 (audit-trail fidelity of evicted history — the restored view never claims completeness it lost), SOC2 CC6.1 (honest rendering of incomplete history).
+
+## 5. Acceptance criteria
+
+- [ ] AC-1: A read-side count-cap keyed drop marks the restored view, via `load()` AND `readChatHistoryDrawer()`, without writing anything (UT-510-001, UT-510-005).
+- [ ] AC-2: Keyless-only read trims never mark (UT-510-002); a stored marker survives a keyless-only trim (UT-510-003); the anchor exemption holds (UT-510-004).
+- [ ] AC-3: The read-side marker persists past the first save after mount (UT-510-006) — the D6 seed rebase; existing seed/dirty-omit cells (UT-CONSOLE-425-007 family, the rotation carry cells in `useChat.rotation.test.ts`, the ChatOwner resync marker cells) green unchanged.
+- [ ] AC-4: Save-side behavior byte-identical (UT-CONSOLE-493-001..006 and UT-CONSOLE-466 family green unchanged); `discoverDrawerByRrId` retained-window cells green unchanged.
+- [ ] AC-5: Full suites green, eslint 0 errors, `tsc -b` zero new-error files vs main baseline; UT coverage ≥90% changed lines/branches.
+
+## 6. Residuals
+
+- **Rotation-window writes:** an automatic rotation's predecessor-bound write during the rekey window uses `automaticGapInputs` (:616-619) — after D6 the dirty branch passes the ref, so a read-side marker still persists there; the carried branch (ref == seed) is now consistent by construction (seed == carry source). No residual.
+- **A wrong-typed stored marker** (`historyIncomplete: "yes"`) projects to undefined and seeds false from both sources — same behavior as today (field-level fail-open); no residual.
+
+## 7. Gates
+
+UT coverage ≥90% changed lines/branches; eslint 0 errors; `tsc -b` clean vs baseline; OCR pre-CodeRabbit gate at 0 undispositioned findings pre-push (ensemble-form exit + confirming pass); owner merges.
