@@ -620,9 +620,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // the reason, and the countdown reset by construction; a same-round
   // re-read updates content in place.
   // The latest-read uid per RAR — the current-truth source for the stamp
-  // and notice guards. Lifecycle: clearConversation ONLY; it SURVIVES the
-  // RR switch like the sequence map it replaced (a retained card's decision
-  // across an RR switch must still pass the guard).
+  // and notice guards. EXACT-STRING keyed by the read's canonical name
+  // (never matchesRarName: a bare/qualified spelling pair would fork one
+  // RAR into two uid histories). Lifecycle: clearConversation ONLY; it
+  // SURVIVES the RR switch like the sequence map it replaced (a retained
+  // card's decision across an RR switch must still pass the guard).
   const approvalRoundUidRef = useRef<Record<string, string | undefined>>({});
   const approvalTokenRoundUidRef = useRef<Record<string, string | undefined>>({});
   const freezeReadObservedResolution = useCallback((rarName: string) => {

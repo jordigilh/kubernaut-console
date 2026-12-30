@@ -157,6 +157,9 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(toApprovalRequest({ rar_uid: 123 }, "rar-1").rarUid).toBeUndefined();
     expect(toApprovalRequest({ rar_uid: "" }, "rar-1").rarUid).toBeUndefined();
     expect(toApprovalRequest({ rar_uid: { evil: 1 } }, "rar-1").rarUid).toBeUndefined();
+    // The explicit null spelling (a JSON literal null) abstains like absent
+    // — asNullableString's null floor, not just its type check.
+    expect(toApprovalRequest({ rar_uid: null }, "rar-1").rarUid).toBeUndefined();
     // The camel spelling is NOT read (one key per value): a camel-only
     // payload abstains.
     expect(toApprovalRequest({ rarUid: "uid-camel" }, "rar-1").rarUid).toBeUndefined();

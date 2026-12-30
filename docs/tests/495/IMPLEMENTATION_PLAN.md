@@ -299,6 +299,16 @@ and the boundary-capture effect block; every added line traces to R1-R5.
   fresh-read precedence. Owner may flip to the permissive keep (extend
   the adoption predicate to uid-LESS resolutions) at the cost of reopening
   stale-survival for uid-less markers — RQ-3.
+  STAMP-FIX RE-DERIVATION (preflight, supersedes the round-4 suggestion):
+  stamping `rarUid: dispatchedUid` on local decisions does NOT close this
+  window (the uid-less round makes dispatchedUid undefined) and its
+  keep-arm has no reachable correct state: a uid-FUL token read always
+  stamped its uid onto the owner marker (so the marker is not uid-less
+  when the adoption predicate could fire), and any stamp predating a
+  uid-less marker's mint belongs to a PRIOR round — a keep there would
+  preserve a cross-round decision. The stamp is therefore REJECTED under
+  line-level economy (a line with no reachable correct effect); the
+  finding's terminal state is this residual row plus RQ-3's fork.
 - SSE-newer-during-flight window: an `approval_request` SSE event for round
   k+1 landing during a round-k DTO read's network flight, with no newer read
   started (the read-seq guard otherwise discards the read), lets the read's

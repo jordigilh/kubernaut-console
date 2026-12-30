@@ -176,9 +176,13 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
       ?? asAlternativesConsidered(data.alternatives_considered),
     // The untrusted wire family normalizes at the mapping boundary
     // (ASVS V5.1): every mapped field takes its abstain/default
-    // spelling on a malformed shape, and the camel/snake fallbacks
-    // normalize FIRST so a malformed camel value falls through to a valid
-    // snake value — a blind cast would pass objects into typed fields.
+    // spelling on a malformed shape, and — for the fields that keep
+    // them — the camel/snake fallbacks normalize FIRST so a malformed
+    // camel value falls through to a valid snake value — a blind cast
+    // would pass objects into typed fields. The round-identity trio
+    // below (reviewToken, decidedBy, rarUid) is the exception by the
+    // owner's naming directive: one key per value, the DTO's canonical
+    // snake spelling only, no fallbacks.
     // Empty strings and empty arrays fall through the same way (the
     // valid-wire ""-receipts live in the slice's plan doc). The two
     // "no data" list spellings differ by design: evidenceCollected
