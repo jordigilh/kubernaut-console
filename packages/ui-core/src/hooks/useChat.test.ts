@@ -110,12 +110,19 @@ describe("useChat", () => {
         status: { state: "working" },
         metadata: { type: "verification_step", step: "alert_check", step_status: "retrying" },
       });
+      // Non-finite counters abstain their fields — Infinity/NaN never
+      // reach the rendered timer.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "health_check", step_status: "completed", elapsed_s: Infinity, retry_count: NaN },
+      });
       options.onComplete();
     });
     const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("verify"); });
     const lastAgent = result.current.messages.filter((m) => m.role === "agent").at(-1);
-    expect(lastAgent?.verificationSteps).toHaveLength(2);
+    expect(lastAgent?.verificationSteps).toHaveLength(3);
     expect(lastAgent?.verificationSteps?.[0]).toMatchObject({
       step: "alert_check",
       status: "in_progress",
@@ -126,6 +133,14 @@ describe("useChat", () => {
     expect(lastAgent?.verificationSteps?.[1]).toMatchObject({
       step: "metrics_check",
       status: "completed",
+    });
+    // The non-finite counter fields abstained — the health_check step
+    // landed while Infinity/NaN never reached elapsedSeconds/retryCount.
+    expect(lastAgent?.verificationSteps?.[2]).toMatchObject({
+      step: "health_check",
+      status: "completed",
+      elapsedSeconds: undefined,
+      retryCount: undefined,
     });
   });
 

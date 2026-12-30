@@ -76,7 +76,9 @@ export function parseRcaNamespace(
   const targetStr = asNullableString(target) ?? "";
   const parenMatch = targetStr.match(/\(([^)]+)\)/);
   const parenNs = parenMatch ? parenMatch[1] : undefined;
-  return asNullableString(explicitNamespace) ?? asNullableString(rcaNamespace) ?? parenNs ?? undefined;
+  // The || spelling preserves the empty-string fallthrough: a wire
+  // target like "()" abstains to undefined, never the empty string.
+  return asNullableString(explicitNamespace) ?? asNullableString(rcaNamespace) ?? (parenNs || undefined);
 }
 
 export interface ThinkingEntry {

@@ -1088,7 +1088,11 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     const { result: result3 } = renderHook(() => useTestChat());
     await act(async () => { await result3.current.sendMessage("test"); });
 
-    expect(lastAgent(result3)?.workflowOptions?.[0]?.parameters).toBeUndefined();
+    // The option SURVIVED — only its parameters abstained (a
+    // whole-item drop would also leave parameters undefined).
+    const optArr = lastAgent(result3)?.workflowOptions?.[0];
+    expect(optArr?.workflowId).toBe("w3");
+    expect(optArr?.parameters).toBeUndefined();
 
     // The artifact branch maps the same fields through the SAME shared
     // normalizer — pin the parity arm (a decision-only probe would miss

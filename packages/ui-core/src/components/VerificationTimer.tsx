@@ -8,12 +8,12 @@ interface Props {
   steps?: VerificationStep[];
 }
 
-// Keyed loosely ON PURPOSE: persisted history can predate the
-// ingestion-time membership gate, and restored legacy step names must
-// render (the raw-name fallback below) rather than blank — the total
-// Record<VerificationStepName, string> spelling made that fallback
-// type-dead while remaining runtime-load-bearing.
-const STEP_LABELS: Record<string, string> = {
+// Keyed by the full union: verificationSteps never survives
+// persistence (chat-history-store RESTORE_REJECTED_KEYS strips it on
+// save and rejects any restored snapshot carrying it), so every step
+// reaching this render passed the ingestion-time membership gate —
+// the lookup is total and needs no fallback.
+const STEP_LABELS: Record<VerificationStepName, string> = {
   stabilization_elapsed: "Stabilization window",
   spec_hash_computed: "Spec hash verification",
   alert_check: "Alert decay check",
@@ -90,7 +90,7 @@ export function VerificationTimer({ stabilizationWindow, startedAt, steps }: Pro
                 <span className="kn-row">
                   <StepIcon status={s.status} />
                   <small>
-                    {STEP_LABELS[s.step] ?? s.step}
+                    {STEP_LABELS[s.step]}
                   </small>
                   {s.retryCount && s.retryCount > 1 && (
                     <span className="kn-badge kn-badge--yellow">retry {s.retryCount}</span>

@@ -292,10 +292,13 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                     type="button"
                     className="kn-btn kn-btn--primary kn-btn--block"
                     onClick={() => {
-                      if (selectBlockedRef.current) return;
+                      // The vanish guard mirrors the countdown updater: a recommended
+                      // option that vanished mid-countdown never dispatches and never
+                      // latches.
+                      if (selectBlockedRef.current || !recommended) return;
                       setCountdown(null);
                       setExecuted(true);
-                      if (recommended) onExecuteRef.current?.(recommended.workflowId);
+                      onExecuteRef.current?.(recommended.workflowId);
                     }}
                     disabled={selectBlocked}
                     aria-label={`Execute now (${countdown}s remaining)`}
