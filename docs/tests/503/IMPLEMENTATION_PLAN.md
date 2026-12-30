@@ -65,12 +65,20 @@ no change.
   React-child crash class).
   `elapsed_s`/`retry_count` already typeof-guarded — verified, no
   change.
-- **R5 (decision options):** `o.name`/`o.description`/
-  `o.ruled_out_reason` via `asNullableString ?? undefined`;
+- **R5 (decision options + its artifact-branch parity sibling):**
+  `o.name`/`o.description`/`o.ruled_out_reason` via
+  `asNullableString ?? undefined`; `o.parameters` gated by
+  `isRecord && !Array.isArray` (the a2a-status-client
+  precedent); value-level typing stays the residual.
   `o.workflow_id`/`o.risk`/`o.recommended` keep their existing
-  spellings (untouched by this slice's class — same fields #497 left
-  untouched at `:1704-1713`); `o.parameters` gated by `isRecord`
-  (abstains `undefined` when not a plain record).
+  spellings. The AMENDED scope: the artifact-branch mapping
+  (`:1704-1713` pre-image) joins the batch as the decision
+  mapping's parity sibling (the R6 hazard-keyed sweep — fixing one
+  mapping while leaving its twin identical-blind is a
+  pre-committed fix-induced finding). `WorkflowOption.name`/
+  `.description` widen to optional: the truthful absent-key
+  spelling the render path already handles (the progressive
+  schema never guaranteed them per-message).
 - **R6 (post-fix sibling re-enumeration):** after each minimal fix,
   re-enumerate every field/mechanism the SAME untrusted payload feeds
   at the fixed surface, before the batch commits; sibling sweeps key
@@ -114,8 +122,14 @@ Control objectives pinned in cell comments: OWASP ASVS V5.1
 
 - P1 (RED receipts): cells 001–005 observed failing pre-fix — the
   TypeError at `parseDuration`'s `value.match` is the crash-class
-  receipt — quoted in the GREEN commit message.
-- P2: full existing suites for the touched files stay green.
+  receipt — quoted in the GREEN commit message (commit 8dff4961:
+  7 RED — 001/002/003/003b/004/005/006; 3 no-regression pins GREEN
+  pre-fix — 003c/003d/004b).
+- P2: full existing suites for the touched files stay green
+  (3550 passed). Two stale fixtures updated to contract values
+  ("retrying"→"in_progress", "checks"→"health_check" — neither was
+  in the emitter vocabulary; the tests' discriminating intent is
+  preserved).
 
 ## Gates
 
@@ -144,6 +158,16 @@ triaged on their threads after the PR opens.
 - `completed_at` removal receipt: declared only inside the
   execution_progress cast (`:1736`), zero reads repo-wide (pattern
   sweep); dead shape removed with the cast per line-level economy.
+  EXECUTED as ratified.
+- The `parsed.rca.*` / `payload.rca.*` mappings (decision and
+  artifact branches) remain unvalidated any-flows feeding typed
+  fields — examined during the R6 sweep and NOT joined: the
+  artifact branch sits behind the #90 owner-precedented
+  plausibility gate, and tightening either is an ADD to the
+  ratified validation design (owner-gated). Candidate follow-up.
+- `parsed.completed` truthiness on the output branch maps a truthy
+  object to "complete" — comparison-only semantics, out of the
+  cast class; examined, not joined.
 - `step_status` union: CONFIRMED CORRECT as declared (three values)
   against the AF emitter constants; the earlier `pending` claim came
   from superseded #1426/#1427 proposal prose — retracted.
