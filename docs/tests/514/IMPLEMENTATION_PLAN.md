@@ -34,7 +34,11 @@ re-implemented under this loop.
 ## §1 Design — scope the signal selectors to the autonomous RCA moment
 
 The signal selectors script the autonomous RCA submission and nothing else. The mock
-service provides caller/phase scoping fields; our config just does not use them.
+service provides caller/phase scoping fields (kubernaut@6431bfa0 `scenarios/selector.go`
+`Match` gates both); our config just does not use them. The phase vocabulary
+(`"rca"`) is the upstream selector gate's own — same source as the issue's
+`investigator_tools.go:397` phase-policy citation, and pinned by the carried lab-cluster
+receipts (cross-match probe + signal-flow regression), not re-derived here.
 
 **Change (one site, `emit_signal_selector`'s YAML heredoc,
 `e2e/live/scripts/deploy-mock-llm.sh` ~line 290):** add
@@ -60,13 +64,23 @@ unset.
 The suite already pins the signal selectors' generated ConfigMap
 (`sig = by["console_e2e_signal_statefulset"]` block). Extend that block:
 
-1. **Scope pin (RED pre-fix):** for each of the three signal selectors,
-   `sel["caller"] == "ka"` and `sel["phase"] == "rca"` — the selector must not be able to
-   match a discovery-phase request. RED is observable by running the suite at dbadb6ac +
-   test change without the fix (assertion fails on the unscoped YAML).
-2. **Interactive selectors stay `af`-gated:** `by["console_e2e_approval"]["caller"] == "af"`
-   (the neighboring pin guards the two selector families' scoping contract
-   symmetrically — the sibling sweep for this hazard).
+1. **Scope pin (RED pre-fix):** an explicit loop over all three signal selectors
+   (`console_e2e_signal_statefulset`, `console_e2e_signal_memory`,
+   `console_e2e_signal_crashloop`) asserting `sel["caller"] == "ka"` and
+   `sel["phase"] == "rca"` — a loop, not the existing `sig`/`cl` variables, so the
+   implementation cannot shortcut to the two selectors that already have pin blocks.
+   RED is observable by running the suite at dbadb6ac + test change without the fix
+   (`sel["caller"]` raises KeyError → suite exits non-zero).
+2. **New pin block for `console_e2e_signal_memory`:** it has zero structural pins today
+   (appears only in the overrides lists); create a block pinning its
+   `signal_patterns == ["containermemoryexhaustionpredicted"]` alongside the caller/phase
+   loop.
+3. **Sibling sweep — the unpinned `af` gate:** `by["console_e2e_autonomous_fix"]["caller"]
+   == "af"` — every keyword-based selector family carries `caller: "af"`
+   (deploy-mock-llm.sh:185, 244) but the autonomous selector's gate is the one no test
+   pins; the interactive selectors' gates are already pinned
+   (test-deploy-mock-llm.sh:81, 105, 129, 177). This cell guards the hazard "a selector
+   family that can match KA requests loses its gate."
 
 ## §3 Gates
 
