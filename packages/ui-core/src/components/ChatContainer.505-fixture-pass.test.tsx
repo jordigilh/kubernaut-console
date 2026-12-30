@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { makeChipAuth } from "./banner-chip-test-support";
@@ -26,6 +26,12 @@ import { AuthContext, type AuthLifecycle } from "../providers/auth";
 beforeAll(() => {
   Element.prototype.scrollTo = vi.fn();
   Element.prototype.scrollIntoView = vi.fn();
+});
+
+// The runner clears nothing between cells; several cells sweep mode-all or
+// leave sentinels behind, so every cell clears explicitly.
+beforeEach(() => {
+  localStorage.clear();
 });
 
 const requireScopeKeys = async (scope: ChatHistoryScope) => {
@@ -86,8 +92,8 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     // proves the flush path is live before proving it is later refused.
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     try {
+      fireEvent(document, new Event("visibilitychange"));
       await waitFor(async () => {
-        fireEvent(document, new Event("visibilitychange"));
         const drawers = await drawerKeysUnderPrefix(scope);
         expect(drawers.join("\n")).toContain("secret-fp1-draft");
       });
@@ -140,8 +146,11 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     fireEvent(link, click);
     expect(click.defaultPrevented).toBe(false);
-    expect(screen.queryByText(/unable to clear conversation history/i)).toBeNull();
     await settleRekeyWindow();
+    // The observable contract of the skip arm, asserted AFTER the async
+    // window settles: navigation stayed unblocked, no error banner surfaced,
+    // and no NEW sentinel landed anywhere.
+    expect(screen.queryByText(/unable to clear conversation history/i)).toBeNull();
     fireEvent(window, new Event("pagehide"));
     const fenceKeysAfter: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
@@ -149,6 +158,12 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
       if (isSessionFenceKey(key) && !fenceKeysBefore.has(key)) fenceKeysAfter.push(key);
     }
     expect(fenceKeysAfter).toEqual([]);
+    // Non-vacuity: the page-memory owner never persisted the typed draft —
+    // the skip arm left nothing at rest (a page-memory owner has no store).
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)!;
+      expect(`${key} => ${localStorage.getItem(key)}`).not.toContain("secret-fp2-draft");
+    }
   });
 
   it("UT-CONSOLE-505-FP-003 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a peer-tab store (same prefix, different conversation) has its saves refused after the sentinel lands", async () => {
@@ -157,8 +172,8 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     // drawerPrefix but a DIFFERENT conversation must be refused after
     // sign-out — with an unfenced scope as the positive control, proving
     // the refusal is the sentinel and not the save shape.
-    const fencedScope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp4" };
-    const openScope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp4b" };
+    const fencedScope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp3" };
+    const openScope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp3b" };
     const invalidate = vi.fn(() => false);
     render(
       <AuthContext.Provider value={{ ...makeChipAuth(), lifecycle: lifecycleWith(invalidate) }}>
@@ -196,7 +211,7 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     // production fence-first sign-out sequence, the claim writes under the
     // outgoing drawer key are pure timestamps, and nothing at rest carries
     // the secret.
-    const scope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp5" };
+    const scope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp4" };
     const conversationId = "66666666-6666-4666-8666-666666666666";
     const keys = await deriveChatHistoryKeys(scope, conversationId);
     if (!keys) throw new Error("key derivation unavailable in the test environment");
@@ -235,7 +250,7 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     // future beyond the 5-minute skew window — the unexported
     // CLOCK_SKEW_MS in chat-history-store.ts). The FRESH-sentinel control
     // first proves the gate DOES fence (both directions pinned).
-    const scope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp6" };
+    const scope: ChatHistoryScope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505fp5" };
     const scopeKeys = await requireScopeKeys(scope);
     const conversationId = "77777777-7777-4777-8777-777777777777";
     const freshKeys = await deriveChatHistoryKeys(scope, conversationId);

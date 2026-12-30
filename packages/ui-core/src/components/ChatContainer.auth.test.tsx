@@ -99,14 +99,13 @@ describe("Chat presentation authentication control", () => {
   // can cover a key that did not exist at sweep time. Only the session
   // sentinel at the owner's drawerPrefix can refuse it, and the two arms
   // below are exactly the ones where no other sentinel lands.
-  type FixtureScope = ChatHistoryScope;
-  const makeScope = (session: string): FixtureScope => ({ source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session });
-  const requireScopeKeys = async (scope: FixtureScope) => {
+  const makeScope = (session: string): ChatHistoryScope => ({ source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session });
+  const requireScopeKeys = async (scope: ChatHistoryScope) => {
     const scopeKeys = await deriveChatHistoryScopeKeys(scope);
     if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
     return scopeKeys;
   };
-  const drawerKeysUnderPrefix = async (scope: FixtureScope): Promise<string[]> => {
+  const drawerKeysUnderPrefix = async (scope: ChatHistoryScope): Promise<string[]> => {
     const prefix = (await requireScopeKeys(scope)).drawerPrefix;
     const drawers: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
@@ -135,7 +134,7 @@ describe("Chat presentation authentication control", () => {
   // Positive control: the persist pipeline is PROVEN live before the
   // sign-out click (the draft lands under the predecessor drawer via the
   // 250ms debounce) — the later absence assertion cannot pass vacuously.
-  const waitForDraftPersisted = async (scope: FixtureScope): Promise<void> => {
+  const waitForDraftPersisted = async (scope: ChatHistoryScope): Promise<void> => {
     await waitFor(async () => {
       const drawers = await drawerKeysUnderPrefix(scope);
       expect(drawers.join("\n")).toContain("secret-kept-draft");
@@ -143,7 +142,7 @@ describe("Chat presentation authentication control", () => {
   };
   // Positive post-state: the fix's own artifact — the session sentinel at
   // the owner's prefix (written synchronously in handleSignOut).
-  const expectSentinelPresent = async (scope: FixtureScope): Promise<void> => {
+  const expectSentinelPresent = async (scope: ChatHistoryScope): Promise<void> => {
     const scopeKeys = await requireScopeKeys(scope);
     expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys.drawerPrefix))).not.toBeNull();
   };

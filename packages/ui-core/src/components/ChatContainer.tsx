@@ -2346,8 +2346,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // to remove writes that slipped in before the fence existed. Store
       // implies keys in every owner shape (DD §3); a keys-less owner has no
       // store and nothing to fence.
-      if (history?.keys) writeSessionFenceThenSweep(localStorage, history.keys.drawerPrefix, Date.now(), () => history?.sweepOnSignOut());
-      else history?.sweepOnSignOut();
+      if (history?.keys) {
+        writeSessionFenceThenSweep(localStorage, history.keys.drawerPrefix, Date.now(), () => history.sweepOnSignOut());
+      } else {
+        history?.sweepOnSignOut();
+      }
       // clearConversation() invalidates the old transcript before attempting
       // to allocate its successor context. A failed allocation must not trap
       // the user in the old authenticated page: the server-side sign-out and
