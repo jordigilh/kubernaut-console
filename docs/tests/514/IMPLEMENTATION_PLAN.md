@@ -64,23 +64,20 @@ unset.
 The suite already pins the signal selectors' generated ConfigMap
 (`sig = by["console_e2e_signal_statefulset"]` block). Extend that block:
 
-1. **Scope pin (RED pre-fix):** an explicit loop over all three signal selectors
-   (`console_e2e_signal_statefulset`, `console_e2e_signal_memory`,
-   `console_e2e_signal_crashloop`) asserting `sel["caller"] == "ka"` and
-   `sel["phase"] == "rca"` — a loop, not the existing `sig`/`cl` variables, so the
-   implementation cannot shortcut to the two selectors that already have pin blocks.
-   RED is observable by running the suite at dbadb6ac + test change without the fix
-   (`sel["caller"]` raises KeyError → suite exits non-zero).
+1. **Scope pin (RED pre-fix):** a property-based loop — every selector carrying
+   `signal_patterns` must have `caller == "ka"` and `phase == "rca"` — so a future
+   signal selector cannot dodge the sweep (ensemble round-1 amendment: the original
+   name-enumerated loop left new selectors unpinned; the keyword/af sweep was already
+   property-based). RED is observable by running the suite at dbadb6ac + test change
+   without the fix (`sel["caller"]` raises KeyError → suite exits non-zero).
 2. **New pin block for `console_e2e_signal_memory`:** it has zero structural pins today
    (appears only in the overrides lists); create a block pinning its
-   `signal_patterns == ["containermemoryexhaustionpredicted"]` alongside the caller/phase
-   loop.
-3. **Sibling sweep — the unpinned `af` gate:** `by["console_e2e_autonomous_fix"]["caller"]
-   == "af"` — every keyword-based selector family carries `caller: "af"`
-   (deploy-mock-llm.sh:185, 244) but the autonomous selector's gate is the one no test
-   pins; the interactive selectors' gates are already pinned
-   (test-deploy-mock-llm.sh:81, 105, 129, 177). This cell guards the hazard "a selector
-   family that can match KA requests loses its gate."
+   `signal_patterns == ["containermemoryexhaustionpredicted"]`.
+3. **Sibling sweep — every keyword-based selector af-gated:** a property-based loop
+   (`"keywords" in sel` → `caller == "af"`) covering the interactive AND autonomous
+   families, superseding the plan's original single autonomous-selector pin (ensemble
+   round-1 amendment: only 10 of 20 interactive selectors had a caller pin; the
+   property-based sweep closes the family).
 
 ## §3 Gates
 

@@ -216,16 +216,18 @@ assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 # gates caller+phase): signal_patterns alone match ANY request whose accumulated
 # conversation carries the signal name, so an unscoped selector steals KA's
 # interactive discovery requests and serves a phase-illegal submit_result (#514).
-for sel_name in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop"):
-    sel = by[sel_name]
-    assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
-mem = by["console_e2e_signal_memory"]
-assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
-# Every keyword-driven selector must be af-gated: any one losing its gate can
-# steal KA requests — the #514 hazard class.
+# Every signal-driven selector must be scoped to the autonomous RCA moment,
+# and every keyword-driven selector af-gated: either losing its gate can
+# steal KA requests — the #514 hazard class. Property-based (signal_patterns
+# / keywords), so a NEW selector cannot silently dodge the sweep; the three
+# existing selectors are name-pinned below via sig/mem/cl.
 for sel_name, sel in by.items():
+    if "signal_patterns" in sel:
+        assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
     if "keywords" in sel:
         assert sel["caller"] == "af", sel_name
+mem = by["console_e2e_signal_memory"]
+assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
