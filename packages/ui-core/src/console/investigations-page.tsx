@@ -42,7 +42,7 @@ import {
   type WorkspaceConversationHost,
 } from "../components/chat-surface";
 import { ChatSurfacePanelSeat, useInvestigationChatHost } from "../components/InvestigationChatHost";
-import { ResyncNote } from "../components/ChatContainer";
+import { HistoryIncompleteNote } from "../components/ResyncNote";
 import { useInvestigationRouteBridge } from "../components/chat-surface-route-bridge";
 import {
   deriveChatHistoryScopeKeys,
@@ -911,12 +911,10 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
       {state.status === "restored" && (
         <div className="kn-inv-history-transcript" role="region" aria-label="Chat history — read-only">
           {/* #510 (AU-2/AU-3): the restored view's honesty marker — the
-           * chat surface's own ResyncNote, so the copy and markup cannot
-           * drift between the two surfaces; set by a save-time or
+           * shared HistoryIncompleteNote (one copy of title and body for
+           * this pane and the chat surface); set by a save-time or
            * read-time keyed eviction, or a resync gap. */}
-          {state.historyIncomplete && (
-            <ResyncNote title="Recorded progress incomplete" text="Some earlier progress since this conversation was last viewed is not shown. Content may repeat what is already shown." />
-          )}
+          {state.historyIncomplete && <HistoryIncompleteNote />}
           <ol>
             {state.messages.map((message) => (
               <li key={message.id} data-role={message.role}>

@@ -1536,6 +1536,27 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     }));
   };
 
+  /** Seeds one rr-1-referencing drawer under an arbitrary scope — the
+   * cross-partition ranking cells put one drawer in EACH partition. */
+  const seedDrawerFor = async (scope: ChatHistoryScope, conversationId: string, savedAtOffsetMs: number, text: string, marked: boolean) => {
+    const derived = await deriveChatHistoryKeys(scope, conversationId);
+    localStorage.setItem(derived!.snapshot, JSON.stringify({
+      version: 1, conversationId, savedAt: Date.now() - savedAtOffsetMs,
+      messages: [{ id: `m-${conversationId}`, role: "agent" as const, text, timestamp: 2, rrId: "rr-1" }],
+      draft: "", phase: null, interruptedAtSave: false,
+      ...(marked ? { historyIncomplete: true } : {}),
+    }));
+  };
+
+  /** The terminal-workspace render the #510 pane cells share. */
+  const renderTerminalHistory = (surface = surfaceValue("ready")) => render(
+    <ChatSurfaceContext.Provider value={surface}>
+      <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
+        <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
+      </InvestigationChatHostProvider>
+    </ChatSurfaceContext.Provider>,
+  );
+
   beforeEach(() => {
     localStorage.clear();
     Element.prototype.scrollTo = vi.fn();
@@ -1579,75 +1600,36 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     // or a resync gap) must reach the read-only pane — the restored
     // transcript never renders evicted keyed content as complete history.
     await seedHistoryDrawer(["rr-1"], { historyIncomplete: true });
-    render(
-      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
-        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
-        </InvestigationChatHostProvider>
-      </ChatSurfaceContext.Provider>,
-    );
+    renderTerminalHistory();
     expect(await screen.findByText(/investigate the crashloop/)).toBeVisible();
-    // The standing note — the same ResyncNote the chat surface renders.
+    // The standing note — the shared HistoryIncompleteNote both surfaces render.
     expect(await screen.findByText(/Recorded progress incomplete/)).toBeVisible();
     expect(screen.getByText(/Some earlier progress since this conversation was last viewed is not shown/)).toBeVisible();
   });
 
-  it("the note follows the RANKED winner, never the also-ran: a newer marker-less drawer beats an older marked one (AU-2/AU-3/CC6.1)", async () => {
-    // Older drawer: carries the marker. Newer drawer: marker-less. The
-    // pane renders ONLY the newest verified candidate — an OR-across-
-    // candidates or first-found implementation would surface the older
+  it("the note follows the CROSS-PARTITION ranked winner, never the also-ran: a newer marker-less drawer beats an older marked one (AU-2/AU-3/CC6.1)", async () => {
+    // One verified drawer in EACH partition (owner scope + binding scope).
+    // The older, OWNER-partition drawer carries the marker; the newer
+    // binding-partition drawer is clean. The pane renders ONLY the ranked
+    // winner — an owner-partition-always, first-partition, or
+    // OR-across-candidates implementation would surface the older
     // drawer's note over the winner's honest marker-less restore.
-    const olderConv = "66666666-6666-4666-8666-666666666666";
-    const olderKeys = await deriveChatHistoryKeys(HISTORY_SCOPE, olderConv);
-    localStorage.setItem(olderKeys!.snapshot, JSON.stringify({
-      version: 1, conversationId: olderConv, savedAt: Date.now() - 2_000,
-      messages: [{ id: "o0", role: "agent", text: "older marked summary for rr-1", timestamp: 2, rrId: "rr-1" }],
-      draft: "", phase: null, interruptedAtSave: false,
-      historyIncomplete: true,
-    }));
-    const newerConv = "55555555-5555-4555-8555-555555555555";
-    const newerKeys = await deriveChatHistoryKeys(HISTORY_SCOPE, newerConv);
-    localStorage.setItem(newerKeys!.snapshot, JSON.stringify({
-      version: 1, conversationId: newerConv, savedAt: Date.now() - 1_000,
-      messages: [{ id: "n0", role: "agent", text: "newer clean summary for rr-1", timestamp: 2, rrId: "rr-1" }],
-      draft: "", phase: null, interruptedAtSave: false,
-    }));
-    render(
-      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
-        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
-        </InvestigationChatHostProvider>
-      </ChatSurfaceContext.Provider>,
-    );
+    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
+    await seedDrawerFor(OWNER_SCOPE, "66666666-6666-4666-8666-666666666666", 2_000, "older marked summary for rr-1", true);
+    await seedDrawerFor(HISTORY_SCOPE, "55555555-5555-4555-8555-555555555555", 1_000, "newer clean summary for rr-1", false);
+    renderTerminalHistory({ ...surfaceValue("ready"), historyScope: OWNER_SCOPE });
     expect(await screen.findByText(/newer clean summary for rr-1/)).toBeVisible();
     expect(screen.queryByText(/older marked summary for rr-1/)).toBeNull();
     expect(screen.queryByText(/Recorded progress incomplete/)).toBeNull(); // the winner is honestly complete
   });
 
-  it("the reverse rank: a newer marked drawer wins and its note renders (AU-2/AU-3)", async () => {
-    const olderConv = "66666666-6666-4666-8666-666666666666";
-    const olderKeys = await deriveChatHistoryKeys(HISTORY_SCOPE, olderConv);
-    localStorage.setItem(olderKeys!.snapshot, JSON.stringify({
-      version: 1, conversationId: olderConv, savedAt: Date.now() - 2_000,
-      messages: [{ id: "o0", role: "agent", text: "older clean summary for rr-1", timestamp: 2, rrId: "rr-1" }],
-      draft: "", phase: null, interruptedAtSave: false,
-    }));
-    const newerConv = "55555555-5555-4555-8555-555555555555";
-    const newerKeys = await deriveChatHistoryKeys(HISTORY_SCOPE, newerConv);
-    localStorage.setItem(newerKeys!.snapshot, JSON.stringify({
-      version: 1, conversationId: newerConv, savedAt: Date.now() - 1_000,
-      messages: [{ id: "n0", role: "agent", text: "newer marked summary for rr-1", timestamp: 2, rrId: "rr-1" }],
-      draft: "", phase: null, interruptedAtSave: false,
-      historyIncomplete: true,
-    }));
-    render(
-      <ChatSurfaceContext.Provider value={surfaceValue("ready")}>
-        <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
-          <InvestigationsPage route={wsRoute("rr-1")} navigate={() => undefined} readInvestigations={service({ workspace: () => Promise.resolve(terminalWorkspace("Completed")), caseRead: () => Promise.resolve(terminalCase("Completed")) })} conversation={conversationHost({ "rr-1": qualifiedBinding("rr-1") })} />
-        </InvestigationChatHostProvider>
-      </ChatSurfaceContext.Provider>,
-    );
+  it("the reverse cross-partition rank: a newer marked drawer wins and its note renders (AU-2/AU-3)", async () => {
+    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
+    await seedDrawerFor(OWNER_SCOPE, "66666666-6666-4666-8666-666666666666", 1_000, "newer marked summary for rr-1", true);
+    await seedDrawerFor(HISTORY_SCOPE, "55555555-5555-4555-8555-555555555555", 2_000, "older clean summary for rr-1", false);
+    renderTerminalHistory({ ...surfaceValue("ready"), historyScope: OWNER_SCOPE });
     expect(await screen.findByText(/newer marked summary for rr-1/)).toBeVisible();
+    expect(screen.queryByText(/older clean summary for rr-1/)).toBeNull();
     expect(await screen.findByText(/Recorded progress incomplete/)).toBeVisible(); // the winner's own marker reaches the pane
   });
 

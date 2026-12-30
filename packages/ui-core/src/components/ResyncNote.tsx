@@ -1,0 +1,37 @@
+/** #402 (D7): one resync honest note — the shared surface for the
+ * unavailable/failed, truncated, recorded AND the pre-#402
+ * history-storage-degraded, draft-restored and peer-kept notices (gate
+ * rounds: those hand-rolled the identical DOM and were folded in). The
+ * .kn-chat .kn-restored-notice CSS rule is the chat surface's single
+ * padding source; the read-only investigations pane carries its own scoped
+ * copy of that rule (investigation-chat-surface.css) under its transcript
+ * region. role=status, announced text per WCAG 1.3.1/4.1.2; the composer
+ * stays usable in every state.
+ * #510: a LEAF module (no presenter imports) so the console layer renders
+ * the same note without importing ChatContainer — the presenter seam stays
+ * intact (the host never imports the presenter). */
+export function ResyncNote({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="kn-restored-notice" role="status">
+      <div className="kn-approval-denied-card">
+        <strong>{title}</strong>
+        <p>{text}</p>
+      </div>
+    </div>
+  );
+}
+
+/** #510 (D7): the incomplete-history standing note — ONE copy of the title
+ * and body for BOTH renderers (the chat owner's resync note stack and the
+ * read-only investigations pane), so the wording cannot drift between the
+ * surfaces; set by a save-time or read-time keyed eviction, or a resync
+ * gap. AU-2/AU-3: a restored transcript never renders evicted keyed
+ * content as complete history. */
+export function HistoryIncompleteNote() {
+  return (
+    <ResyncNote
+      title="Recorded progress incomplete"
+      text="Some earlier progress since this conversation was last viewed is not shown. Content may repeat what is already shown."
+    />
+  );
+}
