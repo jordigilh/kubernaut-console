@@ -601,6 +601,22 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   // decision dispatch captures it so an older round's response never
   // resolves a newer round's marker.
   const approvalRoundByRarRef = useRef<Record<string, number>>({});
+  // Ordering signals for the uid invalidation (DD R5, docs/tests/494):
+  // last-read snapshot {uid, epoch} per RAR; boundary capture at the
+  // AwaitingApproval→defined-phase exit; the token-read's observed uid; the
+  // monotonic re-arm epoch (undefined phase excluded — no boundary fact).
+  const markerUidAtReadRef = useRef<Record<string, { uid: string | undefined; epoch: number } | undefined>>({});
+  const markerUidAtPhaseExitRef = useRef<Map<string, string>>(new Map());
+  const approvalTokenRoundUidRef = useRef<Record<string, string | undefined>>({});
+  // Bumped whenever the RR renders outside AwaitingApproval with a DEFINED
+  // phase — a monotonic boundary signal, not a one-per-transition counter.
+  // The undefined phase (rrId reset / stream teardown) is EXCLUDED: it
+  // carries no server round-boundary fact, and an investigation switch
+  // away-and-back must not fake a re-arm for a retained card. Reads only
+  // happen INSIDE AwaitingApproval, so any advance between two reads of
+  // the same RR marks a real round boundary; the per-RR snapshot reset
+  // below scopes the reasoning to one investigation.
+  const rearmEpochRef = useRef(0);
   const freezeReadObservedResolution = useCallback((rarName: string) => {
     approvalRoundByRarRef.current[rarName] = (approvalRoundByRarRef.current[rarName] ?? 0) + 1;
     setSideCardReadObservedResolution({
@@ -625,6 +641,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // reset: a stale cross-conversation response is discarded there
       // before any handler can stamp.
       approvalRoundByRarRef.current = {};
+      markerUidAtReadRef.current = {};
+      markerUidAtPhaseExitRef.current = new Map();
+      approvalTokenRoundUidRef.current = {};
       // The new conversation owes no side card.
       setSideCardApproval(null);
       setSideCardApprovalRound(null);
@@ -647,13 +666,27 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     return result;
   }, [clearHistory, persistSnapshot]);
 
+  // Transition memory: fires the boundary capture only on the ACTUAL
+  // AwaitingApproval→defined-phase exit, never per outside-awaiting render
+  // (deps include statusMetadata, a fresh object per event). A boolean —
+  // the compiler forbids storing reactive values into refs from effects.
+  const awaitingPhaseMemoryRef = useRef(false);
+
   useEffect(() => {
+    const wasAwaiting = awaitingPhaseMemoryRef.current;
+    awaitingPhaseMemoryRef.current = statusPhase === "AwaitingApproval";
     if (statusPhase !== "AwaitingApproval") {
-      // A re-armed RAR: leaving AwaitingApproval ends this fetch's
-      // latch ownership — a re-entered AwaitingApproval (the re-arm) must
-      // re-fetch and re-bind the card to the CURRENT review_token. The
-      // rendered card is now a PRIOR round's: mark it stale so it cannot
-      // disarm the pickup watchdog until the fresh read lands.
+      // Leaving AwaitingApproval: unlatch the fetch, mark the rendered
+      // (prior-round) card stale. The undefined phase (rrId reset) carries
+      // no boundary fact and neither bumps nor captures.
+      if (statusPhase !== undefined && wasAwaiting) {
+        rearmEpochRef.current += 1;
+        markerUidAtPhaseExitRef.current = new Map(
+          messagesRef.current
+            .map((m) => (m.approvalRef?.ref && m.rarUid !== undefined ? [m.approvalRef.ref, m.rarUid] as [string, string] : null))
+            .filter((e): e is [string, string] => e !== null),
+        );
+      }
       if (approvalFetchedRef.current !== null) approvalFetchedRef.current = null;
       setSideCardStale(true);
       return;
@@ -768,24 +801,46 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         lastRarFetchErrorRef.current = null;
         setError((prev) => (prev === recoveredError ? null : prev));
       }
+      // The clear decision derives synchronously pre-read; the updater
+      // re-guards on the exact uid so a deferred-window re-mint survives.
+      // Clear only an identity unchanged since the last read (or matching
+      // the boundary capture) when a re-arm epoch intervened. The identity
+      // owner is the NEWEST name-matched marker everywhere — never the
+      // rrId-preferred index (a same-RR multi-RAR lineage can put another
+      // RAR's marker there). Full ordering contract: DD R5.
+      const preReadMarkerUid = messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.rarUid;
+      const lastReadSnapshot = markerUidAtReadRef.current[approvalData.name];
+      const clearStaleMarkerUid = preReadMarkerUid !== undefined
+        && rearmEpochRef.current > (lastReadSnapshot?.epoch ?? -1)
+        && (preReadMarkerUid === lastReadSnapshot?.uid
+          || preReadMarkerUid === markerUidAtPhaseExitRef.current.get(approvalData.name));
+      markerUidAtReadRef.current[approvalData.name] = { uid: clearStaleMarkerUid ? undefined : preReadMarkerUid, epoch: rearmEpochRef.current };
       setMessages((prev) => {
-        // Converge onto the same message the chat SSE artifact stream
-        // (useChat's "approval_request" handling) would update in
-        // place — that path writes the MARKER; this path converges the
-        // same marker onto the turn message instead of appending a second
-        // one (findApprovalMessageIndex, the either-order race).
+        // Converge onto the same message the SSE artifact stream would
+        // update in place — never append a second marker
+        // (findApprovalMessageIndex, the either-order race).
         const idx = findApprovalMessageIndex(prev, effectiveRrId, approvalData.name);
         if (idx !== -1) {
-          // Only THIS RAR's marker suppresses the write (name-matched): a
-          // re-armed RAR overwrites a stale marker on the same message, and
-          // the either-order convergence (this RAR's marker stamped by
-          // either path) still skips.
-          if (prev[idx].approvalRef?.ref === approvalData.name) return prev;
+          // Only THIS RAR's marker suppresses the write; a pre-re-arm uid
+          // the read cannot vouch for is dropped (keeping the marker and
+          // any stamped resolution) so later resolutions take the
+          // name-only fallback.
+          if (prev[idx].approvalRef?.ref === approvalData.name) {
+            const ownerIdx = prev.findLastIndex((m) => m.approvalRef?.ref === approvalData.name);
+            const owner = prev[ownerIdx];
+            if (owner.rarUid !== preReadMarkerUid || !clearStaleMarkerUid) return prev;
+            const keep = [...prev];
+            keep[ownerIdx] = { ...owner, rarUid: undefined };
+            return keep;
+          }
           const updated = [...prev];
           // CR #6: a DIFFERENT RAR's marker — the prior RAR's resolution is
           // not this RAR's history. Dropping it mirrors the side card's
           // name-guard; the ref-unchanged early return above preserves it.
-          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: liveRarApprovalRef(approvalData.name), approvalResolution: undefined };
+          // The prior RAR's rarUid dies with it — a stale uid under the
+          // new marker would misfire useChat's uid-mismatch abstention
+          // against this RAR's FRESH round.
+          updated[idx] = { ...updated[idx], rrId: updated[idx].rrId ?? effectiveRrId, approvalRef: liveRarApprovalRef(approvalData.name), approvalResolution: undefined, rarUid: undefined };
           return updated;
         }
         // role is always "agent": the A2A stream is the sole contract for
@@ -811,12 +866,17 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // binding the reviewer saw.
       if (approvalData.reviewToken) {
         approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+        // The token binds the content the reviewer saw at THIS read —
+        // record the marker uid it was served under (the denial-branch
+        // invalidation keys on it, not on the marker's later uid).
+        approvalTokenRoundUidRef.current[approvalData.name] = preReadMarkerUid;
       } else {
         // A token-less replacement read invalidates the cached binding — a
         // later decision must take the missing-binding refresh path, never
         // send a stale token bound to different card content (every
         // decision uses the server-issued token for the displayed content).
         delete approvalReviewTokensRef.current[approvalData.name];
+        delete approvalTokenRoundUidRef.current[approvalData.name];
       }
       setSideCardApproval(approvalData);
       setSideCardApprovalRound({ name: approvalData.name, round: approvalRoundByRarRef.current[approvalData.name] ?? 0 });
@@ -921,6 +981,20 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
     if (prevWatchdogRrIdRef.current !== effectiveRrId) {
       prevWatchdogRrIdRef.current = effectiveRrId;
       setApprovalDenied(false);
+      // A new investigation owes no cross-RR uid snapshots: the epoch is
+      // global, so reasoning from a prior RR's snapshot could fake a
+      // round boundary for this RR's first read.
+      markerUidAtReadRef.current = {};
+      markerUidAtPhaseExitRef.current = new Map();
+      // approvalTokenRoundUidRef stays: it is RAR-scoped and lives with the
+      // cached token, which a retained card carries across the RR switch —
+      // clearing it here would orphan the association a later denial keys
+      // on. It dies with the token (stripCardBindingToken) or the
+      // conversation (clearConversation).
+      // awaitingPhaseMemoryRef needs NO reset here: the rrId switch resets
+      // statusPhase to undefined first, and the phase effect's undefined
+      // branch clears the memory before any defined phase can arrive —
+      // no spurious transition for the new RR.
       // CR #9: the per-RR reset clears a stale access-changed notice with
       // the rest of the approval owner state.
       setApprovalAccessRevoked(null);
@@ -1534,6 +1608,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // Key the cache on the read's canonical name: the decision handler
       // receives the card's name, which is the name this read returned.
       approvalReviewTokensRef.current[approvalData.name] = approvalData.reviewToken;
+      // The token binds the content THIS refresh read — record the marker
+      // uid it was served under (same contract as the status-path cache).
+      approvalTokenRoundUidRef.current[approvalData.name] = messagesRef.current.findLast((m) => m.approvalRef?.ref === approvalData.name)?.rarUid;
       // Fresh-read precedence: the refresh is a read landing too —
       // freeze the marker resolution it supersedes.
       freezeReadObservedResolution(approvalData.name);
@@ -1589,6 +1666,24 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       return rest;
     });
     delete approvalReviewTokensRef.current[rarName];
+    // The token's uid association dies with the token — a later denial must
+    // not key on an association whose binding no longer exists.
+    delete approvalTokenRoundUidRef.current[rarName];
+  }, []);
+
+  // A binding denial proves the DISPATCHED uid (the token-read's observed
+  // identity) stale; only that uid is cleared — a re-mint is the current
+  // round's and survives. Targets the newest name-matched marker
+  // (DD R5); keeps the marker and any stamped resolution.
+  const invalidateStaleMarkerUid = useCallback((rarName: string, provenStaleUid: string | undefined) => {
+    setMessages((prev) => {
+      const idx = prev.findLastIndex((m) => m.approvalRef?.ref === rarName);
+      if (idx === -1) return prev;
+      if (prev[idx].rarUid === undefined || prev[idx].rarUid !== provenStaleUid) return prev;
+      const updated = [...prev];
+      updated[idx] = { ...prev[idx], rarUid: undefined };
+      return updated;
+    });
   }, []);
 
   // CodeRabbit 4981715933 (PR #385): the RAR whose recovery notice
@@ -1687,7 +1782,18 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // latency window starts a NEW round, and an older round's response
       // never resolves a newer round's marker.
       const dispatchedRound = approvalRoundByRarRef.current[rarName] ?? 0;
-      const dispatchedMarkerId = messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName)?.id;
+      // ONE capture of the identity-owner marker (the newest name-matched
+      // message — the same lookup the clear and invalidation use): the id
+      // for the stamp guard, the uid for the denial-proven-stale guard.
+      // A re-mint landing during the response/refresh flight is the CURRENT
+      // round's identity and survives the denial invalidation.
+      const dispatchedMarker = messagesRef.current.findLast((m) => m.approvalRef?.ref === rarName);
+      const dispatchedMarkerId = dispatchedMarker?.id;
+      // The denial-proven-stale uid is the TOKEN-read's observed identity
+      // (a re-mint between the read and this dispatch is a fresh identity
+      // that must survive). Fallback: the marker's current uid when the
+      // token's read never observed one.
+      const provenStaleUid = approvalTokenRoundUidRef.current[rarName] ?? dispatchedMarker?.rarUid;
       const res = await callMcpTool("kubernaut_approve", {
         rar_name: rarName,
         decision,
@@ -1727,8 +1833,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           if (bindingDenial) {
             // Proven denial under drift: release AND drop the binding on
             // both sides (4981715923 — the retry must re-read, never
-            // re-send the token the backend just rejected).
+            // re-send the token the backend just rejected). The denial
+            // proves the round moved HERE TOO — retire the dispatched uid
+            // so the drifted transcript's fresh round does not abstain
+            // against it (the same-investigation branch's reasoning).
             delete approvalReviewTokensRef.current[rarName];
+            invalidateStaleMarkerUid(rarName, provenStaleUid);
             stripCardBindingToken(rarName);
           }
           return (provablyPreExecution || bindingDenial) ? false : undefined;
@@ -1738,6 +1848,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // stale binding and re-read so the next decision binds to the
           // current reviewed content, instead of dead-ending on the raw error.
           delete approvalReviewTokensRef.current[rarName];
+          // Retire the proven-stale uid BEFORE the refresh wait (a mid-await
+          // current-round resolution must not abstain); the proven-uid
+          // re-guard keeps re-mints alive.
+          invalidateStaleMarkerUid(rarName, provenStaleUid);
           const refreshed = await refreshApprovalBinding(rarName, conversationGeneration, stillSameInvestigation);
           // 4981715923: strip the CARD token before the fence — a failed
           // re-read leaves the card holding the rejected token; the strip
@@ -1811,7 +1925,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // so the handlers can guard the stamp on the dispatch round.
       return { res, sameInvestigation, round: dispatchedRound, markerId: dispatchedMarkerId };
     },
-    [setError, getConversationGeneration, getStreamEpoch, refreshApprovalBinding, stripCardBindingToken, mcpOptions, lifecycle, isConversationCurrent, isSameInvestigation, restoredReadOnly, sideCardApproval, effectiveRrId],
+    [setError, getConversationGeneration, getStreamEpoch, refreshApprovalBinding, stripCardBindingToken, invalidateStaleMarkerUid, mcpOptions, lifecycle, isConversationCurrent, isSameInvestigation, restoredReadOnly, sideCardApproval, effectiveRrId],
   );
 
   // R18-4 (CodeRabbit 4956070405): the owner-side in-flight guard for

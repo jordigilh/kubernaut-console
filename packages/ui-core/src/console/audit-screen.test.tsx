@@ -197,6 +197,63 @@ describe("UT-CONSOLE-114-AUD3: typed event detail with sanitized attribution (AU
     expect(screen.getByText("Requested RR ID: rr-42")).toBeVisible();
   });
 
+  it("UT-CONSOLE-496-003: a whitespace-only refusal_reason on the event detail names the empty anomaly, agreeing with the refusal alert on the same value", () => {
+    // CONTRACT: the Refusal reason row keys on isTrimEmptyReason — the
+    // same single rule as the refusal alert (whose arm is pinned in
+    // followup-transcript.test on the same value shape) — so the two
+    // prose arms on one audit surface cannot disagree; every other
+    // payload field keeps the ""-only rule (the whitespace question
+    // below stays verbatim, pinned by its own cells). FedRAMP SI-10 / AU-2.
+    render(
+      <AuditEventScreen
+        route={eventRoute}
+        read={{
+          status: "ready",
+          event: {
+            ...approvalEvent,
+            type: "apifrontend.followup.out_of_scope_refused",
+            category: "followup",
+            question: " ",
+            refusalReason: " ",
+          },
+        }}
+        auditAccess
+      />,
+    );
+    expect(screen.getByText("Refusal reason: empty on the record")).toBeVisible();
+    // The other fields are NOT trim-aware: a whitespace-only question
+    // is server-owned text, never named as the empty anomaly (a
+    // trim-aware followupValue regression would flip this RED) — and
+    // the row itself must EXIST with the raw whitespace (a drop-row or
+    // "Unknown" regression would flip the raw-text pin).
+    expect(screen.queryByText("Follow-up question: empty on the record")).toBeNull();
+    expect(screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "Follow-up question:  ")).toBeVisible();
+    // Whitespace-PADDED content stays verbatim and untrimmed — the row
+    // never trims real content into the anomaly arm.
+    cleanup();
+    render(
+      <AuditEventScreen
+        route={eventRoute}
+        read={{
+          status: "ready",
+          event: {
+            ...approvalEvent,
+            type: "apifrontend.followup.out_of_scope_refused",
+            category: "followup",
+            refusalReason: " x ",
+          },
+        }}
+        auditAccess
+      />,
+    );
+    expect(screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "Refusal reason:  x ")).toBeVisible();
+    // No inline comment prose may render as DOM text on this screen —
+    // // lines inside a JSX fragment's children compile as visible
+    // text; any comment string appearing here is the misplaced-block
+    // regression class.
+    expect(document.body.textContent).not.toMatch(/is the one payload field|keeps the ""-only rule/);
+  });
+
   it("renders the optional qualified-read context honestly when supplied, Unknown when absent", () => {
     render(
       <AuditEventScreen
