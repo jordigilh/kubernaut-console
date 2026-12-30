@@ -1745,7 +1745,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // latest-read uid — comparison (a) would then fail every round and
         // a legitimate current-round response would never stamp).
         approvalTokenRoundUidRef.current[rarName] = card.rarUid;
-      }      const reviewToken = approvalReviewTokensRef.current[rarName];
+      }
+      const reviewToken = approvalReviewTokensRef.current[rarName];
       if (!reviewToken?.trim()) {
         // R5: the not-landed baseline is the dispatch-time
         // approvalRoundUidRef value (the exact analog of the retired
