@@ -3,7 +3,8 @@
 #
 # Runs the deploy script against stubbed kubectl/kind (no cluster needed)
 # and asserts the generated scenario selectors are well-formed YAML with
-# unique, collision-free keywords, real workflow IDs, correct chain shapes,
+# unique, collision-free keyword/caller/phase lanes, real workflow IDs,
+# correct chain shapes,
 # fleet-only cluster_id, caller/phase scoping, and fail-closed behavior on
 # missing registrations.
 # Executed by ci.yml's live-lane-scripts job so the selector-generation
@@ -71,8 +72,9 @@ assert len(by) == len(sels), "duplicate selector names"
 # with letter/digit/underscore boundaries, so a keyword must not be a
 # substring of another). Uniqueness is keyed on (keyword, caller, phase):
 # a fixture's interactive (af) and discovery (ka) selectors share the
-# namespace keyword but are caller-gated apart — they can never both match
-# one request (#519).
+# namespace keyword — the lanes stay distinct by the upstream selector
+# gate's caller+phase matching (kubernaut@6431bfa0 selector.go; the
+# live-trace receipt on #519), not by keyword alone (#519).
 kws = [(s["keywords"][0], s["caller"], s.get("phase")) for s in sels if s.get("keywords")]
 assert len(kws) == len(set(kws)), "duplicate keyword/caller/phase lanes"
 for k in kws:
@@ -249,17 +251,19 @@ for sel_name, sel in by.items():
             assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
             dargs = sel["tool_call"]["arguments"]
             assert dargs["workflow_id"] and dargs["root_cause_analysis"]["summary"] and dargs["root_cause_analysis"]["severity"], sel_name
-            assert sel["root_cause"] and sel["severity"], sel_name
+            assert sel["root_cause"] and sel["severity"] and sel["workflow_id"], sel_name
+# Discovery twin parity (#519): each discovery selector must carry its own
+# fixture's registered workflow and namespace keyword — the twin's presented
+# option and the twin's keyword are the ground truth; a selector bound to a
+# sibling fixture's workflow would otherwise pass every truthiness check
+# (the #309 twin-parity class).
+for name in (n for n in by if n.endswith("_discovery")):
+    twin = by[name.removesuffix("_discovery")]
+    assert by[name]["tool_call"]["arguments"]["workflow_id"] == twin["next_tool_call"]["next_tool_call"]["arguments"]["options"][0]["workflow_id"], name
+    assert by[name]["keywords"] == twin["keywords"], name
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
-# #519 discovery pin — call-site parity: the approval discovery selector
-# must carry the SAME registered workflow as its interactive twin's
-# presented option (the default registry cannot know a fixture's uuid).
-d = by["console_e2e_approval_discovery"]
-assert d["keywords"] == ["console-e2e-approval-r999"], d["keywords"]
-assert d["tool_call"]["name"] == "submit_result_with_workflow", d
-assert d["tool_call"]["arguments"]["workflow_id"] == pd["options"][0]["workflow_id"], d["tool_call"]["arguments"]
 
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"

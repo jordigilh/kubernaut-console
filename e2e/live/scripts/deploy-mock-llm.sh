@@ -332,17 +332,19 @@ YAML
 # emit_discovery_selector <selector-name> <ns> <workflow-name> <severity> <summary>
 # KA's internal workflow-discovery completion (caller ka, phase
 # workflow_discovery). The interactive journey's conversation carries the
-# fixture namespace, but the af-gated chat selectors cannot match a KA
-# request and the rca-phase signal selectors cannot either, so this request
-# fell to the default registry — which serves a workflow the fixture never
-# registered, the discovery loop idles, the watchdog expires, and no
-# investigation_summary artifact is ever produced (the #519 summary-render
-# stall, live-traced on the approval fixture). The selector carries the
-# FIXTURE's registered workflow id — exactly what the default registry
-# cannot know (upstream 2496 pattern,
+# fixture namespace, but per the upstream selector gate's caller+phase
+# matching (kubernaut@6431bfa0 selector.go) the af-gated chat selectors
+# cannot match a KA request and the rca-phase signal selectors cannot
+# either, so this request fell to the default registry — which serves a
+# workflow the fixture never registered, the discovery loop idles, the
+# watchdog expires, and no investigation_summary artifact is ever produced
+# (the #519 summary-render stall, live-traced on the approval fixture).
+# The selector carries the FIXTURE's registered workflow id — exactly what
+# the default registry cannot know (upstream 2496 pattern,
 # test/services/mock-llm/scenarios/scenario_history_selection_2496.go:73-76).
-# Selector-level root_cause/severity mirror the interactive selectors: the
-# #2732 lesson — RootCause is the gate-clearing field on the submit rebuild.
+# Selector-level root_cause/severity/workflow_id mirror the interactive
+# selectors: the #2732 lesson — RootCause is the gate-clearing field on
+# the submit rebuild, and the typed cfg.WorkflowID survives that rebuild.
 emit_discovery_selector() {
   local sel_name="$1" ns="$2" workflow_name="$3" severity="$4" summary="$5"
   local uuid
