@@ -302,7 +302,6 @@ describe("IT: Status event metadata extracts RR context for early banner populat
       ["Pending", "investigation"],
       ["Processing", "investigation"],
       ["Analyzing", "investigation"],
-      ["Investigating", "investigation"],
       ["AwaitingApproval", "decision"],
       ["Executing", "remediation"],
       ["Verifying", "verifying"],
@@ -315,6 +314,9 @@ describe("IT: Status event metadata extracts RR context for early banner populat
       ["TimedOut", "timed_out"],
       ["Skipped", "complete"],
       ["Cancelled", "complete"],
+      // Not a CRD phase: pins the ?? "investigation" fallback for
+      // unrecognized-but-string phases (UT-CONSOLE-STATUS-021 parity).
+      ["SomeFuturePhase", "investigation"],
     ];
 
     for (const [crdPhase, expectedPhase] of phaseExpectations) {

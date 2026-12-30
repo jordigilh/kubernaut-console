@@ -40,14 +40,18 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  *    runtime enforcement lives in sse-reader.ts, which parses the stream
  *    frame-by-frame and hands each parsed payload to a2a-status-client.ts's
  *    narrowing guards.
- * 4. StatusSubscribeRequest.id (issue #509, pin 51e97aaf; yaml lines
- *    2316-2327): the schema declares the client request id as
- *    oneOf[string, integer] with NO upper bound, and the backend echoes it
- *    byte-for-byte as raw bytes; the generated \`id?: string | number\`
+ * 4. Request-id precision (issue #509, pin 51e97aaf; yaml lines
+ *    2316-2327): StatusSubscribeRequest.id — and its pre-existing twins
+ *    JsonRpcRequest.id / JsonRpcResponse.id — declare the request id as
+ *    oneOf[string, integer] with NO upper bound, and the backend echoes
+ *    it byte-for-byte as raw bytes; the generated \`id?: string | number\`
  *    over-states a TS number's reach — JSON numbers parsed as IEEE doubles
- *    lose precision above 2^53. No console code PARSES the echoed id (the
- *    client only writes string ids; the error lane reads error.code and
- *    error.message only), so the gap has zero console consumers today.
+ *    lose precision above 2^53. No console code PARSES the echoed id: the
+ *    echo rides the HTTP 400 error envelope, and postForSSE never reads a
+ *    non-OK body (it returns only {kind, status, statusText}); the
+ *    client only WRITES string ids. (The in-stream \`parsed.error\` branch
+ *    is a legacy lane — the ratified contract sends failures HTTP-level,
+ *    never in-stream.)
  *
  * Hand-narrowing the generated types is deliberately NOT done: gen:oas
  * overwrites this file wholesale, so any hand override would be silently
@@ -79,11 +83,13 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * audited: no new over-statement). The constructs are ones the existing
  * contract already exercises (const — emitted as literal types; oneOf —
  * emitted as unions, e.g. the 200 media type's StatusUpdateFrame |
- * StatusClosingFrame; additionalProperties open records; format). TWO
- * over-statements are minted by this very delta and recorded above:
- * record 3 (the postA2AStatus SSE body sequence) and record 4
- * (StatusSubscribeRequest.id precision); their yaml line citations were
- * re-anchored along with the existing records' (3448-3449, 2036-2038).
+ * StatusClosingFrame; additionalProperties open records; format). ONE
+ * over-statement is minted by this very delta and recorded above: record
+ * 3 (the postA2AStatus SSE body sequence). Record 4 (request-id
+ * precision) was carried UNRECORDED by JsonRpcRequest.id /
+ * JsonRpcResponse.id before this pin and is now recorded; their yaml line
+ * citations were re-anchored along with the existing records'
+ * (3448-3449, 2036-2038).
  * Reassessment of the records is AUTOMATED (issue #317): oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift

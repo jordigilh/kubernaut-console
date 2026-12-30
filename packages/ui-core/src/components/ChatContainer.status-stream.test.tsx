@@ -156,26 +156,34 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.getByTestId("phase-indicator")).not.toHaveTextContent("Timed Out");
   });
 
+  /**
+   * #509: emits an rr_update chat-stream event WITHOUT a metadata phase, so
+   * the status lane is the ONLY source of the banner phase (the shared
+   * emitRRFromChatStream carries phase "Investigating", which would let
+   * both lanes satisfy a banner assertion).
+   */
+  function emitRRWithoutPhaseFromChatStream(opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) {
+    const { onEvent, onComplete } = opts;
+    onEvent?.({
+      kind: "status-update",
+      taskId: "t1",
+      contextId: "ctx-1",
+      status: { state: "working", message: { role: "agent", parts: [] } },
+      metadata: { type: "rr_update", rr_id: "rr-test-001", alert_name: "KubePodCrashLooping", namespace: "demo" },
+    });
+    onComplete?.();
+  }
+
   // #509: the retained Investigating display key stays mapped — the status
   // lane forwards unrecognized-but-string phases (UT-CONSOLE-STATUS-021
   // forward compat), so a dropped key would regress any such name. The
-  // chat fixture deliberately emits an rr_update WITHOUT a metadata phase
-  // so the status lane is the ONLY source of the investigation state (a
-  // fixture carrying phase "Investigating" would let both lanes satisfy
-  // the assertion).
+  // phase-less fixture makes the status lane the only phase source.
   it("IT-CONSOLE-BANNER-011: the retained Investigating display key still maps to the investigation banner", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
     }) => {
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [] } },
-        metadata: { type: "rr_update", rr_id: "rr-test-001", alert_name: "KubePodCrashLooping", namespace: "demo" },
-      });
-      opts.onComplete?.();
+      emitRRWithoutPhaseFromChatStream(opts);
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
@@ -205,14 +213,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
     }) => {
-      opts.onEvent?.({
-        kind: "status-update",
-        taskId: "t1",
-        contextId: "ctx-1",
-        status: { state: "working", message: { role: "agent", parts: [] } },
-        metadata: { type: "rr_update", rr_id: "rr-test-001", alert_name: "KubePodCrashLooping", namespace: "demo" },
-      });
-      opts.onComplete?.();
+      emitRRWithoutPhaseFromChatStream(opts);
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {

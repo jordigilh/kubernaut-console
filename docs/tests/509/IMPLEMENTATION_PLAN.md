@@ -105,5 +105,7 @@ Probes (empirical, pre-push):
 
 ## 5. Residuals
 
+- **Pre-existing (OCR round-7 cross-note, outside this issue's named scope):** the ratified contract sends failures HTTP-level — the `rr_not_found` rejection rides the HTTP 400 JSON-RPC envelope, whose body `postForSSE` never reads (it returns only `{kind, status, statusText}`). The client's `onNotFound` therefore fires only through the LEGACY in-stream `-32001` lane, which the ratified backend never emits; an HTTP-400 `rr_not_found` currently surfaces as a generic fatal. Behavior is unchanged by this PR (UT-041/013 pin the existing paths); parsing the 400 envelope is follow-up work, owner-gated.
+
 - `phase: ""` tolerance renders nothing in the UI until the first reconcile populates `overallPhase` — acceptable: the pane already renders an undefined-phase state; no fabrication. A never-reconciling RR idles silently under heartbeats (rev-6 receipt, fresh-eyes F2): a backend failure mode outside the console's fence.
 - The session-events route and fresh-start descriptions arrive via the pin but are unconsumed here; adopting them is separate work if wanted.
