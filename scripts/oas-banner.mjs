@@ -13,7 +13,7 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * This file is GENERATED (pnpm --filter @kubernaut/ui-core run gen:oas) from
  * the vendored, pinned contract packages/ui-core/oas/apifrontend-v1.yaml.
  * The vendored YAML — together with packages/ui-core/oas/pin.json — is the
- * contract source of truth (DD-API-001), NOT these generated types. Two
+ * contract source of truth (DD-API-001), NOT these generated types. Three
  * known type-safety over-statements of openapi-typescript 7.13 are documented
  * here so no consumer trusts the generated type where the schema is looser:
  *
@@ -29,6 +29,16 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
  *    code reads this header (zero non-generated references).
+ * 3. postA2AStatus 200 body (issue #509, pin 51e97aaf): the 200
+ *    text/event-stream media type is oneOf[StatusUpdateFrame,
+ *    StatusClosingFrame] — openapi-typescript types the response body as a
+ *    SINGLE frame union, but the wire body is a SEQUENCE of frames
+ *    (status/update frames, a status/closing frame, interleaved \`: heartbeat\`
+ *    comment frames per DD-AF-008). The generated type over-states the body
+ *    by a frame-count of one-to-many. No console code consumes the 200 body
+ *    type (zero non-generated references); runtime enforcement lives in
+ *    sse-reader.ts, which parses the stream frame-by-frame and hands each
+ *    parsed payload to a2a-status-client.ts's narrowing guards.
  *
  * Hand-narrowing the generated types is deliberately NOT done: gen:oas
  * overwrites this file wholesale, so any hand override would be silently
@@ -57,9 +67,11 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * only constructs the existing contract already exercises (const — emitted
  * as literal types; oneOf — emitted as unions, e.g. StatusSubscribeRequest's
  * \`id?: string | number\`; additionalProperties open records; format). The
- * two records above remain the complete list; their yaml line citations
- * were re-anchored once more (3448-3449, 2036-2038).
- * Reassessment of both records is AUTOMATED (issue #317): oas/pin.json
+ * records above remain the complete list — with ONE addition minted by this
+ * very delta: record 3 (the postA2AStatus SSE body sequence over-statement);
+ * their yaml line citations were re-anchored once more (3448-3449,
+ * 2036-2038).
+ * Reassessment of the records is AUTOMATED (issue #317): oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift
  * (up or down; override OAS_ALLOW_GENERATOR_DRIFT=1 only for the re-audit

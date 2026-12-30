@@ -125,6 +125,64 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
+  // #509: PHASE_MAP's new Cancelling entry — the CRD's in-flight
+  // cancellation phase maps to the remediation banner (label "Executing"),
+  // never a terminal stage. Near-miss pair with Cancelled → complete.
+  it("IT-CONSOLE-BANNER-005: a Cancelling phase maps to the remediation banner, never a terminal one", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Cancelling", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("phase-indicator")).toHaveTextContent("Executing");
+    });
+    expect(screen.getByTestId("phase-indicator")).not.toHaveTextContent("Complete");
+    expect(screen.getByTestId("phase-indicator")).not.toHaveTextContent("Timed Out");
+  });
+
+  // #509: the retained inert Investigating display key stays mapped —
+  // chat-stream metadata fixtures still carry it, so a regression that
+  // drops the key must fail here, not only in the metadata-lane suites.
+  it("IT-CONSOLE-BANNER-006: the retained Investigating display key still maps to the investigation banner", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("phase-indicator")).toHaveTextContent("Investigating");
+    });
+  });
+
   it("IT-CONSOLE-CANCEL-001: explicit cancellation releases the active investigation through MCP", async () => {
     mockCallMcpTool.mockResolvedValue({ result: { status: "cancelled" } });
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {

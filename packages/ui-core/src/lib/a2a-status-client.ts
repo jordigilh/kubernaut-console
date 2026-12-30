@@ -75,8 +75,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // jsonrpc/id members are not checked — method routing already discriminates
 // the frame, and a stray member has no consumer). A frame failing narrowing
 // is skipped (never dispatched, never a trusted reconnect/terminal signal);
-// only a NON-STRING phase stays the #90 (F-12) fatal, checked at the call
-// site before the guard.
+// a present-but-non-record params or a NON-STRING phase stays the #90 (F-12)
+// fatal, checked at the call site before the guard.
 function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpdateParams"] | null {
   if (!isRecord(value)) return null;
   const { rr_id, phase, timestamp, final, metadata } = value;
@@ -180,15 +180,16 @@ async function attemptSubscription(
         return "complete";
       }
 
-      if (parsed.method === "status/update" && isRecord(parsed.params)) {
-        // kubernaut-console#90 (F-12): a missing/non-string phase is
-        // genuinely malformed server output and stays fatal. A STRING phase
-        // always flows — including unrecognized names (UT-CONSOLE-STATUS-021
-        // forward compat) and, per #509, the empty string: the backend
-        // passes an unset overallPhase through (no omitempty on the SSE wire
-        // type), so phase:"" is the legitimate pre-first-reconcile state and
-        // is skipped below — never a false-fatal on a brand-new RR.
-        if (typeof parsed.params.phase !== "string") {
+      if (parsed.method === "status/update" && parsed.params !== undefined) {
+        // #90 (F-12): a present-but-non-record params (string, number,
+        // array) or a non-string phase is genuinely malformed server
+        // output and stays fatal. A STRING phase always flows — including
+        // unrecognized names (UT-CONSOLE-STATUS-021 forward compat) and,
+        // per #509, the empty string: the backend passes an unset
+        // overallPhase through (no omitempty on the SSE wire type), so
+        // phase:"" is the legitimate pre-first-reconcile state and is
+        // skipped below — never a false-fatal on a brand-new RR.
+        if (!isRecord(parsed.params) || typeof parsed.params.phase !== "string") {
           console.error("[a2a] status/update payload has a missing/invalid phase field", parsed.params);
           options.onError(new Error("Received a malformed status update from the server."));
           return "fatal";

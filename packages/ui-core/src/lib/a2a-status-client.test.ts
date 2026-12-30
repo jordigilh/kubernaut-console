@@ -910,6 +910,25 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  // #90 (F-12) restoration (OCR round 1): a present-but-non-record params
+  // (string/number/array) is genuinely malformed server output — fatal with
+  // onError, never a silent narrowing skip. Absent params still skips
+  // (UT-048); a record with a non-string phase stays fatal (UT-026).
+  it("UT-CONSOLE-STATUS-056: a status/update with non-record params is fatal, not a silent skip", async () => {
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: "garbage" }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, maxRetries: 0 });
+
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("malformed") }));
+  });
+
   // #509 work item 1: the builder is typed against the generated
   // StatusSubscribeRequest (compile-truth rides tsc -b); the behavioral half
   // pins the ratified envelope bytes.

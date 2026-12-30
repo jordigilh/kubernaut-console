@@ -307,6 +307,9 @@ describe("IT: Status event metadata extracts RR context for early banner populat
       ["Executing", "remediation"],
       ["Verifying", "verifying"],
       ["Blocked", "failed"],
+      // #509 near-miss pair: Cancelling (in-flight) is remediation;
+      // Cancelled (terminal) below is complete.
+      ["Cancelling", "remediation"],
       ["Completed", "complete"],
       ["Failed", "failed"],
       ["TimedOut", "timed_out"],
