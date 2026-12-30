@@ -1044,6 +1044,10 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
 
   // ─── #510: the read-side keyed-loss marker through the hook's seed. ──
 
+  /** The cells' shared raw-snapshot read-back (JSON parse of the drawer bytes). */
+  const readRaw = (storage: MemoryStorage, key: string): Record<string, unknown> =>
+    JSON.parse(String(storage.getItem(key))) as Record<string, unknown>;
+
   /** Seeds the legacy-loss shape the #510 hook cells share: a cap+1 raw
    * snapshot (save() can never write one — #493 pre-trims) with TWO
    * complete pairs ascending, so the read-side trim buries the oldest pair
@@ -1084,7 +1088,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     // seed (the store's marker-less gap state — the carry's own source), so
     // the save passes explicit true and the marker PERSISTS instead of being
     // carried away from the marker-less legacy bytes.
-    const raw = JSON.parse(String(storage.getItem(keys.snapshot))) as Record<string, unknown>;
+    const raw = readRaw(storage, keys.snapshot);
     expect(raw.historyIncomplete).toBe(true);
     expect((raw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     // The burial stays honest: the evicted pair is absent from the window.
@@ -1106,9 +1110,10 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     // persisted true into drawer A, so the carry would ALSO pass true —
     // clear the marker from A's bytes first; the carry now reads false, so
     // a true successor proves the DIRTY branch (the ref) won.
-    const clearedA = JSON.parse(String(storage.getItem(keysA.snapshot))) as Record<string, unknown>;
+    const clearedA = readRaw(storage, keysA.snapshot);
     delete clearedA.historyIncomplete;
     storage.setItem(keysA.snapshot, JSON.stringify(clearedA));
+    expect(readRaw(storage, keysA.snapshot).historyIncomplete).toBeUndefined(); // the premise, verified pre-rotation
 
     // The automatic rotation (resetContext): the successor save's
     // automaticGapInputs takes the DIRTY branch (ref !== seed) and passes
@@ -1124,7 +1129,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     if (!keysB) throw new Error("key derivation unavailable in test environment");
     gating = true;
     await act(async () => { derivationGates[0](keysB); });
-    const successorRaw = JSON.parse(String(storage.getItem(keysB.snapshot))) as Record<string, unknown>;
+    const successorRaw = readRaw(storage, keysB.snapshot);
     expect(successorRaw.historyIncomplete).toBe(true); // the read-side marker survived the rotation via the ref, not the carry
     expect((successorRaw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
@@ -1152,19 +1157,24 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect(restored!.storedHistoryIncomplete).toBe(false);
 
     // The peer's write lands inside the load→mount window.
-    const peerBytes = JSON.parse(String(storage.getItem(keysA.snapshot))) as Record<string, unknown>;
+    const peerBytes = readRaw(storage, keysA.snapshot);
     peerBytes.historyIncomplete = true;
     storage.setItem(keysA.snapshot, JSON.stringify(peerBytes));
 
-    const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
+    // A draft only THIS tab's mount save would write — proving the save
+    // ran (the peer's bytes alone cannot satisfy it; ensemble 2/4: without
+    // this the final marker assertion passes even if the save never fired).
+    const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "this tab draft", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
     // One act flush suffices (same mount-effect reasoning as 070).
     await act(async () => {});
     expect(result.current.historyIncomplete).toBe(false); // this tab's own view is marker-free
 
-    // This tab's mount save OMITTED (ref == seed, both from the load-time
-    // bytes) and the carry preserved the peer's fresh protection.
-    const raw = JSON.parse(String(storage.getItem(keysA.snapshot))) as Record<string, unknown>;
+    // This tab's mount save RAN (the draft landed) and OMITTED (ref == seed,
+    // both from the load-time bytes) — the carry preserved the peer's fresh
+    // protection.
+    const raw = readRaw(storage, keysA.snapshot);
+    expect(raw.draft).toBe("this tab draft"); // the save definitely ran
     expect(raw.historyIncomplete).toBe(true); // the peer's marker survived
   });
 });

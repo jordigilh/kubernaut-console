@@ -1704,6 +1704,11 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
   const abandonmentCancelledRrIds = Array.isArray(cancelledWire)
     ? cancelledWire.filter((id): id is string => typeof id === "string")
     : [];
+  // #510: the pre-OR stored marker, computed once — the projected marker's
+  // first arm and the hook's race-free seed (storedHistoryIncomplete) share
+  // it (gate round: the inline double evaluation read as an unparenthesized
+  // `a || b ? c : d`).
+  const storedMarker = snapshot.historyIncomplete === true;
   return {
     conversationId: snapshot.conversationId,
     savedAt: snapshot.savedAt,
@@ -1727,8 +1732,8 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     // (capTrimKeyedLoss above) with the stored marker — the restored view
     // never claims completeness the trim removed. The pre-OR stored value
     // rides alongside for the hook's race-free seed (D6).
-    storedHistoryIncomplete: snapshot.historyIncomplete === true,
-    historyIncomplete: snapshot.historyIncomplete === true || capTrimKeyedLoss ? true : undefined,
+    storedHistoryIncomplete: storedMarker,
+    historyIncomplete: (storedMarker || capTrimKeyedLoss) ? true : undefined,
     cappedGapFloor: typeof snapshot.cappedGapFloor === "string" && (isValidRFC3339Timestamp(snapshot.cappedGapFloor) || snapshot.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED) ? snapshot.cappedGapFloor : undefined,
   };
 }

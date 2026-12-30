@@ -860,11 +860,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // honest input — an explicit false/null would clear a PEER tab's
   // persisted protection for the same drawer (saves are not excluded by
   // the drawer lease). A deliberate set or clear changes the ref from its
-  // seed and passes explicitly. The AUTOMATIC rotation's successor save
-  // follows the same rule with the PREDECESSOR drawer's persisted value
-  // where a same-conversation save omits (a fresh successor drawer has
-  // nothing to carry); the EXPLICIT clear RE-BASES both seeds to the reset
-  // state alongside the refs, so the successor's ordinary saves and
+  // seed and passes explicitly. #510 exception: the MARKER's ref and seed
+  // intentionally differ at mount when a read-side trim loss occurred (see
+  // the D6 note below) — the difference is a real burial the store's bytes
+  // do not carry, not a deliberate set. The AUTOMATIC rotation's successor
+  // save follows the same rule with the PREDECESSOR drawer's persisted
+  // value where a same-conversation save omits (a fresh successor drawer
+  // has nothing to carry); the EXPLICIT clear RE-BASES both seeds to the
+  // reset state alongside the refs, so the successor's ordinary saves and
   // flushes carry the successor drawer's state — while the rekey's
   // successor initialization save still passes the reset values
   // explicitly: the successor never inherits predecessor protection.
