@@ -122,18 +122,10 @@ export interface WorkflowOption {
 // the idealized investigation-summary interface and the decision
 // branch's JSON.parse result both feed the SAME normalizer (the two
 // sites cannot drift).
-type WireWorkflowOption = {
-  workflow_id?: unknown;
-  workflowId?: unknown;
-  name?: unknown;
-  description?: unknown;
-  risk?: unknown;
-  recommended?: unknown;
-  ruled_out_reason?: unknown;
-  parameters?: unknown;
-};
-
-function toWorkflowOption(o: WireWorkflowOption): WorkflowOption {
+function toWorkflowOption(o: unknown): WorkflowOption | undefined {
+  // A non-record item abstains (the wire-string convention) — a null
+  // element must not throw inside the dispatch.
+  if (!isRecord(o) || Array.isArray(o)) return undefined;
   return {
     workflowId: asNullableString(o.workflow_id) ?? asNullableString(o.workflowId) ?? undefined,
     name: asNullableString(o.name) ?? undefined,
@@ -1776,7 +1768,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           }
 
           if (Array.isArray(payload.options)) {
-            updates.workflowOptions = payload.options.map(toWorkflowOption);
+            updates.workflowOptions = payload.options
+              .map(toWorkflowOption)
+              .filter((o): o is WorkflowOption => o !== undefined);
           }
 
           if (payload.searched_target && payload.signal_target) {
@@ -2256,7 +2250,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           }
 
           if (Array.isArray(parsed.options)) {
-            updates.workflowOptions = parsed.options.map(toWorkflowOption);
+            updates.workflowOptions = parsed.options
+              .map(toWorkflowOption)
+              .filter((o): o is WorkflowOption => o !== undefined);
           }
 
           artifactRef.current = "";

@@ -320,7 +320,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
         <div
           key={opt.workflowId ?? `unknown-${index}`}
           className={`kn-card kn-card--selectable${confirmingId === opt.workflowId ? " kn-card--selected" : ""}`}
-          data-testid={`workflow-card-${opt.workflowId ?? "unknown"}`}
+          data-testid={`workflow-card-${opt.workflowId ?? `unknown-${index}`}`}
         >
           <div className="kn-card-title">
             {/* #271 review: the toggle is a real button (the PF selectable

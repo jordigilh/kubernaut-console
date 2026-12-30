@@ -499,6 +499,10 @@ describe("WorkflowCards", () => {
   // text, no duplicate React keys, and a disabled Execute for an abstained id.
 
   describe("#503 abstain render fixtures", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
     it("UT-CONSOLE-503-001: recommended card with workflowId undefined renders without 'undefined' text and Execute stays disabled", () => {
       const opts: WorkflowOption[] = [
         { name: "nameless-recommended", description: "d", recommended: true },
@@ -520,12 +524,12 @@ describe("WorkflowCards", () => {
       expect(screen.getByText("ruled-a")).toBeInTheDocument();
       expect(screen.getByText("ruled-b")).toBeInTheDocument();
       expect(container.textContent).not.toContain("undefined");
-      // Duplicate-key warnings surface through console.error.
+      // Duplicate-key warnings surface through console.error; the
+      // afterEach restore keeps the spy from leaking on a throw.
       const keyWarnings = spy.mock.calls.filter((c) =>
         String(c[0]).includes("Encountered two children with the same key"),
       );
       expect(keyWarnings).toHaveLength(0);
-      spy.mockRestore();
     });
 
     it("UT-CONSOLE-503-003: ruled-out option with name and ruledOutReason undefined renders without 'undefined' text", () => {
@@ -541,7 +545,6 @@ describe("WorkflowCards", () => {
         screen.getByText("Not recommended by the Agent for this scenario"),
       ).toBeInTheDocument();
       expect(container.textContent).not.toContain("undefined");
-      spy.mockRestore();
     });
 
     it("UT-CONSOLE-503-004: recommended option with a valid parameters record renders the params line", () => {

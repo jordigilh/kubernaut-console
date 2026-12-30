@@ -90,18 +90,35 @@ describe("useChat", () => {
         status: { state: "working" },
         metadata: { type: "verification_step", step: "rollback" },
       });
+      // A non-member step name abstains the whole update — the
+      // membership gate (not just truthiness) drops it.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "bogus_check", step_status: "completed" },
+      });
+      // A newly-accepted contract name lands.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "metrics_check", step_status: "completed" },
+      });
       options.onComplete();
     });
     const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("verify"); });
     const lastAgent = result.current.messages.filter((m) => m.role === "agent").at(-1);
-    expect(lastAgent?.verificationSteps).toHaveLength(1);
+    expect(lastAgent?.verificationSteps).toHaveLength(2);
     expect(lastAgent?.verificationSteps?.[0]).toMatchObject({
       step: "alert_check",
       status: "in_progress",
       detail: "alert manager slow to respond",
       elapsedSeconds: 12,
       retryCount: 2,
+    });
+    expect(lastAgent?.verificationSteps?.[1]).toMatchObject({
+      step: "metrics_check",
+      status: "completed",
     });
   });
 

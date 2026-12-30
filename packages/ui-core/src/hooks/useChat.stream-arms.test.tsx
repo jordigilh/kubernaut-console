@@ -868,6 +868,10 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     await act(async () => { await result.current.sendMessage("test"); });
 
     expect(result.current.error).toBeNull();
+    // The update landed despite the malformed window — the guarded
+    // parse abstains and the phase stamp survives (a throw-regression
+    // would drop the whole update).
+    expect(lastAgent(result)?.phase).toBe("verifying");
     expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
   });
 
@@ -882,6 +886,9 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
     await act(async () => { await result.current.sendMessage("test"); });
 
     expect(result.current.error).toBeNull();
+    // The phase stamp survives the malformed window — "the dispatch
+    // survives" is directly observable, not just error-free.
+    expect(lastAgent(result)?.phase).toBe("verifying");
     expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
   });
 
