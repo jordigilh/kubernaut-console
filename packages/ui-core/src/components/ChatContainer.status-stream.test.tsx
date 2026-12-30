@@ -4419,7 +4419,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // Approved/Rejected/Expired; the DTO's canonical snake `decided_by`
   // spelling maps the attribution (AU-3; the dual-read collapse removed the
   // camel spelling — its mapper-level abstain is pinned by
-  // UT-CONSOLE-473-017, its END-TO-END abstain by UT-CONSOLE-406-053).
+  // UT-CONSOLE-473-017, its END-TO-END abstain by UT-CONSOLE-406-056).
   it.each([
     {
       cell: "UT-CONSOLE-406-051",
@@ -4433,7 +4433,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       // card renders the decision with NO attribution — a regression that
       // re-adds the camel read renders "Approved by reviewer@acme.com"
       // and fails here.
-      cell: "UT-CONSOLE-406-053",
+      cell: "UT-CONSOLE-406-056",
       summary: "a camelCase decidedBy payload abstains — the dual read is gone (end-to-end)",
       decision: "Approved",
       decidedByFields: { decidedBy: "reviewer@acme.com" },

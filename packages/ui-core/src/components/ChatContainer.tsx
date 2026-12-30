@@ -49,6 +49,29 @@ const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Blocked: "failed", Completed: "complete", Failed: "failed", TimedOut: "timed_out", Skipped: "complete", Cancelled: "complete",
 };
 
+// The read-landing owner-branch uid stamp, shared verbatim by the status
+// path and refreshApprovalBinding so the two landing sites cannot diverge.
+// Split rule: abstain when the DTO carries no uid (a uid-less read learned
+// nothing — the SSE-minted uid survives); overwrite a prior-round uid with
+// the server's current one (a re-arm ALWAYS changes the uid — a uid-ful
+// read is the newer truth); a uid CHANGE clears the owner marker's
+// prior-round resolution (the new round's request artifact is then an
+// idempotent same-uid write — nothing else would clear it), keeping only
+// the same-uid ADOPTION case (a uid-carrying resolution that proved its
+// own round against a uid-LESS marker). Returns null for no-change (the
+// callers keep prev, allocation-free).
+function reKeyOwnerMarker(msgs: ChatMessage[], rarName: string, dtoUid: string | undefined): ChatMessage[] | null {
+  if (dtoUid === undefined) return null;
+  const ownerIdx = msgs.findLastIndex((m) => m.approvalRef?.ref === rarName);
+  if (ownerIdx === -1) return null;
+  const owner = msgs[ownerIdx];
+  if (owner.rarUid === dtoUid) return null;
+  const keepResolution = owner.rarUid === undefined && owner.approvalResolution?.rarUid === dtoUid;
+  const updated = [...msgs];
+  updated[ownerIdx] = { ...owner, rarUid: dtoUid, ...(keepResolution ? {} : { approvalResolution: undefined }) };
+  return updated;
+}
+
 // The approval-decision dispatch's tri-state result —
 // shared verbatim by dispatchApprovalDecision and submitApprovalDecision
 // (the wrapper), so the widened shape is declared once.
@@ -784,23 +807,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         const idx = findApprovalMessageIndex(prev, effectiveRrId, approvalData.name);
         if (idx !== -1) {
           if (prev[idx].approvalRef?.ref === approvalData.name) {
-            // Owner branch: abstain when the DTO carries no uid; overwrite
-            // a prior-round uid with the server's current one (a re-arm
-            // ALWAYS changes the uid — a uid-ful read is the newer truth).
-            if (approvalData.rarUid === undefined) return prev;
-            const ownerIdx = prev.findLastIndex((m) => m.approvalRef?.ref === approvalData.name);
-            const owner = prev[ownerIdx];
-            if (owner.rarUid === approvalData.rarUid) return prev;
-            // A uid CHANGE is a re-arm: the owner marker's prior-round
-            // resolution is not this round's history, and the new round's
-            // request artifact is then suppressed as an idempotent
-            // same-uid write — nothing else would clear it. The ONE keep
-            // is the same-uid ADOPTION case (a uid-carrying resolution
-            // that proved its own round against a uid-LESS marker).
-            const keepResolution = owner.rarUid === undefined && owner.approvalResolution?.rarUid === approvalData.rarUid;
-            const keep = [...prev];
-            keep[ownerIdx] = { ...owner, rarUid: approvalData.rarUid, ...(keepResolution ? {} : { approvalResolution: undefined }) };
-            return keep;
+            // Owner branch: the shared read-landing stamp (reKeyOwnerMarker
+            // — abstain on a uid-less DTO, overwrite a prior-round uid and
+            // clear its resolution, keep only the same-uid adoption).
+            return reKeyOwnerMarker(prev, approvalData.name, approvalData.rarUid) ?? prev;
           }
           const updated = [...prev];
           // CR #6: a DIFFERENT RAR's marker — the prior RAR's resolution is
@@ -1576,20 +1586,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // the two landing sites cannot diverge as either grows.
       freezeReadObservedResolution(approvalData.name);
       approvalRoundUidRef.current[approvalData.name] = approvalData.rarUid;
-      setMessages((prev) => {
-        // Owner branch, same split rule as the status path: abstain when
-        // the DTO carries no uid; overwrite a prior-round uid with the
-        // server's current one — and clear the prior-round resolution with
-        // it (same keep/clear rule: only the same-uid adoption survives).
-        if (approvalData.rarUid === undefined) return prev;
-        const ownerIdx = prev.findLastIndex((m) => m.approvalRef?.ref === approvalData.name);
-        if (ownerIdx === -1 || prev[ownerIdx].rarUid === approvalData.rarUid) return prev;
-        const owner = prev[ownerIdx];
-        const keepResolution = owner.rarUid === undefined && owner.approvalResolution?.rarUid === approvalData.rarUid;
-        const updated = [...prev];
-        updated[ownerIdx] = { ...owner, rarUid: approvalData.rarUid, ...(keepResolution ? {} : { approvalResolution: undefined }) };
-        return updated;
-      });
+      setMessages((prev) =>
+        // Owner branch via the shared read-landing stamp (reKeyOwnerMarker).
+        // The refresh NEVER re-homes: it updates only markers already owned
+        // this RAR (exact-ref findLastIndex) — the different-RAR slot
+        // convergence is the status path's findApprovalMessageIndex
+        // contract, which the refresh's caller (a dispatch for a RAR whose
+        // marker the status path converged) presupposes.
+        reKeyOwnerMarker(prev, approvalData.name, approvalData.rarUid) ?? prev);
       if (!approvalData.reviewToken) {
         // Mirror the status path's token-less invalidation: a read that
         // observed no binding must not leave a stale token (or its uid
@@ -1729,17 +1733,32 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // fetch or a binding refresh rendered the side card. Never derived
       // here. The side card (not a transcript message) carries the
       // read content; the cache remains the RAR-keyed source of truth.
-      const cardToken = sideCardApproval?.name === rarName ? sideCardApproval.reviewToken : undefined;
-      if (cardToken) approvalReviewTokensRef.current[rarName] = cardToken;
-      const reviewToken = approvalReviewTokensRef.current[rarName];
+      const card = sideCardApproval?.name === rarName ? sideCardApproval : undefined;
+      const cardToken = card?.reviewToken;
+      if (cardToken) {
+        approvalReviewTokensRef.current[rarName] = cardToken;
+        // The token binds the content the CARD carries — and the card
+        // content carries that SAME read's DTO uid, so the uid association
+        // is restored with it (a token-less read may have deleted the
+        // association while the card kept its token; restoring only the
+        // token would leave dispatchedUid undefined against a defined
+        // latest-read uid — comparison (a) would then fail every round and
+        // a legitimate current-round response would never stamp).
+        approvalTokenRoundUidRef.current[rarName] = card.rarUid;
+      }      const reviewToken = approvalReviewTokensRef.current[rarName];
       if (!reviewToken?.trim()) {
         // R5: the not-landed baseline is the dispatch-time
         // approvalRoundUidRef value (the exact analog of the retired
         // dispatch-time round number — NOT the token-read uid).
         const preRefreshUid = approvalRoundUidRef.current[rarName];
         const refreshed = await refreshApprovalBinding(rarName, conversationGeneration, stillSameInvestigation);
-        // Drift fence BEFORE any dispatch: only a read happened — nothing
-        // was sent, so the card stays decidable (return false).
+        // Drift fence BEFORE any dispatch: nothing was sent, so the card
+        // stays decidable (return false). Note the refresh READ still
+        // re-keyed the transcript's marker (its uid/resolution stamp is a
+        // read-landing fact, not a dispatch fact) — false remains the
+        // right tristate: the BINDING was not obtained, the card content
+        // was not replaced, and a `true` here would promise a re-read card
+        // the operator never saw.
         if (!stillSameInvestigation()) return false;
         // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
         // R2, re-keyed): the baseline absorbs ONLY this dispatch's own
