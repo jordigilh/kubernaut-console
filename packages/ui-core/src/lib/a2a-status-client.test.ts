@@ -65,7 +65,7 @@ describe("subscribeRRStatus", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "Completed", timestamp: "2026-06-18T15:00:00Z", metadata: {} },
+        params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "2026-06-18T15:00:00Z", metadata: {} },
       })])
     );
 
@@ -87,7 +87,7 @@ describe("subscribeRRStatus", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-xyz", phase: "Completed", timestamp: "2026-06-18T15:00:00Z", metadata: {} },
+        params: { rr_id: "rr-xyz", phase: "Completed", final: true, timestamp: "2026-06-18T15:00:00Z", metadata: {} },
       })])
     );
 
@@ -104,7 +104,7 @@ describe("subscribeRRStatus", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "Verifying", timestamp: "2026-06-18T15:00:00Z", metadata: { stabilization_window: "60s" } },
+        params: { rr_id: "rr-1", phase: "Verifying", final: false, timestamp: "2026-06-18T15:00:00Z", metadata: { stabilization_window: "60s" } },
       })])
     );
 
@@ -117,9 +117,9 @@ describe("subscribeRRStatus", () => {
     const phases: RRPhase[] = [];
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
-        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", metadata: {} } }),
-        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying", timestamp: "t2", metadata: {} } }),
-        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t3", metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", final: false, timestamp: "t1", metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying", final: false, timestamp: "t2", metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t3", metadata: {} } }),
       ])
     );
 
@@ -133,7 +133,7 @@ describe("subscribeRRStatus", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} },
+        params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t1", metadata: {} },
       })])
     );
 
@@ -150,7 +150,7 @@ describe("subscribeRRStatus", () => {
       vi.spyOn(globalThis, "fetch").mockResolvedValue(
         createSSEResponse([sseFrame({
           jsonrpc: "2.0", method: "status/update",
-          params: { rr_id: "rr-1", phase, timestamp: "t1", metadata: {} },
+          params: { rr_id: "rr-1", phase, final: true, timestamp: "t1", metadata: {} },
         })])
       );
 
@@ -164,9 +164,9 @@ describe("subscribeRRStatus", () => {
     const onTerminal = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
-        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", metadata: {} } }),
-        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying", timestamp: "t2", metadata: {} } }),
-        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t3", metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", final: false, timestamp: "t1", metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying", final: false, timestamp: "t2", metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t3", metadata: {} } }),
       ])
     );
 
@@ -186,7 +186,7 @@ describe("subscribeRRStatus", () => {
       .mockResolvedValueOnce(
         createSSEResponse([sseFrame({
           jsonrpc: "2.0", method: "status/update",
-          params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} },
+          params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t1", metadata: {} },
         })])
       );
 
@@ -251,7 +251,7 @@ describe("subscribeRRStatus", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} },
+        params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t1", metadata: {} },
       })])
     );
 
@@ -264,7 +264,7 @@ describe("subscribeRRStatus", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} },
+        params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t1", metadata: {} },
       })])
     );
 
@@ -278,7 +278,7 @@ describe("subscribeRRStatus", () => {
     const phases: RRPhase[] = [];
     const fullFrame = sseFrame({
       jsonrpc: "2.0", method: "status/update",
-      params: { rr_id: "rr-1", phase: "Verifying", timestamp: "t1", metadata: {} },
+      params: { rr_id: "rr-1", phase: "Verifying", final: false, timestamp: "t1", metadata: {} },
     });
     const half1 = fullFrame.slice(0, 20);
     const half2 = fullFrame.slice(20);
@@ -303,7 +303,7 @@ describe("subscribeRRStatus", () => {
     const phases: RRPhase[] = [];
     const frames = [
       "data: not-json\n\n",
-      sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} } }),
+      sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t1", metadata: {} } }),
     ];
 
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -319,7 +319,7 @@ describe("subscribeRRStatus", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} },
+        params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t1", metadata: {} },
       })])
     );
 
@@ -337,7 +337,7 @@ describe("subscribeRRStatus", () => {
       .mockResolvedValueOnce(
         createSSEResponse([sseFrame({
           jsonrpc: "2.0", method: "status/update",
-          params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} },
+          params: { rr_id: "rr-1", phase: "Completed", final: true, timestamp: "t1", metadata: {} },
         })])
       );
 
@@ -478,7 +478,7 @@ describe("subscribeRRStatus", () => {
     const onPhaseChange = vi.fn(() => { current = false; });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
-        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-stale", phase: "Investigating", metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-stale", phase: "Analyzing", timestamp: "t1", final: false, metadata: {} } }),
         sseFrame({ jsonrpc: "2.0", error: { code: -32002, message: "access_denied" } }),
       ]),
     );
@@ -500,7 +500,7 @@ describe("subscribeRRStatus", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "SomeBrandNewPhase", timestamp: "t1", metadata: {} },
+        params: { rr_id: "rr-1", phase: "SomeBrandNewPhase", final: false, timestamp: "t1", metadata: {} },
       })])
     );
 
@@ -684,7 +684,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
 
   it("UT-CONSOLE-STATUS-044: a stale session never dispatches the subscribe POST", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      createSSEResponse([sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", metadata: {} } })]),
+      createSSEResponse([sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: {} } })]),
     );
     const onPhaseChange = vi.fn();
     const onError = vi.fn();
@@ -702,7 +702,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
       // The host replaces the provider between the POST resolving and the
       // client inspecting the response.
       stale = true;
-      return createSSEResponse([sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", metadata: {} } })]);
+      return createSSEResponse([sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: {} } })]);
     });
     const onPhaseChange = vi.fn();
     const onError = vi.fn();
@@ -718,7 +718,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
 
   it("UT-CONSOLE-STATUS-046: the incarnation contract gate fences unattributed streams without an error", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      createSSEResponse([sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", metadata: {} } })]),
+      createSSEResponse([sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: {} } })]),
     );
     const onBackendIncarnation = vi.fn();
     const onPhaseChange = vi.fn();
@@ -743,7 +743,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
         new ReadableStream({
           start(controller) {
             controller.enqueue(new TextEncoder().encode(
-              sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", metadata: {} } }),
+              sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: {} } }),
             ));
             controller.close();
           },
@@ -772,7 +772,10 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
       createSSEResponse([
         // No params: the frame is skipped, never crash-mapped into a phase.
         sseFrame({ jsonrpc: "2.0", method: "status/update" }),
-        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying" } }),
+        // #509: fixture made contract-legal (timestamp/final are required
+        // members of the ratified StatusUpdateParams); the cell's objective
+        // — metadata-defaulting — is unchanged.
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying", timestamp: "t1", final: false } }),
         sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
       ]),
     );

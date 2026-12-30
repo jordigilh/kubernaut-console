@@ -141,7 +141,7 @@ describe("Chat conversation — Session Awareness (ADR-008, page-memory owner)",
     let statusOpts: StatusSubscribeOptions | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();

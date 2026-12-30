@@ -39,8 +39,9 @@
  * re-anchored once more.
  * Re-audit note (issue #509, pin 51e97aaf, 2026-12-30): the delta vs the
  * previous pin adds the six Status* schemas (the ratified /a2a/status SSE
- * frame contract, kubernaut#2974), the SessionEvent*/SessionTranscriptPage/
- * TranscriptCursor schemas and the /api/v1/console/sessions/{sessionID}/events
+ * frame contract, kubernaut#2974), the SessionEvent-family schemas
+ * (SessionEvent, SessionEventPayload, SessionTranscriptPage,
+ * TranscriptCursor) and the /api/v1/console/sessions/{sessionID}/events
  * route, plus fresh-start description prose. All were audited against
  * openapi-typescript 7.13 and introduce NO new over-statement — they use
  * only constructs the existing contract already exercises (const — emitted

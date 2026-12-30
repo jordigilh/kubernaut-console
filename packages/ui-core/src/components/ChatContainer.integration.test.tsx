@@ -1914,7 +1914,7 @@ describe("Chat Integration", () => {
       _rrId: string,
       opts: StatusSubscribeOptions,
     ) => {
-      opts.onPhaseChange?.("Investigating", {});
+      opts.onPhaseChange?.("Analyzing", {});
       opts.onPhaseChange?.("Completed", {});
       opts.onTerminal?.("Completed");
     });
@@ -1967,7 +1967,7 @@ describe("Chat Integration", () => {
       _rrId: string,
       opts: StatusSubscribeOptions,
     ) => {
-      opts.onPhaseChange?.("Investigating", {});
+      opts.onPhaseChange?.("Analyzing", {});
       opts.onPhaseChange?.("Executing", { workflow_id: "wf-1" });
     });
 
@@ -2016,7 +2016,7 @@ describe("Chat Integration", () => {
       _rrId: string,
       opts: StatusSubscribeOptions,
     ) => {
-      opts.onPhaseChange?.("Investigating", {});
+      opts.onPhaseChange?.("Analyzing", {});
       opts.onNotFound?.();
     });
 

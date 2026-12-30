@@ -42,7 +42,7 @@ import { WelcomeState } from "./WelcomeState";
 const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Pending: "investigation", Processing: "investigation", Analyzing: "investigation", Investigating: "investigation",
   AwaitingApproval: "decision", Executing: "remediation", Verifying: "verifying",
-  Blocked: "failed", Completed: "complete", Failed: "failed", TimedOut: "timed_out", Skipped: "complete", Cancelled: "complete",
+  Blocked: "failed", Cancelling: "remediation", Completed: "complete", Failed: "failed", TimedOut: "timed_out", Skipped: "complete", Cancelled: "complete",
 };
 
 /** #167 + ADR-014: what a pane owner needs from the resolved history preparation. */

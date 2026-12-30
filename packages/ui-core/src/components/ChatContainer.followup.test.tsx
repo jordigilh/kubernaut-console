@@ -156,7 +156,7 @@ describe("IT-CONSOLE-397-010/011/012/013/014: terminal follow-up composer routin
     statusOpts = undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange?.("Investigating", {});
+      opts.onPhaseChange?.("Analyzing", {});
     });
   });
 
@@ -579,7 +579,7 @@ describe("UT-CONSOLE-397-040b: follow-up class disposal mirrors the investigatio
     let statusOpts: StatusStreamOpts | undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange?.("Investigating", {});
+      opts.onPhaseChange?.("Analyzing", {});
     });
     mockStreamA2A.mockImplementation(async (_request, opts) => {
       emitTerminalInvestigation(opts);
@@ -661,7 +661,7 @@ describe("IT-CONSOLE-397-014 (re-attached): a typed refusal renders verbatim and
     statusOpts = undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange?.("Investigating", {});
+      opts.onPhaseChange?.("Analyzing", {});
     });
   });
 
@@ -742,7 +742,7 @@ describe("UT-CONSOLE-397-042: the armed follow-up client survives a status recon
     statusOpts = undefined;
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange?.("Investigating", {});
+      opts.onPhaseChange?.("Analyzing", {});
     });
   });
 

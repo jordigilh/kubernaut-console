@@ -229,7 +229,7 @@ async function mockStatusStream(
   onTerminal: (phase: RRPhase) => void,
 ) {
   const phases: Array<{ phase: RRPhase; metadata: Record<string, unknown>; delay: number }> = [
-    { phase: "Investigating", metadata: {}, delay: 500 },
+    { phase: "Analyzing", metadata: {}, delay: 500 },
     { phase: "Executing", metadata: { workflow_id: "git-revert-v2" }, delay: 3000 },
     { phase: "Verifying", metadata: { ea_phase: "Stabilizing", stabilization_deadline: new Date(Date.now() + 30000).toISOString() }, delay: 4000 },
     { phase: "Verifying", metadata: { ea_phase: "Assessing" }, delay: 3000 },

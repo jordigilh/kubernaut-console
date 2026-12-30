@@ -134,7 +134,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       emitRRFromChatStream(opts);
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -166,7 +166,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       emitRRFromChatStream(opts);
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -206,7 +206,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -274,7 +274,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -343,7 +343,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -423,7 +423,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -549,7 +549,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -668,7 +668,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -748,7 +748,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -858,7 +858,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -946,7 +946,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       opts.onComplete?.();
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -1066,7 +1066,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -1092,7 +1092,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       opts.onPhaseChange("Verifying", { ea_phase: "Stabilizing" });
     });
 
@@ -1626,7 +1626,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (rrId === "rr-test-001" || rrId === "rr-test-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 
@@ -1714,7 +1714,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (rrId === "rr-test-001" || rrId === "rr-test-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 
@@ -1794,7 +1794,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (rrId === "rr-test-001" || rrId === "rr-test-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-late" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 
@@ -2094,7 +2094,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       // A healthy interactive session: subscription live mid-investigation.
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();

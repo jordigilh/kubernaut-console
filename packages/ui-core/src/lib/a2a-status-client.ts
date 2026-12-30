@@ -1,11 +1,16 @@
 import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
+import type { components } from "../console/rest-client/apifrontend-v1.gen";
 
+// Display vocabulary mirroring the CRD RemediationPhase enum (kubernaut#2974
+// leaves the OAS phase deliberately unenumerated; the generated
+// StatusUpdateParams.phase is plain string and unrecognized-but-string
+// values still flow through — UT-CONSOLE-STATUS-021/027 forward compat).
 export type RRPhase =
-  | "Pending" | "Processing" | "Analyzing" | "Investigating"
+  | "Pending" | "Processing" | "Analyzing"
   | "AwaitingApproval" | "Executing" | "Verifying"
-  | "Blocked" | "Completed" | "Failed" | "TimedOut" | "Cancelled" | "Skipped";
+  | "Blocked" | "Cancelling" | "Completed" | "Failed" | "TimedOut" | "Cancelled" | "Skipped";
 
 const TERMINAL_PHASES: Set<RRPhase> = new Set(["Completed", "Failed", "TimedOut", "Cancelled", "Skipped"]);
 
@@ -45,12 +50,9 @@ export interface StatusSubscribeOptions {
   onBackendIncarnation?: (incarnation: string | null) => void;
 }
 
-export interface StatusSubscribeRequest {
-  jsonrpc: "2.0";
-  id: string;
-  method: "status/subscribe";
-  params: { rr_id: string };
-}
+// Ratified wire envelope (kubernaut#2974): the generated schema is the
+// source of truth; the hand-written shape is retired (#509 work item 1).
+export type StatusSubscribeRequest = components["schemas"]["StatusSubscribeRequest"];
 
 let requestCounter = 0;
 
@@ -61,6 +63,30 @@ export function buildStatusSubscribeRequest(rrId: string): StatusSubscribeReques
     method: "status/subscribe",
     params: { rr_id: rrId },
   };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// #509 work item 1: narrowing guards replace the blind `parsed.params as {…}`
+// casts — an SSE payload is unvalidated JSON until it satisfies the ratified
+// generated schema. A frame failing narrowing is skipped (never dispatched,
+// never a trusted reconnect/terminal signal); only a NON-STRING phase stays
+// the #90 (F-12) fatal, checked at the call site before the guard.
+function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpdateParams"] | null {
+  if (!isRecord(value)) return null;
+  const { rr_id, phase, timestamp, final, metadata } = value;
+  if (typeof rr_id !== "string" || typeof phase !== "string" || typeof timestamp !== "string" || typeof final !== "boolean") return null;
+  if (metadata !== undefined && !isRecord(metadata)) return null;
+  return { rr_id, phase, timestamp, final, ...(metadata !== undefined ? { metadata } : {}) };
+}
+
+function asStatusClosingParams(value: unknown): components["schemas"]["StatusClosingParams"] | null {
+  if (!isRecord(value)) return null;
+  const { reason, reconnect } = value;
+  if (typeof reason !== "string" || typeof reconnect !== "boolean") return null;
+  return { reason, reconnect };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -143,27 +169,33 @@ async function attemptSubscription(
         return "fatal";
       }
 
-      if (parsed.method === "status/closing" && parsed.params) {
-        const params = parsed.params as { reason: string; reconnect: boolean };
+      if (parsed.method === "status/closing") {
+        const params = asStatusClosingParams(parsed.params);
+        if (!params) return "continue";
         options.onClosing?.(params.reason);
         if (params.reconnect) return "retryable";
         return "complete";
       }
 
-      if (parsed.method === "status/update" && parsed.params) {
-        const params = parsed.params as { phase: unknown; final?: boolean; metadata: Record<string, unknown> };
-        // kubernaut-console#90 (F-12): `phase` was cast straight to RRPhase
-        // with no runtime check -- a missing/non-string phase (e.g. server
-        // sends `phase: null`) would propagate to onPhaseChange unchecked.
-        // Deliberately permissive on *unrecognized-but-string* values
-        // (UT-CONSOLE-STATUS-021 relies on forward-compat: a new phase name
-        // the client doesn't know about yet must still flow through), so
-        // this only rejects the genuinely malformed case: not a string.
-        if (typeof params.phase !== "string" || params.phase.length === 0) {
+      if (parsed.method === "status/update" && isRecord(parsed.params)) {
+        // kubernaut-console#90 (F-12): a missing/non-string phase is
+        // genuinely malformed server output and stays fatal. A STRING phase
+        // always flows — including unrecognized names (UT-CONSOLE-STATUS-021
+        // forward compat) and, per #509, the empty string: the backend
+        // passes an unset overallPhase through (no omitempty on the SSE wire
+        // type), so phase:"" is the legitimate pre-first-reconcile state and
+        // is skipped below — never a false-fatal on a brand-new RR.
+        if (typeof parsed.params.phase !== "string") {
           console.error("[a2a] status/update payload has a missing/invalid phase field", parsed.params);
           options.onError(new Error("Received a malformed status update from the server."));
           return "fatal";
         }
+        const params = asStatusUpdateParams(parsed.params);
+        if (!params) return "continue";
+        // #509 ordering pin: the empty-phase skip runs BEFORE the
+        // final/terminal check — phase:"" with final:true is contradictory
+        // server output and is skipped whole.
+        if (params.phase.length === 0) return "continue";
         const phase = params.phase as RRPhase;
         options.onPhaseChange(phase, params.metadata ?? {});
 
