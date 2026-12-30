@@ -1673,7 +1673,9 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     // burial the save-side count trim marks (#493) — pair-count the trim
     // and OR the loss into the projected marker below.
     const countTrimmed = trimToCountCap(restoredMessages);
-    capTrimKeyedLoss = countTrimmed !== restoredMessages && completePairCount(countTrimmed) < completePairCount(restoredMessages);
+    // The over-cap guard above makes the trim's `<= cap` early return
+    // unreachable here, so unlike the save side no `!==` check is needed.
+    capTrimKeyedLoss = completePairCount(countTrimmed) < completePairCount(restoredMessages);
     restoredMessages = countTrimmed;
   }
   const projected: HistorySnapshotMessage[] = [];
