@@ -2137,8 +2137,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           step,
           status: stepStatus,
           detail: asNullableString(event.metadata?.detail) ?? undefined,
-          elapsedSeconds: typeof event.metadata?.elapsed_s === "number" ? event.metadata.elapsed_s : undefined,
-          retryCount: typeof event.metadata?.retry_count === "number" ? event.metadata.retry_count : undefined,
+          elapsedSeconds: typeof event.metadata?.elapsed_s === "number" && Number.isFinite(event.metadata.elapsed_s) ? event.metadata.elapsed_s : undefined,
+          retryCount: typeof event.metadata?.retry_count === "number" && Number.isFinite(event.metadata.retry_count) ? event.metadata.retry_count : undefined,
           updatedAt: Date.now(),
         };
 

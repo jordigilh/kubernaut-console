@@ -522,22 +522,19 @@ describe("WorkflowCards", () => {
 
     it("UT-CONSOLE-503-002: id-bearing ruled-out siblings render with distinct keys and no duplicate-key warnings", () => {
       const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-      // One sibling abstains name: keying the map on ANY other field
-      // would collide here — only the id keys stay distinct.
+      // Identical in every field EXCEPT the id: keying the map on any
+      // other field collides here — only the id keys stay distinct.
       const opts: WorkflowOption[] = [
-        { workflowId: "wf-a", ruledOutReason: "reason a", recommended: false },
-        { workflowId: "wf-b", ruledOutReason: "reason b", recommended: false },
+        { workflowId: "wf-a", ruledOutReason: "reason", recommended: false },
+        { workflowId: "wf-b", ruledOutReason: "reason", recommended: false },
       ];
       const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
       expect(screen.getByTestId("workflow-card-wf-a")).toBeInTheDocument();
       expect(screen.getByTestId("workflow-card-wf-b")).toBeInTheDocument();
       expect(container.textContent).not.toContain("undefined");
-      // Duplicate-key warnings surface through console.error; the
-      // afterEach restore keeps the spy from leaking on a throw.
-      const keyWarnings = spy.mock.calls.filter((c) =>
-        String(c[0]).includes("Encountered two children with the same key"),
-      );
-      expect(keyWarnings).toHaveLength(0);
+      // ANY React error during render fails the cell — the spy exists
+      // to fail, not to swallow; no coupling to warning substrings.
+      expect(spy).not.toHaveBeenCalled();
     });
 
     it("UT-CONSOLE-503-003: ruled-out option with name and ruledOutReason undefined renders without 'undefined' text", () => {
