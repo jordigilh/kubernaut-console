@@ -868,20 +868,17 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // flushes carry the successor drawer's state — while the rekey's
   // successor initialization save still passes the reset values
   // explicitly: the successor never inherits predecessor protection.
-  // #510: the marker seed reads the STORE's persisted gap state — the
-  // carry's own source — not the projected view: a read-side count-trim
-  // keyed loss (restored true over marker-less legacy bytes) is then dirty
-  // at mount and the first save persists it, mirroring the fresh-owner
-  // rule; when stored and restored agree the seed equals the old value and
-  // the omit-carry semantics are unchanged.
-  // The useState initializer runs ONCE — useRef's argument would re-run the
-  // store read (getItem + JSON.parse of the snapshot) on every render; the
-  // ref stays the mutable seed the rotation/clear paths re-base.
-  // `history && restored` (not `history!`): restored is history?.restored
-  // ?? null, so restored truthy already implies history — the conjunction
-  // states that invariant instead of asserting it.
-  const [historyIncompleteSeedInit] = useState(() => history && restored ? history.store.readPersistedGapState().historyIncomplete : false);
-  const historyIncompleteSeedRef = useRef<boolean>(historyIncompleteSeedInit);
+  // #510 (D6): the marker seed reads the restored view's OWN load-time
+  // stored marker (RestoredChatHistory.storedHistoryIncomplete — the
+  // carry's source bytes at load time), not a fresh storage read: a
+  // read-side count-trim keyed loss (projected true over stored false) is
+  // dirty at mount and the first save persists it, mirroring the
+  // fresh-owner rule; when stored and restored agree the seed equals the
+  // old value and the omit-carry semantics are unchanged. Race-free by
+  // construction — a peer write between load and mount cannot make the
+  // seed disagree with the restored view's source (the carry at save time
+  // still reads the fresh bytes and preserves the peer's protection).
+  const historyIncompleteSeedRef = useRef<boolean>(restored?.storedHistoryIncomplete === true);
   // #510 (D4): the checkpoint seed deliberately keeps the PROJECTED view —
   // the read trim never touches the checkpoint, so store and projection
   // cannot diverge for it.

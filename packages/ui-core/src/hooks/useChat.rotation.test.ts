@@ -1121,4 +1121,43 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect(successorRaw.historyIncomplete).toBe(true); // the read-side marker survived the rotation
     expect((successorRaw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
+
+  it("UT-CONSOLE-CHAT-072 (#510 race closure): a peer marker written between load and mount survives this tab's first save — the seed reads the load-time bytes, never a fresh read", async () => {
+    const storage = new MemoryStorage();
+    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keysA) throw new Error("key derivation unavailable in test environment");
+
+    // A marker-less under-cap snapshot: this tab restores with NO marker
+    // (projected and stored both false) — then a PEER saves protection
+    // into the same drawer AFTER this tab's load() but BEFORE its first
+    // render (the setPrepared window). AU-2/AU-3 + CC6.1: the omit-carry
+    // path must preserve the peer's marker; a fresh-read seed would see
+    // true against the restored view's false ref, pass explicit false,
+    // and clear it.
+    storage.setItem(keysA.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: Date.now(),
+      messages: [{ id: "rc-m1", role: "user", text: "peer-shared work", timestamp: 1 }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+    const restored = store.load();
+    expect(restored!.historyIncomplete).toBeUndefined();
+    expect(restored!.storedHistoryIncomplete).toBe(false);
+
+    // The peer's write lands inside the load→mount window.
+    const peerBytes = JSON.parse(String(storage.getItem(keysA.snapshot))) as Record<string, unknown>;
+    peerBytes.historyIncomplete = true;
+    storage.setItem(keysA.snapshot, JSON.stringify(peerBytes));
+
+    const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
+    const { result } = renderHook(() => useScopedChat(integration));
+    await act(async () => {});
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(result.current.historyIncomplete).toBe(false); // this tab's own view is marker-free
+
+    // This tab's mount save OMITTED (ref == seed, both from the load-time
+    // bytes) and the carry preserved the peer's fresh protection.
+    const raw = JSON.parse(String(storage.getItem(keysA.snapshot))) as Record<string, unknown>;
+    expect(raw.historyIncomplete).toBe(true); // the peer's marker survived
+  });
 });

@@ -335,6 +335,16 @@ export interface RestoredChatHistory {
    */
   historyIncomplete?: true;
   /**
+   * #510 (D6): the STORED marker at load time — the pre-OR value the
+   * projection read from the snapshot's own bytes. The hook's dirty-omit
+   * seed uses this instead of a second storage read: the seed is then
+   * race-free by construction (a peer write between load and mount cannot
+   * make the seed disagree with the restored view's own source bytes —
+   * the omit-carry path reads the fresh bytes at save time and preserves
+   * the peer's protection) and costs no render-phase I/O.
+   */
+  storedHistoryIncomplete: boolean;
+  /**
    * The recoverable-gap checkpoint: the earliest time among the tail events
    * the eviction guard's cap WITHHELD (they stay re-fetchable while the
    * read floor does not pass it), or the unbounded sentinel when the gap's
@@ -1715,7 +1725,9 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     // rather than rejecting the snapshot (unlike the stitching stamp, it
     // decides no mode). #510: ORs the read-side count-trim keyed loss
     // (capTrimKeyedLoss above) with the stored marker — the restored view
-    // never claims completeness the trim removed.
+    // never claims completeness the trim removed. The pre-OR stored value
+    // rides alongside for the hook's race-free seed (D6).
+    storedHistoryIncomplete: snapshot.historyIncomplete === true,
     historyIncomplete: snapshot.historyIncomplete === true || capTrimKeyedLoss ? true : undefined,
     cappedGapFloor: typeof snapshot.cappedGapFloor === "string" && (isValidRFC3339Timestamp(snapshot.cappedGapFloor) || snapshot.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED) ? snapshot.cappedGapFloor : undefined,
   };
