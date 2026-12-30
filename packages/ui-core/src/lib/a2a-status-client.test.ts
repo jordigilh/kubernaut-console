@@ -1161,6 +1161,30 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("malformed") }));
   });
 
+  // #509 (ensemble-exit corroborated 4/4+2/4): a well-formed frame for a
+  // DIFFERENT RR never applies to this subscription — the OAS calls rr_id
+  // "The subscribed RemediationRequest id".
+  it("UT-CONSOLE-STATUS-061: a status/update with a foreign rr_id is skipped, never applied", async () => {
+    const onPhaseChange = vi.fn();
+    const onTerminal = vi.fn();
+    const onError = vi.fn();
+    const onClosing = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-OTHER", phase: "Completed", timestamp: "t1", final: true, metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onTerminal, onClosing, onError, maxRetries: 0 });
+
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onTerminal).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    // Continuation proof: the stream kept reading past the foreign frame.
+    expect(onClosing).toHaveBeenCalledWith("done");
+  });
+
   // Absent-or-null params abstention (OCR round 2): `params: null` is the
   // near-miss between UT-048's absent-params skip and UT-056's
   // string-params fatal — it skips, symmetric with the closing lane and

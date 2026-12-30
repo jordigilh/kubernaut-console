@@ -30,16 +30,19 @@
  *    sse-reader.ts is the frame TRANSPORT (it splits frames and JSON-parses
  *    each data line, checking nothing against the frame schemas), and the
  *    runtime enforcement is a2a-status-client.ts's narrowing guards
- *    (asStatusUpdateParams / asStatusClosingParams).
- * 4. Request-id precision (issue #509, pin 51e97aaf; yaml lines
- *    2316-2327): StatusSubscribeRequest.id — and its pre-existing twins
- *    JsonRpcRequest.id / JsonRpcResponse.id — declare the request id as
- *    oneOf[string, integer] with NO upper bound, and the backend echoes
- *    it byte-for-byte as raw bytes; the generated `id?: string | number`
- *    over-states a TS number's reach — JSON numbers parsed as IEEE doubles
- *    lose precision above 2^53. No console code PARSES the echoed id: the
- *    echo rides the HTTP 400 error envelope, and postForSSE never reads a
- *    non-OK body (it returns only {kind, status, statusText}); the
+ *    (asStatusUpdateParams / asStatusClosingParams — params-only scope;
+ *    the envelope's jsonrpc/id members are unchecked, method routing
+ *    discriminates the frame and a stray member has no consumer).
+ * 4. Request-id precision (issue #509, pin 51e97aaf; StatusSubscribeRequest
+ *    at yaml lines 2316-2327, pre-existing twins JsonRpcRequest.id at
+ *    2259-2262 and JsonRpcResponse.id at 2279-2282): the schemas declare
+ *    the request id as oneOf[string, integer] with NO upper bound, and the
+ *    backend echoes it byte-for-byte as raw bytes (an ABSENT id is echoed
+ *    as null); the generated `id?: string | number` over-states a TS
+ *    number's reach — JSON numbers parsed as IEEE doubles lose precision
+ *    above 2^53. No console code PARSES the echoed id: the echo rides the
+ *    HTTP 400 error envelope (JsonRpcResponse), and postForSSE never reads
+ *    a non-OK body (it returns only {kind, status, statusText}); the
  *    client only WRITES string ids. (The in-stream `parsed.error` branch
  *    is a legacy lane the ratified backend never emits — failures are
  *    HTTP-level; the 400 envelope's rr_not_found is therefore surfaced as

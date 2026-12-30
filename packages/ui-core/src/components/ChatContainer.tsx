@@ -44,11 +44,14 @@ import { PhaseIndicator } from "./PhaseIndicator";
 import { WelcomeState } from "./WelcomeState";
 
 // Investigating (not a CRD phase; the backend never emits it) stays mapped
-// because unrecognized-but-string phases still flow through the status lane
-// (UT-CONSOLE-STATUS-021 forward compat) — dropping the key would silently
-// regress any such name to the rawBannerPhase fallback. IT-CONSOLE-BANNER-011
+// because the status lane forwards ANY non-empty string phase
+// (UT-CONSOLE-STATUS-021 forward compat): a forwarded "Investigating" must
+// map explicitly — without the key it resolves to undefined and the banner
+// falls back to the chat-phase composition instead of the investigation
+// banner. Other unknown names fall through by the same composition.
+// IT-CONSOLE-BANNER-015
 // pins this key. Chat-stream metadata.phase does NOT pass through this map
-// (useChat.ts has its own phaseMap).
+// (useChat.ts has its own phaseMap with a ?? "investigation" fallback).
 const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Pending: "investigation", Processing: "investigation", Analyzing: "investigation", Investigating: "investigation",
   AwaitingApproval: "decision", Executing: "remediation", Verifying: "verifying",

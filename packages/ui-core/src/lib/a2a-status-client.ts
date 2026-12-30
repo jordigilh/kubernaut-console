@@ -80,15 +80,12 @@ function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpda
   if (!isRecord(value)) return null;
   const { rr_id, phase, timestamp, final, metadata } = value;
   if (typeof rr_id !== "string" || rr_id.length === 0 || typeof phase !== "string" || typeof timestamp !== "string" || typeof final !== "boolean") return null;
-  // null metadata is the JSON-RPC absent idiom — normalized to absent (the
-  // dispatch site's ?? {} already was); any OTHER non-record metadata is an
-  // envelope failure (skip), never flowed raw to onPhaseChange.
-  // null and other non-record metadata (strings, arrays; the shared
-  // isRecord is array-tolerant) all ABSTAIN to absent — the dispatch
-  // site's ?? {} yields the empty record, so an optional member's
+  // Non-record metadata (null included; the shared isRecord is
+  // array-tolerant, hence the Array.isArray term) ABSTAINS to absent — the
+  // dispatch site's ?? {} yields the empty record, so an optional member's
   // malformation never strands a terminal frame (main's #497 discipline,
   // kept through the merge; supersedes the round-4 skip receipt).
-  const metadataRecord = metadata !== undefined && metadata !== null && isRecord(metadata) && !Array.isArray(metadata) ? metadata : undefined;
+  const metadataRecord = isRecord(metadata) && !Array.isArray(metadata) ? metadata : undefined;
   return { rr_id, phase, timestamp, final, ...(metadataRecord !== undefined ? { metadata: metadataRecord } : {}) };
 }
 
@@ -225,13 +222,18 @@ async function attemptSubscription(
         // final/terminal check — phase:"" with final:true is contradictory
         // server output and is skipped whole.
         if (params.phase.length === 0) return "continue";
+        // #509: the OAS calls rr_id "The subscribed RemediationRequest id" —
+        // a well-formed frame for a DIFFERENT RR is skipped, never applied
+        // to this subscription.
+        if (params.rr_id !== rrId) {
+          console.warn("[a2a] status/update frame carries a foreign rr_id; skipped", params.rr_id);
+          return "continue";
+        }
         const phase = params.phase as RRPhase;
-        // Contract: metadata is untrusted — a non-object (arrays
-        // included; the shared isRecord accepts them) abstains to the
-        // empty record consumers expect.
-        options.onPhaseChange(phase, isRecord(params.metadata) && !Array.isArray(params.metadata) ? params.metadata : {});
+        // metadata is guard-normalized to a record or absent.
+        options.onPhaseChange(phase, params.metadata ?? {});
 
-        if (params.final === true || TERMINAL_PHASES.has(phase)) {
+        if (params.final || TERMINAL_PHASES.has(phase)) {
           options.onTerminal?.(phase);
           return "terminal";
         }

@@ -2010,16 +2010,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           );
         }
         if (event.metadata.phase) {
-          // Investigating is kept for vocabulary parity with ChatContainer's
-          // PHASE_MAP (which has no fallback and needs the key); here it is
-          // redundant — the `?? "investigation"` fallback below maps an
-          // absent key identically. Not a CRD phase; the backend never
-          // emits it.
+          // CRD-vocabulary map; unknown names (and the dropped
+          // Investigating display name, which the backend never emits)
+          // fall through to the ?? "investigation" below.
           const phaseMap: Record<string, ChatMessage["phase"]> = {
             Pending: "investigation",
             Processing: "investigation",
             Analyzing: "investigation",
-            Investigating: "investigation",
             AwaitingApproval: "decision",
             Executing: "remediation",
             Verifying: "verifying",
