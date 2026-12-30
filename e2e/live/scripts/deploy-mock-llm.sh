@@ -353,8 +353,11 @@ ${contributing}
         # submit from the typed fields below with selected_workflow from
         # workflow_id (IT-MOCK-2732-009 pins the payload shape). Without
         # this entry those requests fall to the default registry, whose
-        # workflow targets match no demo-scenarios catalog workflow and the
-        # planner ends "workflow target was not returned by list_workflows".
+        # classified action types and default workflow targets match no
+        # demo-scenarios catalog workflow for these signals (crashloop's
+        # override fixes the ID but not the RestartDeployment
+        # classification) and the planner ends "workflow target was not
+        # returned by list_workflows".
         caller: "ka"
         phase: "workflow_discovery"
         signal_patterns: ["${signal}"]
