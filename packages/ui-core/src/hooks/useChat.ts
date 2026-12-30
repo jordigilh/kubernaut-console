@@ -1751,7 +1751,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
           if (payload.rca) {
             const parsedNamespace = parseRcaNamespace(
-              payload.rca.target || "",
+              payload.rca.target,
               payload.namespace,
               payload.rca.namespace,
             );
@@ -2220,7 +2220,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
           if (parsed.rca) {
             const parsedNamespace = parseRcaNamespace(
-              parsed.rca.target || "",
+              parsed.rca.target,
               parsed.namespace,
               parsed.rca.namespace,
             );
