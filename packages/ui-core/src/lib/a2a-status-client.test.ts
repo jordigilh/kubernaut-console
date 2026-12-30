@@ -868,7 +868,10 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
 
   // Closing-lane narrowing (#509 decision 3): a malformed close is never a
   // trusted reconnect signal — non-boolean reconnect fails narrowing, the
-  // frame is skipped, and no resubscription fires on its account.
+  // frame is skipped, and no resubscription fires on its account. The
+  // clock is advanced so a retryable regression resolves the retry loop
+  // and fails the fetch-count assertion cleanly instead of hanging on a
+  // frozen clock.
   it("UT-CONSOLE-STATUS-053: a status/closing with malformed params is skipped without retrying", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -880,7 +883,9 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     const onClosing = vi.fn();
     const onReconnecting = vi.fn();
 
-    await subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError: vi.fn(), onClosing, onReconnecting, maxRetries: 3 });
+    const promise = subscribeRRStatus("rr-1", { onPhaseChange: vi.fn(), onError: vi.fn(), onClosing, onReconnecting, maxRetries: 3 });
+    await vi.advanceTimersByTimeAsync(8000);
+    await promise;
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(onClosing).toHaveBeenCalledTimes(1);
@@ -927,6 +932,26 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
 
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("malformed") }));
+  });
+
+  // Absent-or-null params abstention (OCR round 2): `params: null` is the
+  // near-miss between UT-048's absent-params skip and UT-056's
+  // string-params fatal — it skips, symmetric with the closing lane and
+  // the pre-#509 truthiness behavior.
+  it("UT-CONSOLE-STATUS-057: a status/update with params:null is skipped, not fatal", async () => {
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: null }),
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, maxRetries: 0 });
+
+    expect(onPhaseChange).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   // #509 work item 1: the builder is typed against the generated

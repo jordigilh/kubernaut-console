@@ -75,8 +75,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // jsonrpc/id members are not checked — method routing already discriminates
 // the frame, and a stray member has no consumer). A frame failing narrowing
 // is skipped (never dispatched, never a trusted reconnect/terminal signal);
-// a present-but-non-record params or a NON-STRING phase stays the #90 (F-12)
-// fatal, checked at the call site before the guard.
+// a present, non-null, non-record params or a NON-STRING phase stays the
+// #90 (F-12) fatal, checked at the call site before the guard; absent or
+// null params abstains, symmetric with the closing lane.
 function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpdateParams"] | null {
   if (!isRecord(value)) return null;
   const { rr_id, phase, timestamp, final, metadata } = value;
@@ -180,10 +181,12 @@ async function attemptSubscription(
         return "complete";
       }
 
-      if (parsed.method === "status/update" && parsed.params !== undefined) {
-        // #90 (F-12): a present-but-non-record params (string, number,
-        // array) or a non-string phase is genuinely malformed server
-        // output and stays fatal. A STRING phase always flows — including
+      if (parsed.method === "status/update" && parsed.params != null) {
+        // #90 (F-12): a present, non-null, non-record params (string,
+        // number, array) or a non-string phase is genuinely malformed
+        // server output and stays fatal. Absent-or-null params skips —
+        // the same abstention as the closing lane, and the pre-#509
+        // behavior for null. A STRING phase always flows — including
         // unrecognized names (UT-CONSOLE-STATUS-021 forward compat) and,
         // per #509, the empty string: the backend passes an unset
         // overallPhase through (no omitempty on the SSE wire type), so
