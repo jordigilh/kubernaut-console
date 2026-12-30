@@ -1617,7 +1617,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // superseded read (both plain false): the caller's notice
         // baselines must absorb THIS dispatch's own ref write (the read
         // landed; nothing superseded it) while still suppressing against a
-        // genuine superseding read.
+        // genuine superseding read. (The card itself needs no strip here:
+        // the missing-token caller reached this branch ONLY because the
+        // dispatch-time cardToken restore found no card token, and the
+        // binding-denial caller strips on every refreshed !== true — the
+        // "unbound" spelling included.)
         delete approvalReviewTokensRef.current[approvalData.name];
         delete approvalTokenRoundUidRef.current[approvalData.name];
         return "unbound" as const;
@@ -2047,15 +2051,16 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // (b): the server-push channel. Keyed on the DISPATCHED marker (by
       // id) while it still belongs to this RAR — its own uid, or the
       // newest same-ref marker's uid when a later marker appeared (a
-      // mint's new uid fails; a read-mint is already channel (a)). When
-      // the dispatched marker was RE-HOMED by the different-RAR rewrite,
-      // (b) carries no signal for THIS RAR (the rewrite was a read — the
-      // other RAR's) and passes, restoring the retained-marker stamping
-      // contract (R5, docs/tests/495 — a decided pass, not an accident:
-      // the re-homed message itself never receives this RAR's resolution,
-      // the ref checks below exclude it); the rewrite-plus-mint-plus-
-      // stale-response interleave is (b)'s named blind spot (the
-      // pre-slice behavior for it).
+      // mint's new uid fails; a read-mint is already channel (a)). The
+      // residual closes ONLY under that condition: when the dispatched
+      // marker no longer owns this RAR — RE-HOMED by the different-RAR
+      // rewrite, DELETED, or markerId itself undefined — (b) carries no
+      // signal for THIS RAR and passes (the name-only degradation): the
+      // re-homed pass is DECIDED (R5, docs/tests/495 — the retained-marker
+      // stamping contract restored, and the re-homed message itself never
+      // receives this RAR's resolution, the ref checks below exclude it);
+      // the rewrite-plus-mint-plus-stale-response interleave is (b)'s
+      // named blind spot (the pre-slice behavior for it).
       const dispatched = markerId === undefined ? undefined : msgs.find((m) => m.id === markerId);
       if (dispatched?.approvalRef?.ref !== rarName) return true;
       const ownerIdx = msgs.findLastIndex((m) => m.approvalRef?.ref === rarName);

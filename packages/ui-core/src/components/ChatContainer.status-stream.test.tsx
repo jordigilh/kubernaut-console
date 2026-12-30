@@ -2790,8 +2790,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       }
       if (toolName === "kubernaut_approve") {
         if (options.holdApproveSuccess) {
+          if (options.approveError || options.onApproveError) {
+            throw new Error("holdApproveSuccess conflicts with approveError/onApproveError — the harness cannot hold an approve it is also configured to fail");
+          }
           if (readSeq === 1 && !resolveRound1) return new Promise((resolve) => { resolveRound1 = resolve; });
-          return Promise.resolve({ result: { status: "approved" } });
+          throw new Error(`kubernaut_approve dispatched in an unexpected state (readSeq=${readSeq}, ${resolveRound1 ? "a held approve already exists" : "the held approve was already released"}) — the harness flow broke before this point`);
         }
         if (!options.approveError) throw new Error("Approve clicked without approveError configured — the flow-broken fallback would synthesize a -1 'unknown outcome' the cell can't observe");
         options.onApproveError?.();
