@@ -6,7 +6,7 @@ import { callMcpTool, isBodyQuotingMcpError, isFollowupBlockingRejection, isPerm
 import { isReviewBindingDenial } from "../lib/approval-live";
 import { liveRarApprovalRef } from "../lib/approval-ref";
 import { asNullableString } from "../lib/wire-string";
-import { parseApprovalToolResult, toApprovalRequest } from "../lib/approval-request-dto";
+import { parseApprovalToolResult, toApprovalRequest, hasLiveDtoName } from "../lib/approval-request-dto";
 import { isWorkflowResolved, markWorkflowResolved } from "../lib/session-state";
 import { DEFAULT_SHOW_RAW_THINKING } from "../lib/preferences";
 import { createPageChatSession, type PageChatSession } from "../lib/page-chat-session";
@@ -1619,18 +1619,15 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // fabricate a DEFAULT-STUB card from it (name fallback, standing
       // deadline) — a fabricated card must never replace the operator's
       // card, clear the access/denial notices, or reach the marker stamp
-      // as if it were live state. Keyed on the DTO's identity field: the
-      // backend ALWAYS emits `name` (non-omitempty), so a payload with no
-      // name at any mapped level (top-level, metadata, spec) is not live
-      // data — near-miss shapes like {foo: 1} or {spec: {}} are caught
-      // too. The refresh returns plain false (nothing landed; the
-      // caller's baseline and the could-not-be-read banner are the
-      // accurate outcome). The status path's stub RENDER is the
-      // pre-existing fails-closed contract, out of this change's scope.
-      const meta = typeof parsed.metadata === "object" && parsed.metadata !== null ? parsed.metadata as Record<string, unknown> : null;
-      const spec = typeof parsed.spec === "object" && parsed.spec !== null ? parsed.spec as Record<string, unknown> : null;
-      const parsedName = asNullableString(parsed.name) ?? asNullableString(meta?.name) ?? asNullableString(spec?.name);
-      if (parsedName === null) return false;
+      // as if it were live state. Keyed on the DTO's identity field via
+      // the shared hasLiveDtoName (the mapper's own resolution levels —
+      // near-misses like {foo: 1} or {spec: {}} are caught too). The
+      // refresh returns plain false (nothing landed; the caller's
+      // baseline and the could-not-be-read banner are the accurate
+      // outcome). The status path's stub RENDER is the pre-existing
+      // fails-closed contract (pinned by its own cell), out of this
+      // change's scope.
+      if (!hasLiveDtoName(parsed)) return false;
       const approvalData = toApprovalRequest(parsed, rarName);
       // R3: the refresh is a read landing too — it learned the round
       // identity and supersedes a pre-existing resolution REGARDLESS of

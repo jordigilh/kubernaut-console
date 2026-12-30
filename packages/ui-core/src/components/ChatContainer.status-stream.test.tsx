@@ -2807,14 +2807,21 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (toolName === "kubernaut_approve") {
         if (options.holdApproveSuccess) {
           if (options.approveError || options.onApproveError) {
-            throw new Error("holdApproveSuccess conflicts with approveError/onApproveError — the harness cannot hold an approve it is also configured to fail");
+            // Route through the fault registry: the component swallows
+            // tool-path rejections, so a bare throw would fail silently —
+            // the afterEach rethrow makes the misconfiguration loud.
+            const fault = new Error("holdApproveSuccess conflicts with approveError/onApproveError — the harness cannot hold an approve it is also configured to fail");
+            heldFaultRegistry.push(fault);
+            return Promise.resolve({ error: { code: -1, message: fault.message } });
           }
           // Keyed on the APPROVE counter, not the read counter (the two
           // diverge in the tokenless cells, where a click drives reads
           // without an approve dispatch).
           approveSeq += 1;
           if (approveSeq === 1) return new Promise((resolve) => { resolveRound1 = resolve; });
-          throw new Error(`kubernaut_approve dispatched in an unexpected state (approveSeq=${approveSeq}, ${resolveRound1 ? "a held approve already exists" : "the held approve was already released"}) — the harness flow broke before this point`);
+          const fault = new Error(`kubernaut_approve dispatched in an unexpected state (approveSeq=${approveSeq}) — the harness flow broke before this point`);
+          heldFaultRegistry.push(fault);
+          return Promise.resolve({ error: { code: -1, message: fault.message } });
         }
         if (!options.approveError) throw new Error("Approve clicked without approveError configured — the flow-broken fallback would synthesize a -1 'unknown outcome' the cell can't observe");
         options.onApproveError?.();
@@ -3596,6 +3603,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await act(async () => { await drainMicrotasks(8); });
     await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request was re-read but carried no binding/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    // The tokenless click dispatched ZERO approves (the missing-binding
+    // branch sends nothing).
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(0);
 
     // The STALE round's resolution abstains against the stamped uid-2 —
     // the tokenless stamp is the only thing that could have re-keyed the

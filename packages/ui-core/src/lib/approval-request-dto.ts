@@ -133,6 +133,20 @@ function asPolicyEvaluation(value: unknown): ApprovalRequest["policyEvaluation"]
   };
 }
 
+/**
+ * Whether a parsed kubernaut_get_approval_request payload carries the
+ * DTO's identity field at any mapped level. The backend ALWAYS emits
+ * `name` (non-omitempty), so a payload without one is not live data — a
+ * caller can refuse to fabricate a card from it. Owns the SAME
+ * resolution levels toApprovalRequest maps (metadata, then data =
+ * spec ?? parsed), so the guard and the mapper cannot diverge.
+ */
+export function hasLiveDtoName(parsed: Record<string, unknown>): boolean {
+  const meta = asRecordOrNull(parsed.metadata);
+  const data = asRecordOrNull(parsed.spec) ?? parsed;
+  return asNullableString(meta?.name) !== null || asNullableString(data.name) !== null;
+}
+
 /** Extracts the JSON payload of a kubernaut_get_approval_request tool result. */
 export function parseApprovalToolResult(result: unknown): Record<string, unknown> {
   // A success-shaped response may still carry no payload — or a payload that
@@ -202,14 +216,16 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
     // The round-identity fields (reviewToken, decidedBy, rarUid) read the
     // DTO's canonical wire spelling ONLY (the backend DTO's json tags) —
     // one key per value per the owner's naming directive (see the
-    // boundary note above). The SSE artifact
+    // boundary note above; the live-adapter sibling
+    // approval-live.ts/projectionFromDto maps the same backend tool DTO
+    // with its own read — a separate boundary). The SSE artifact
     // family is a DIFFERENT wire with its own spelling: its camelCase
     // rarUid is read by the text-payload mappers (useChat) per the backend
     // event contract, and the resolution's decidedBy rides the parsed
     // payload — the two producers spell the same logical fields
     // differently, and each boundary maps its own producer's spelling.
-    // The `decision` field is single-spelling too (snake-family only, by
-    // its original contract). The other mapped fields above keep their
+    // The `decision` field is single-key (no snake/camel pair exists —
+    // unlike the trio, nothing was collapsed there). The other mapped fields above keep their
     // standing camel/snake fallbacks.
     // Normalized to camelCase HERE, the single boundary.
     reviewToken: asNullableString(data.review_token) ?? undefined,

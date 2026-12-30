@@ -191,11 +191,18 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(emptySnake.reviewToken).toBeUndefined();
     expect(emptySnake.decidedBy).toBeUndefined();
     // The spec-nesting boundary applies to the whole trio (data = spec ??
-    // parsed — the mapper routes every field through it).
+    // parsed — the mapper routes every field through it). PRECEDENCE: a
+    // payload carrying BOTH a spec record and top-level fields reads ONLY
+    // the spec-nested spelling (spec wins the routing wholesale).
     const specNested = toApprovalRequest({ spec: { review_token: "tok-spec", decided_by: "spec@acme.com", rar_uid: "uid-spec" } }, "rar-1");
     expect(specNested.reviewToken).toBe("tok-spec");
     expect(specNested.decidedBy).toBe("spec@acme.com");
     expect(specNested.rarUid).toBe("uid-spec");
+    const specWins = toApprovalRequest({ rar_uid: "top-level", review_token: "tok-top", spec: { rar_uid: "uid-spec" } }, "rar-1");
+    expect(specWins.rarUid).toBe("uid-spec");
+    expect(specWins.reviewToken).toBeUndefined();
+    const specNoField = toApprovalRequest({ rar_uid: "top-level", spec: { reason: "spec only" } }, "rar-1");
+    expect(specNoField.rarUid).toBeUndefined();
   });
 
   it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-finite or non-number confidence takes the 0 default; a non-string, empty, or unparseable requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {
