@@ -591,3 +591,140 @@ describe("useChat stream-event residual arms (#199)", () => {
     expect(onPeerKept).not.toHaveBeenCalled();
   });
 });
+
+// Contract: malformed rr_update/decision metadata abstains — typed
+// ChatMessage fields only ever carry validated strings (ASVS V5.1).
+describe("useChat stream-event untrusted-metadata casts (#497)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("UT-CONSOLE-497-003: rr_update metadata with truthy non-string fields abstains instead of stamping typed fields", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497",
+        phase: { bad: 1 }, alert_name: { bad: 1 }, namespace: { bad: 1 },
+        cluster_id: { bad: 1 }, kind: { bad: 1 }, target: { bad: 1 },
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.rrId).toBe("rr-497");
+    expect(agent?.alertName).toBeUndefined();
+    expect(agent?.namespace).toBeUndefined();
+    expect(agent?.clusterId).toBeUndefined();
+    expect(agent?.resource).toBeUndefined();
+    // A non-string phase is not a phase-map key: the standing default maps.
+    expect(agent?.phase).toBe("investigation");
+  });
+
+  it("UT-CONSOLE-497-003b: a Verifying rr_update with a truthy non-string started_at (number) stamps no verification start", async () => {
+    // Discriminating vs the pre-fix blind cast: `new Date(1750000000000)`
+    // parsed the NUMBER into a valid epoch stamp; the abstain spelling
+    // leaves verifyingStartedAt undefined for the same wire value.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497b", phase: "Verifying", started_at: 1750000000000,
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.phase).toBe("verifying");
+    expect(agent?.verifyingStartedAt).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-497-003c: valid rr_update metadata strings pass through verbatim", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497c", phase: "Investigating",
+        alert_name: "KubePodCrashLooping", namespace: "demo",
+        cluster_id: "cluster-1", kind: "Deployment", target: "Deployment/api",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.alertName).toBe("KubePodCrashLooping");
+    expect(agent?.namespace).toBe("demo");
+    expect(agent?.clusterId).toBe("cluster-1");
+    expect(agent?.resource).toBe("Deployment/api");
+    expect(agent?.phase).toBe("investigation");
+  });
+
+  it("UT-CONSOLE-497-003d: a near-miss phase string resolving to an inherited property maps to the investigation default, never a non-phase", async () => {
+    // "toString" resolves to Object.prototype.toString on a plain-object
+    // phase map — the own-property guard keeps the typed field clean.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497d", phase: "toString",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(lastAgent(result)?.phase).toBe("investigation");
+  });
+
+  it("UT-CONSOLE-497-003e: empty-string rr_update fields abstain like non-strings (the boundary)", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497e", phase: "Investigating",
+        alert_name: "", namespace: "", cluster_id: "", kind: "", target: "",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.alertName).toBeUndefined();
+    expect(agent?.namespace).toBeUndefined();
+    expect(agent?.clusterId).toBeUndefined();
+    expect(agent?.resource).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-497-003f: a slash-free target with a truthy non-string kind renders the target unprefixed", async () => {
+    // "Pod/my-pod" would short-circuit formatResourceDisplay before kind is
+    // consulted — the slash-free target makes the kind-abstain DISCRIMINATE:
+    // a blind-cast kind would prefix "[object Object]/my-pod".
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-497f", phase: "Investigating",
+        kind: { bad: 1 }, target: "my-pod",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(lastAgent(result)?.resource).toBe("my-pod");
+  });
+
+  it("UT-CONSOLE-497-004: a decision event with a non-string cluster_id abstains the typed field", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision", cluster_id: { bad: 1 } },
+        JSON.stringify({ rca: { severity: "high", confidence: 0.72, target: "", causal_chain: [] } }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.currentPhase).toBe("decision");
+    expect(lastAgent(result)?.clusterId).toBeUndefined();
+  });
+});

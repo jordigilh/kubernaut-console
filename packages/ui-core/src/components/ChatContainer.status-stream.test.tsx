@@ -8,7 +8,7 @@
  * pair; the standalone ChatContainer entry and its tab-global sessionStorage
  * persistence were removed.
  */
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import { buildStreamRequest } from "../lib/a2a-client";
 import { ChatPresenter, PageLifetimeChatOwnerProvider } from "./ChatContainer";
 import { parseApprovalToolResult } from "../lib/approval-request-dto";
@@ -6054,5 +6054,166 @@ describe("parseApprovalToolResult", () => {
   it("returns the raw object when no content array is present", () => {
     const payload = { spec: { review_token: "v1:" + "cd".repeat(32) } };
     expect(parseApprovalToolResult(payload)).toEqual(payload);
+  });
+});
+
+// Contract: malformed statusMetadata must abstain — never a rendered
+// coercion, never a crash (ASVS V5.1).
+describe("Chat presentation — statusMetadata wire strings (#497)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    _resetSession();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockStreamA2A.mockReset();
+    mockSubscribeStatus.mockReset();
+    mockCallMcpTool.mockReset().mockResolvedValue({ error: { code: -1, message: "mock" } });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function emitBareRRFromChatStream(opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) {
+    const { onEvent, onComplete } = opts;
+    onEvent?.({
+      kind: "status-update",
+      taskId: "t1",
+      contextId: "ctx-1",
+      status: { state: "working", message: { role: "agent", parts: [{ kind: "text", text: "Investigating..." }] } },
+      metadata: { type: "rr_update", rr_id: "rr-test-001", phase: "Investigating" },
+    });
+    onComplete?.();
+  }
+
+  function wireBareRRViaChatStream() {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitBareRRFromChatStream(opts);
+    });
+  }
+
+  function sendAndSettle(input: HTMLElement) {
+    return act(async () => {
+      fireEvent.change(input, { target: { value: "Fix the StatefulSet kv-store in demo" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+  }
+
+  it("UT-CONSOLE-497-001: truthy non-string statusMetadata fields abstain from the investigation-context bar", async () => {
+    wireBareRRViaChatStream();
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {
+        alert_name: { bad: 1 }, namespace: { bad: 1 },
+        target: { bad: 1 }, cluster_id: { bad: 1 },
+      });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    const bar = await screen.findByTestId("investigation-context");
+    // Positive control: the bar itself renders with the rrId field — the
+    // abstain assertions below prove the malformed fields dropped, not
+    // that the whole bar failed to render.
+    expect(bar).toHaveTextContent("Remediation ID");
+    expect(bar.textContent).not.toContain("[object Object]");
+    expect(bar.textContent).not.toContain("Alert");
+    expect(bar.textContent).not.toContain("Namespace");
+    expect(bar.textContent).not.toContain("Resource");
+    expect(bar.textContent).not.toContain("Cluster");
+  });
+
+  it("UT-CONSOLE-497-001b: empty-string primary spellings abstain — the fallback spelling renders (the discriminating boundary)", async () => {
+    // Discriminating probe (closed-form): a typeof-only validator returns
+    // "" for the primary spelling — "" is NOT nullish, so the ?? chain
+    // STOPS there and the falsy render guard hides the field; the true
+    // abstain convention converts "" to null and falls THROUGH to the
+    // fallback spelling, which renders. Only the real convention passes.
+    wireBareRRViaChatStream();
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {
+        alert_name: "", signal_name: "HighMemoryUsage",
+        namespace: "", target_namespace: "staging",
+        target: "", resource: "Deployment/api",
+        cluster_id: "",
+      });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    const bar = await screen.findByTestId("investigation-context");
+    expect(bar).toHaveTextContent("HighMemoryUsage");
+    expect(bar).toHaveTextContent("staging");
+    expect(bar).toHaveTextContent("Deployment/api");
+    // cluster_id has no fallback slot: the empty primary abstains to nothing.
+    expect(bar.textContent).not.toContain("Cluster");
+  });
+
+  it("UT-CONSOLE-497-007: valid statusMetadata strings render the investigation-context bar fields verbatim", async () => {
+    wireBareRRViaChatStream();
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {
+        alert_name: "KubePodCrashLooping", namespace: "demo",
+        target: "Pod/my-pod", cluster_id: "cluster-1",
+      });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    const bar = await screen.findByTestId("investigation-context");
+    expect(bar).toHaveTextContent("KubePodCrashLooping");
+    expect(bar).toHaveTextContent("demo");
+    expect(bar).toHaveTextContent("Pod/my-pod");
+    expect(bar).toHaveTextContent("cluster-1");
+  });
+
+  it("UT-CONSOLE-497-007b: the secondary fallback branches render when only the alternate spellings are present", async () => {
+    wireBareRRViaChatStream();
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Investigating", {
+        signal_name: "HighMemoryUsage", target_namespace: "staging", resource: "Deployment/api",
+      });
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    const bar = await screen.findByTestId("investigation-context");
+    // signal_name / target_namespace / resource are the fallback slots of
+    // the alert/namespace/resource chains — exercised here, not just the
+    // primary spellings of 007.
+    expect(bar).toHaveTextContent("HighMemoryUsage");
+    expect(bar).toHaveTextContent("staging");
+    expect(bar).toHaveTextContent("Deployment/api");
+  });
+
+  it("UT-CONSOLE-497-008: a near-miss wire phase ('toString') maps to nothing on the banner — the inherited-value hazard stays closed", async () => {
+    // PHASE_MAP is a plain object; without the own-property guard a
+    // "toString" phase resolves to Object.prototype.toString (a truthy
+    // function) and stamps a non-phase into the typed phase state.
+    wireBareRRViaChatStream();
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("toString", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await sendAndSettle(input);
+
+    // The banner/phase-indicator keeps the chat-stream phase — scoped to
+    // the indicator so the agent message's "Investigating..." text cannot
+    // satisfy the assertion, and no coerced artifact appears.
+    const indicator = await within(screen.getByTestId("phase-indicator")).findByText(/Investigating/);
+    expect(indicator).toBeInTheDocument();
+    expect(screen.getByTestId("phase-indicator").textContent).not.toContain("[object");
   });
 });

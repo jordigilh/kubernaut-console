@@ -175,4 +175,101 @@ describe("PhaseIndicator", () => {
     const indicator = screen.getByTestId("phase-indicator");
     expect(indicator).toHaveAttribute("aria-live", "polite");
   });
+
+  // Contract: a truthy non-string or empty-string EA field abstains —
+  // the elapsed fallback renders, never a coerced label.
+  it("UT-CONSOLE-497-006: verifying metadata with truthy non-string EA fields falls back to the elapsed timer", () => {
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: { bad: 1 },
+          stabilization_deadline: { bad: 1 },
+          started_at: { bad: 1 },
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    const sub = screen.getByTestId("phase-substatus");
+    expect(sub).toHaveTextContent("2s");
+    expect(sub.textContent).not.toContain("[object Object]");
+  });
+
+  it("UT-CONSOLE-497-006b: a valid ea_phase with non-string deadline and started_at renders the elapsed fallback", () => {
+    // The abstained deadline skips the parse path entirely — the fallback
+    // is the elapsed string, never a coerced "[object Object]".
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: "Stabilizing",
+          stabilization_deadline: { bad: 1 },
+          started_at: { bad: 1 },
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByTestId("phase-substatus")).toHaveTextContent("Stabilizing · 2s");
+  });
+
+  it("UT-CONSOLE-497-006c: a valid deadline with a non-string started_at keeps the elapsed fallback (the normalized parse path)", () => {
+    // With a valid deadline the parse path RUNS: the abstained started_at
+    // cannot produce a start instant, so the window total stays undefined
+    // and the fallback renders — never NaN.
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: "Stabilizing",
+          stabilization_deadline: new Date(Date.now() + 90000).toISOString(),
+          started_at: { bad: 1 },
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByTestId("phase-substatus")).toHaveTextContent("Stabilizing · 2s");
+    expect(screen.getByTestId("phase-substatus").textContent).not.toContain("NaN");
+  });
+
+  it("UT-CONSOLE-497-006d: empty-string EA fields abstain — the elapsed fallback renders (the boundary)", () => {
+    // asNullableString abstains "" exactly like a truthy non-string; the
+    // old cast treated a truthy non-empty string as present, so the empty
+    // string is the near-miss shape this pins.
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{ ea_phase: "", stabilization_deadline: "", started_at: "" }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    const sub = screen.getByTestId("phase-substatus");
+    expect(sub).toHaveTextContent("2s");
+    expect(sub.textContent).not.toContain("Stabilizing");
+  });
+
+  it("UT-CONSOLE-497-006e: numeric deadline/started_at abstain — the elapsed-only form, never the windowed form", () => {
+    // Discriminating vs the old blind cast: with a POSITIVE numeric
+    // window (start 1749999990000, deadline 1750000000000), the old code
+    // parsed both numbers into a windowed total and rendered
+    // 'Stabilizing · elapsed / total'; the abstain renders elapsed-only.
+    render(
+      <PhaseIndicator
+        phase="verifying"
+        isActive={true}
+        phaseMetadata={{
+          ea_phase: "Stabilizing",
+          stabilization_deadline: 1750000000000,
+          started_at: 1749999990000,
+        }}
+      />
+    );
+    act(() => { vi.advanceTimersByTime(2000); });
+    const sub = screen.getByTestId("phase-substatus");
+    expect(sub).toHaveTextContent("Stabilizing · 2s");
+    expect(sub.textContent).not.toMatch(/\/\s*\d/);
+  });
 });

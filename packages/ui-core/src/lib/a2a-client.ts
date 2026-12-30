@@ -3,6 +3,7 @@ import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isRecord } from "./type-guards";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
+import { WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
 
 // kubernaut-console#90 (F-12): every SSE frame was treated as a valid
 // JsonRpcResponse via a bare type assertion. A frame that is valid JSON but
@@ -203,17 +204,17 @@ async function attemptStream(
       }
       const rpc = parsed;
       if (rpc.error) {
-        const msg = rpc.error.message || "";
-        const data = (rpc.error as Record<string, unknown>).data as Record<string, unknown> | undefined;
-        const detail = (data?.error as string) || "";
+        // Contract: the error frame is untrusted — normalizeWireError
+        // abstains message/code/detail; this arm layers the probes.
+        const { message: msg, detail } = normalizeWireError(rpc.error);
         if (isAuthenticationRejectionMessage(`${msg} ${detail}`)) {
           return handleAuthenticationRejection(options, msg || detail || "Authentication required");
         }
-        const isTransient = /execution.*in progress|task.*in progress/i.test(msg + detail);
+        const isTransient = /execution.*in progress|task.*in progress/i.test(`${msg} ${detail}`);
         if (isTransient) {
           return "retryable";
         }
-        options.onError(new Error(rpc.error.message));
+        options.onError(new Error(msg || WIRE_ERROR_FALLBACK));
         return "fatal";
       }
       if (rpc.result) {
