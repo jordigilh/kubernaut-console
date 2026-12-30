@@ -1074,7 +1074,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     return { storage, keys, store, restored: restored! };
   }
 
-  it("UT-CONSOLE-CHAT-070 (#510): a read-side count-trim keyed loss persists through the first save after mount — the seed reads the store's gap state, not the projected view", async () => {
+  it("UT-CONSOLE-CHAT-070 (#510): a read-side count-trim keyed loss persists through the first save after mount — the seed reads the load-time stored marker, not the projected view", async () => {
     const { storage, keys, store, restored } = await seedLegacyLossSnapshot("rd");
     const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
@@ -1085,7 +1085,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect(result.current.historyIncomplete).toBe(true); // the live mount renders the note
 
     // The mount's persist save: the ref (restored true) is dirty against the
-    // seed (the store's marker-less gap state — the carry's own source), so
+    // seed (the load-time stored marker — the legacy bytes carry none), so
     // the save passes explicit true and the marker PERSISTS instead of being
     // carried away from the marker-less legacy bytes.
     const raw = readRaw(storage, keys.snapshot);
