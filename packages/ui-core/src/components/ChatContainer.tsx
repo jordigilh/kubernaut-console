@@ -60,6 +60,15 @@ const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
 // the same-uid ADOPTION case (a uid-carrying resolution that proved its
 // own round against a uid-LESS marker). Returns null for no-change (the
 // callers keep prev, allocation-free).
+// SPELLING INVARIANT: the owner lookup is EXACT-REF by design — both
+// landing sites' owner branches are (the status path's
+// findApprovalMessageIndex name path is exact-ref too; its rrId path
+// converges onto a possibly-different RAR's message, which is the CR#6
+// rewrite branch, never the owner branch). Live writers always stamp the
+// server's canonical spelling (the DTO/SSE name), so a bare/qualified
+// pair only arises for restored/legacy markers — which are uid-less by
+// design and degrade to the name-only fallback everywhere; neither site
+// treats them as this RAR's owner.
 function reKeyOwnerMarker(msgs: ChatMessage[], rarName: string, dtoUid: string | undefined): ChatMessage[] | null {
   if (dtoUid === undefined) return null;
   const ownerIdx = msgs.findLastIndex((m) => m.approvalRef?.ref === rarName);
@@ -1785,10 +1794,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // already state the cause — the banner must not instruct the
           // operator to re-read a request the server just refused.
           setError("No decision was sent: your access to this approval request was denied. The decision controls have been removed.");
+        } else if (refreshed === true) {
+          setError("No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again.");
+        } else if (refreshed === "unbound") {
+          setError("No decision was sent: the reviewed-content binding for this approval request was re-read but carried no binding. Re-read the request before deciding.");
         } else {
-          setError(refreshed === true
-            ? "No decision was sent: the reviewed-content binding for this approval request was not in hand. The request was re-read; review the current card and decide again."
-            : "No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
+          setError("No decision was sent: the reviewed-content binding for this approval request could not be read. Re-read the request before deciding.");
         }
         // Nothing was sent — the card must stay decidable.
         return false;
@@ -1904,10 +1915,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
             // strip state the cause; the banner must not instruct a re-read
             // the server just refused.
             setError("No decision was recorded: your access to this approval request was denied. The decision controls have been removed.");
+          } else if (refreshed === true) {
+            setError("No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again.");
+          } else if (refreshed === "unbound") {
+            setError("No decision was recorded: the reviewed content changed since this request was read, and the re-read carried no reviewed-content binding. Re-read it before deciding again.");
           } else {
-            setError(refreshed === true
-              ? "No decision was recorded: the reviewed content changed since this request was read. It has been re-read; review the current card and decide again."
-              : "No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
+            setError("No decision was recorded: the reviewed content changed since this request was read, and the request could not be re-read. Re-read it before deciding again.");
           }
           // Definitive denial: nothing was recorded — stay decidable.
           return false;
@@ -2037,9 +2050,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // mint's new uid fails; a read-mint is already channel (a)). When
       // the dispatched marker was RE-HOMED by the different-RAR rewrite,
       // (b) carries no signal for THIS RAR (the rewrite was a read — the
-      // other RAR's) and passes, restoring the retained-marker contract;
-      // the rewrite-plus-mint-plus-stale-response interleave is (b)'s
-      // named blind spot (the pre-slice behavior for it).
+      // other RAR's) and passes, restoring the retained-marker stamping
+      // contract (R5, docs/tests/495 — a decided pass, not an accident:
+      // the re-homed message itself never receives this RAR's resolution,
+      // the ref checks below exclude it); the rewrite-plus-mint-plus-
+      // stale-response interleave is (b)'s named blind spot (the
+      // pre-slice behavior for it).
       const dispatched = markerId === undefined ? undefined : msgs.find((m) => m.id === markerId);
       if (dispatched?.approvalRef?.ref !== rarName) return true;
       const ownerIdx = msgs.findLastIndex((m) => m.approvalRef?.ref === rarName);

@@ -1990,7 +1990,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(0);
     await waitFor(() => {
-      expect(screen.getByText(/reviewed-content binding for this approval request could not be read/i)).toBeInTheDocument();
+      expect(screen.getByText(/reviewed-content binding for this approval request was re-read but carried no binding/i)).toBeInTheDocument();
     });
     expect(unhandled).not.toHaveBeenCalled();
     process.off("unhandledRejection", unhandled);
@@ -3486,7 +3486,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // render that would surface the banner — a synchronous absence check
     // there passes vacuously.
     await act(async () => { await drainMicrotasks(8); });
-    await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request could not be read/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request was re-read but carried no binding/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
 
     // The STALE round's resolution abstains against the stamped uid-2 —

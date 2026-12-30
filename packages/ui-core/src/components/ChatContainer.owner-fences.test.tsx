@@ -1199,15 +1199,15 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
     await waitFor(() => expect(screen.getByText("Approval Required")).toBeInTheDocument());
 
     // First decision: refused — no review_token in hand, nothing sent. The
-    // always-tokenless mock can only take the refreshed=false arm, so pin
-    // THAT banner (not the looser /No decision was sent/i) plus the click
-    // having driven a fresh binding read.
+    // always-tokenless mock's refresh LANDS without a binding (the
+    // "unbound" arm), so pin THAT banner (not the looser /No decision was
+    // sent/i) plus the click having driven a fresh binding read.
     const readsBeforeClick = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
     });
-    await waitFor(() => expect(screen.getByText(/could not be read\. Re-read the request before deciding/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/was re-read but carried no binding\. Re-read the request before deciding/i)).toBeInTheDocument());
     expect(approveCalls).toHaveLength(0);
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length).toBeGreaterThan(readsBeforeClick);
 
