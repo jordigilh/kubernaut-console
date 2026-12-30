@@ -537,8 +537,10 @@ export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try agai
 // abstains to "" — every text-part join in this file shares this one
 // spelling so the sites cannot drift.
 function textPartsToString(parts: { kind: string; text?: unknown }[] | undefined): string {
+  // A null/non-record part element abstains (the item-shape class) —
+  // the kind dereference must not throw.
   return (parts ?? [])
-    .filter((p) => p.kind === "text")
+    .filter((p) => isRecord(p) && p.kind === "text")
     .map((p) => asNullableString(p.text) ?? "")
     .join("");
 }
