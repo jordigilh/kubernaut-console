@@ -151,9 +151,9 @@ function toWorkflowOption(o: unknown): WorkflowOption | undefined {
 
 // Shared RCAData construction for the artifact and decision ingestion
 // paths (the toWorkflowOption precedent): the stamp fields normalize
-// once so the two branches cannot drift; severity/confidence stay raw
-// behind the plausibility design (the DD's receipted residual), and
-// the counter fields keep their standing ?? 0 spellings.
+// once so the two branches cannot drift; severity/confidence pass
+// through unvalidated by design (the plausibility gate owns that
+// surface), and the counter fields keep their standing ?? 0 spellings.
 function toRcaData(
   raw: {
     severity: string;

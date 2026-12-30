@@ -522,13 +522,15 @@ describe("WorkflowCards", () => {
 
     it("UT-CONSOLE-503-002: id-bearing ruled-out siblings render with distinct keys and no duplicate-key warnings", () => {
       const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+      // One sibling abstains name: keying the map on ANY other field
+      // would collide here — only the id keys stay distinct.
       const opts: WorkflowOption[] = [
-        { workflowId: "wf-a", name: "ruled-a", ruledOutReason: "reason a", recommended: false },
-        { workflowId: "wf-b", name: "ruled-b", ruledOutReason: "reason b", recommended: false },
+        { workflowId: "wf-a", ruledOutReason: "reason a", recommended: false },
+        { workflowId: "wf-b", ruledOutReason: "reason b", recommended: false },
       ];
       const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
-      expect(screen.getByText("ruled-a")).toBeInTheDocument();
-      expect(screen.getByText("ruled-b")).toBeInTheDocument();
+      expect(screen.getByTestId("workflow-card-wf-a")).toBeInTheDocument();
+      expect(screen.getByTestId("workflow-card-wf-b")).toBeInTheDocument();
       expect(container.textContent).not.toContain("undefined");
       // Duplicate-key warnings surface through console.error; the
       // afterEach restore keeps the spy from leaking on a throw.

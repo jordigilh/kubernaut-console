@@ -372,7 +372,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                           type="button"
                           className="kn-btn kn-btn--warning kn-btn--block"
                           onClick={() => {
-                            if (selectBlockedRef.current || !confirmingId) return;
+                            if (selectBlockedRef.current) return;
                             setRuledOutCountdown(null);
                             setExecuted(true);
                             onExecuteRef.current?.(confirmingId);
