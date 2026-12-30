@@ -1,8 +1,9 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeAll, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { makeChipAuth } from "./banner-chip-test-support";
+import { deriveChatHistoryScopeKeys, isSessionFenceKey, sweepScopedChatHistory } from "../lib/chat-history-store";
 import { AuthContext, type AuthContextValue } from "../providers/auth";
 import { ConfigContext } from "../providers/config";
 
@@ -85,8 +86,107 @@ describe("Chat presentation authentication control", () => {
     expect(click.defaultPrevented).toBe(true);
     expect(screen.getByText(/unable to clear conversation history from this browser/i)).toBeInTheDocument();
   });
-  it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
-    const { container } = render(
+  // #505: the kept draft's successor persist must not survive sign-out. The
+  // rekey's successor save fires from the resolved key-derivation promise —
+  // AFTER handleSignOut returns, after both sweeps — and no per-key tombstone
+  // can cover a key that did not exist at sweep time. Only the session
+  // sentinel at the owner's drawerPrefix can refuse it, and the two arms
+  // below are exactly the ones where no other sentinel lands.
+  const drawerKeysUnderOutgoingPrefix = async (scope: { source: string; principal: string; session: string }): Promise<string[]> => {
+    const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+    const prefix = scopeKeys!.drawerPrefix;
+    const drawers: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)!;
+      // 3-segment drawer keys only: the 2-segment session-fence sentinel
+      // lives at prefix-minus-colon and matches a naive prefix test.
+      if (key.startsWith(prefix) && !isSessionFenceKey(key)) drawers.push(`${key} => ${localStorage.getItem(key)}`);
+    }
+    return drawers;
+  };
+  const typeKeptDraft = async (): Promise<void> => {
+    const textarea = (await screen.findByLabelText("Type your message")) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "secret-kept-draft" } });
+  };
+  it("IT-CONSOLE-AUTH-007 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when the invalidation's own cleanup failed (blocked arm)", async () => {
+    // The #403 receipted quota-cliff arm: invalidate returns false — its
+    // sweep and sentinel never land. Pre-fix (RED), the async rekey save and
+    // the pagehide flush wrote {"messages":[],"draft":"secret-kept-draft"}
+    // under the un-tombstoned successor key (probe receipt, DD §1).
+    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505a" };
+    const invalidate = vi.fn(() => false);
+    render(
+      <AuthContext.Provider value={{ ...makeChipAuth(), lifecycle: { generation: 1, isCurrent: () => true, invalidate, observeBackendIncarnation: vi.fn() } }}>
+        <ScopedChatOwnerProvider scope={scope}>
+          <ChatPresenter />
+          <GlobalIdentityChip />
+        </ScopedChatOwnerProvider>
+      </AuthContext.Provider>,
+    );
+    const link = await screen.findByRole("link", { name: /sign out as/i });
+    await typeKeptDraft();
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(link, click);
+    expect(click.defaultPrevented).toBe(true);
+    // Post-handler window: the async rekey save resolves here.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    fireEvent(window, new Event("pagehide"));
+    const drawers = await drawerKeysUnderOutgoingPrefix(scope);
+    expect(drawers.join("\n")).not.toContain("secret-kept-draft");
+  });
+  it("IT-CONSOLE-AUTH-008 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when sign-out beat the scope-key derivation (derivation-pending arm)", async () => {
+    // activeHistoryKeysRef unset at sign-out: invalidate sweeps mode-all but
+    // writes NO sentinel (KubernautChat.tsx:218-222) — the sweep runs before
+    // the async successor save exists, so nothing tombstones it and nothing
+    // refuses the later writes. The mock models exactly that arm.
+    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505b" };
+    const invalidate = vi.fn(() => {
+      sweepScopedChatHistory(localStorage, { mode: "all" });
+      return true;
+    });
+    render(
+      <AuthContext.Provider value={{ ...makeChipAuth(), lifecycle: { generation: 1, isCurrent: () => true, invalidate, observeBackendIncarnation: vi.fn() } }}>
+        <ScopedChatOwnerProvider scope={scope}>
+          <ChatPresenter />
+          <GlobalIdentityChip />
+        </ScopedChatOwnerProvider>
+      </AuthContext.Provider>,
+    );
+    const link = await screen.findByRole("link", { name: /sign out as/i });
+    await typeKeptDraft();
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(link, click);
+    expect(click.defaultPrevented).toBe(false);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    fireEvent(window, new Event("pagehide"));
+    const drawers = await drawerKeysUnderOutgoingPrefix(scope);
+    expect(drawers.join("\n")).not.toContain("secret-kept-draft");
+  });
+  it("IT-CONSOLE-AUTH-009: ordinary 'New conversation' still persists the kept draft and writes NO session sentinel (over-fencing control)", async () => {
+    // The fence must be sign-out-specific: confirmClear rotates the store
+    // through the SAME rekey save, and the intentional draft survival
+    // (IT-CONSOLE-170-004) must keep working — with no sentinel at the
+    // prefix, which would silently close the store on the next save.
+    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505c" };
+    render(
+      <AuthContext.Provider value={makeChipAuth()}>
+        <ScopedChatOwnerProvider scope={scope}>
+          <ChatPresenter />
+        </ScopedChatOwnerProvider>
+      </AuthContext.Provider>,
+    );
+    await typeKeptDraft();
+    // Empty transcript: "New conversation" clears directly (no modal —
+    // handleClearHistory's messages.length === 0 branch).
+    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    fireEvent(window, new Event("pagehide"));
+    const drawers = await drawerKeysUnderOutgoingPrefix(scope);
+    expect(drawers.join("\n")).toContain("secret-kept-draft");
+    const scopeKeys = await deriveChatHistoryScopeKeys(scope);
+    expect(localStorage.getItem(scopeKeys!.drawerPrefix.slice(0, -1))).toBeNull();
+  });
+  it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {    const { container } = render(
       <AuthContext.Provider value={makeChipAuth()}>
         <ChatPageLifetimeFixture />
       </AuthContext.Provider>,

@@ -19,6 +19,7 @@ import {
   sweepExpiredChatHistory,
   sweepScopedChatHistory,
   sweepStalePartitions,
+  writeSessionFenceStrict,
   type ChatHistoryKeys,
   type ChatHistoryScope,
   type RestoredChatHistory,
@@ -2337,6 +2338,14 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // signing-out tab itself — sweep + tombstone here so the snapshot is
       // deleted before navigation and the pagehide flush cannot re-persist it.
       history?.sweepOnSignOut();
+      // #505: fence the owner's session prefix before the successor rotation.
+      // The rekey's successor save, the post-handler persist effect, and the
+      // pagehide/visibility flush all run after this handler — after both
+      // sweeps — and save()'s session-fence check is the only gate that can
+      // refuse them when no invalidation sentinel lands (blocked arm:
+      // invalidate returned false; derivation-pending arm: it swept without
+      // a sentinel). Store implies keys in every owner shape (DD §3).
+      if (history?.keys) writeSessionFenceStrict(localStorage, history.keys.drawerPrefix, Date.now());
       // clearConversation() invalidates the old transcript before attempting
       // to allocate its successor context. A failed allocation must not trap
       // the user in the old authenticated page: the server-side sign-out and
