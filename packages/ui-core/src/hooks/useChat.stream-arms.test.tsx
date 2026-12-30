@@ -728,3 +728,302 @@ describe("useChat stream-event untrusted-metadata casts (#497)", () => {
     expect(lastAgent(result)?.clusterId).toBeUndefined();
   });
 });
+
+// Contract: the #497-deferred sibling casts abstain on malformed wire
+// payloads — typed ChatMessage/VerificationStep fields only ever carry
+// validated values, and parseDuration never throws on a truthy
+// non-duration (ASVS V5.1; the TypeError class kills the dispatch).
+describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("UT-CONSOLE-503-001: a truthy non-string artifact metadata rr_id abstains the typed field; a valid string stamps", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "investigation_summary", schema_version: "1.0", summary: "s" },
+        { type: "investigation_summary", rr_id: { bad: 1 } },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    expect(lastAgent(result)?.rrId).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "investigation_summary", schema_version: "1.0", summary: "s" },
+        { type: "investigation_summary", rr_id: "rr-503a" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    expect(lastAgent(result2)?.rrId).toBe("rr-503a");
+  });
+
+  it("UT-CONSOLE-503-002: execution_progress with non-string rr_name/cluster_id/started_at abstains the typed fields; valid strings pass verbatim", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "execution_progress", schema_version: "1.0", current_phase: "Verifying",
+          rr_name: { bad: 1 }, cluster_id: { bad: 1 }, started_at: 1750000000000,
+        },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(result.current.error).toBeNull();
+    expect(agent?.phase).toBe("verifying");
+    // A numeric started_at is a valid Date input — the abstain spelling
+    // leaves verifyingStartedAt undefined for the same wire value.
+    expect(agent?.verifyingStartedAt).toBeUndefined();
+    expect(agent?.rrId).toBeUndefined();
+    expect(agent?.clusterId).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "execution_progress", schema_version: "1.0", current_phase: "Verifying",
+          rr_name: "rr-ep", cluster_id: "cluster-9", started_at: "2026-12-29T00:00:00Z",
+        },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    const agent2 = lastAgent(result2);
+    expect(agent2?.rrId).toBe("rr-ep");
+    expect(agent2?.clusterId).toBe("cluster-9");
+    expect(agent2?.verifyingStartedAt).toBe(Date.parse("2026-12-29T00:00:00Z"));
+  });
+
+  it("UT-CONSOLE-503-003: a truthy object stabilization_window on the execution_progress artifact never throws — the dispatch survives and the window abstains", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        { type: "execution_progress", schema_version: "1.0", current_phase: "Verifying" },
+        { type: "execution_progress", stabilization_window: { bad: 1 } },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-003b: a truthy object stabilization_window on the rr_update arm never throws — the dispatch survives", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-503b", phase: "Verifying", stabilization_window: { bad: 1 },
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    expect(lastAgent(result)?.stabilizationWindow).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-003c: a truthy object stabilization_window on the output branch never throws — the dispatch survives", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "output" },
+        JSON.stringify({ steps: [], stabilization_window: { bad: 1 } }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+  });
+
+  it("UT-CONSOLE-503-003d: a valid duration string parses through verbatim at the rr_update site (no-regression)", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "rr_update", rr_id: "rr-503d", phase: "Verifying", stabilization_window: "30s",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    expect(lastAgent(result)?.stabilizationWindow).toBe(30);
+  });
+
+  it("UT-CONSOLE-503-004: a non-member verification step or status abstains the whole update; a truthy non-string detail abstains the field", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "bogus_check", step_status: "completed",
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(lastAgent(result)?.verificationSteps).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "alert_check", step_status: "pending",
+      }));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    expect(lastAgent(result2)?.verificationSteps).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: { bad: 1 }, step_status: "completed",
+      }));
+      onComplete();
+    });
+    const { result: result3 } = renderHook(() => useTestChat());
+    await act(async () => { await result3.current.sendMessage("test"); });
+
+    expect(lastAgent(result3)?.verificationSteps).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "alert_check", step_status: "in_progress", detail: { bad: 1 },
+      }));
+      onComplete();
+    });
+    const { result: result4 } = renderHook(() => useTestChat());
+    await act(async () => { await result4.current.sendMessage("test"); });
+
+    const steps = lastAgent(result4)?.verificationSteps ?? [];
+    expect(steps[0]?.step).toBe("alert_check");
+    expect(steps[0]?.status).toBe("in_progress");
+    expect(steps[0]?.detail).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-503-004b: contract step names pass verbatim, including metrics_check and phase_transition (no-regression)", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "metrics_check", step_status: "completed",
+        detail: "Metrics comparison completed", elapsed_s: 42,
+      }));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const steps = lastAgent(result)?.verificationSteps ?? [];
+    expect(steps[0]).toMatchObject({ step: "metrics_check", status: "completed", detail: "Metrics comparison completed", elapsedSeconds: 42 });
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "phase_transition", step_status: "failed",
+        detail: "EA phase: Failed",
+      }));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    const steps2 = lastAgent(result2)?.verificationSteps ?? [];
+    expect(steps2[0]).toMatchObject({ step: "phase_transition", status: "failed", detail: "EA phase: Failed" });
+  });
+
+  it("UT-CONSOLE-503-005: decision options with non-string name/description/ruled_out_reason and non-record parameters abstain; valid values pass verbatim", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{
+            workflow_id: "w1", name: { bad: 1 }, description: { bad: 1 },
+            ruled_out_reason: { bad: 1 }, parameters: { bad: 1 }, risk: "low",
+          }],
+        }),
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    expect(result.current.error).toBeNull();
+    const opt = lastAgent(result)?.workflowOptions?.[0];
+    expect(opt?.name).toBeUndefined();
+    expect(opt?.description).toBeUndefined();
+    expect(opt?.ruledOutReason).toBeUndefined();
+    expect(opt?.parameters).toBeUndefined();
+    expect(opt?.workflowId).toBe("w1");
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({
+          options: [{
+            workflow_id: "w2", name: "Restart pod", description: "Restarts the pod",
+            ruled_out_reason: "wrong cluster", parameters: { TARGET_RESOURCE_NAME: "api" }, risk: "low",
+          }],
+        }),
+      ));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    const opt2 = lastAgent(result2)?.workflowOptions?.[0];
+    expect(opt2).toMatchObject({
+      workflowId: "w2", name: "Restart pod", description: "Restarts the pod",
+      ruledOutReason: "wrong cluster", parameters: { TARGET_RESOURCE_NAME: "api" },
+    });
+  });
+
+  it("UT-CONSOLE-503-006: an empty-string boundary abstains like a non-string at the execution_progress and verification_step sites", async () => {
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(progressArtifact(
+        {
+          type: "execution_progress", schema_version: "1.0", current_phase: "Verifying",
+          rr_name: "", cluster_id: "",
+        },
+        { type: "execution_progress" },
+        "",
+      ));
+      onComplete();
+    });
+    const { result } = renderHook(() => useTestChat());
+    await act(async () => { await result.current.sendMessage("test"); });
+
+    const agent = lastAgent(result);
+    expect(agent?.rrId).toBeUndefined();
+    expect(agent?.clusterId).toBeUndefined();
+
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent({
+        type: "verification_step", step: "alert_check", step_status: "in_progress", detail: "",
+      }));
+      onComplete();
+    });
+    const { result: result2 } = renderHook(() => useTestChat());
+    await act(async () => { await result2.current.sendMessage("test"); });
+
+    expect(lastAgent(result2)?.verificationSteps?.[0]?.detail).toBeUndefined();
+  });
+});
