@@ -3975,6 +3975,77 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(storage.getItem(keys.snapshot)).toBeNull();
   });
 
+  // ─── #493: the count-cap trim's keyed drops (the byte-trim signal's
+  // count-cap sibling — AU-2/AU-3: the evicted pairs must not render as
+  // complete history; CC6.1: the incomplete note is the honest rendering). ──
+
+  it("UT-CONSOLE-493-001: the count-cap trim's keyed drop fires the signal and persists the marker store-atomically", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 201 messages with TWO complete pairs (ascending serverTime): excess=1
+    // and the keyed-first sweep drops the OLDEST pair — store-observed
+    // permanent burial below the surviving floor (the newer pair survives
+    // as the floor anchor; a single keyed pair would be the exempt anchor
+    // and never drop).
+    const keyedOldest = message({ id: "cc-oldest", timestamp: 1, serverMessageId: "mid-cc-oldest", serverTime: "2026-12-21T09:00:00Z" });
+    const keyedAnchor = message({ id: "cc-anchor", timestamp: 2, serverMessageId: "mid-cc-anchor", serverTime: "2026-12-21T11:00:00Z" });
+    const keyless = Array.from({ length: 199 }, (_, i) => message({ id: `cc-k-${i}`, timestamp: 10 + i }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [keyedOldest, keyedAnchor, ...keyless], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+    // Store-atomic: the marker landed in THIS save's output.
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+    // The oldest pair is gone, the anchor survives, and the marker projects on load.
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true);
+    expect(restored!.messages.some((m) => m.id === "cc-oldest")).toBe(false);
+    expect(restored!.messages.some((m) => m.id === "cc-anchor")).toBe(true);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-493-002: a keyless-only count-cap eviction never signals (the browser-only protection)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = Array.from({ length: 201 }, (_, i) => message({ id: `cc-kl-${i}`, timestamp: i + 1 }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: keyless, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBeUndefined();
+  });
+
+  it("UT-CONSOLE-493-003: the signal resets per save while the stored marker carries (omitted input)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const overflow = [
+      message({ id: "cc-oldest", timestamp: 1, serverMessageId: "mid-cc-oldest", serverTime: "2026-12-21T09:00:00Z" }),
+      message({ id: "cc-anchor", timestamp: 2, serverMessageId: "mid-cc-anchor", serverTime: "2026-12-21T11:00:00Z" }),
+      ...Array.from({ length: 199 }, (_, i) => message({ id: `cc-s-${i}`, timestamp: 10 + i })),
+    ];
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: overflow, draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+    // A later under-cap save with OMITTED gap inputs: the per-save signal
+    // reads false while the stored marker carries (the M-6 pattern).
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: [message({ id: "cc-small" })], draft: "", phase: undefined })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+  });
+
+  it("UT-CONSOLE-493-004: an explicit false cannot suppress a real eviction's marker; the floor anchor survives the trim", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 201 COMPLETE pairs (ascending serverTime): excess=1 drops the OLDEST
+    // keyed; the floor anchor (max serverTime) survives — the eviction is
+    // burial below the surviving floor, not anchor loss.
+    const pairs = Array.from({ length: 201 }, (_, i) => message({
+      id: `cc-p-${i}`,
+      timestamp: i + 1,
+      serverMessageId: `mid-cc-p-${i}`,
+      serverTime: `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
+    }));
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: pairs, draft: "", phase: undefined, historyIncomplete: false })).toBe(true);
+    expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
+    expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
+    const raw = readRawSnapshot<{ messages: Array<{ serverMessageId?: string }> }>(storage, keys!);
+    expect(raw.messages.some((m) => m.serverMessageId === "mid-cc-p-0")).toBe(false);
+    expect(raw.messages.some((m) => m.serverMessageId === "mid-cc-p-200")).toBe(true);
+    expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
   it("UT-CONSOLE-466-005: the capped-gap checkpoint round-trips — set, carry, explicit clear, wrong-typed sanitize", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     const content = [message({})];
