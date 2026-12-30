@@ -3383,6 +3383,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       h.emit()(sseApprovalEvent("approval_request", { name: "rar-n", rarUid: "uid-9", confidence: 0.9, confidenceLevel: "High", reason: "Post-boundary mint", requiredBy: new Date(Date.now() + 300_000).toISOString() }));
       await drainMicrotasks(2);
     });
+    // Anchor the negative: the marker EXISTS and is owned by this RAR
+    // before the abstention is asserted (a regression in the mint path
+    // would otherwise make the negative pass for the wrong reason).
+    await waitFor(() => expect(screen.getByTestId("approval-ref-marker").textContent).toContain("rar-n"));
     // The minted uid-9 is observable via the abstention it causes: a
     // DIFFERENT-uid resolution cannot stamp while it owns the marker.
     await act(async () => {
