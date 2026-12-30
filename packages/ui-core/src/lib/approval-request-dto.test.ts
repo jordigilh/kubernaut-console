@@ -156,6 +156,11 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     expect(hasLiveDtoName({})).toBe(false);
     expect(hasLiveDtoName({ foo: 1 })).toBe(false);
     expect(hasLiveDtoName({ spec: {} })).toBe(false);
+    // The masking boundary: an empty spec record WINS the routing, so a
+    // top-level name is invisible — not live data (a wrong dtoNameLevels
+    // that falls back to parsed on an empty spec would pass a top-level
+    // name here and fail this probe).
+    expect(hasLiveDtoName({ name: "top", spec: {} })).toBe(false);
     expect(hasLiveDtoName({ name: 42, metadata: { name: "" }, spec: { name: { evil: 1 } } })).toBe(false);
     // The empty-string boundary at each mapped level (asNullableString's
     // null floor — a present-but-empty name is not live identity).
