@@ -506,8 +506,9 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
 
 /**
  * The COMPLETE-pair count of a message window — one shared counter for the
- * save-side count-trim detection and the byte-trim loop's eviction
- * accounting (both count the same predicate).
+ * save-side count-trim detection, the byte-trim loop's eviction accounting,
+ * and the read-side projection's keyed-loss detection (#510; all three
+ * count the same predicate).
  */
 function completePairCount<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
   return messages.filter(isCompleteBridgePair).length;

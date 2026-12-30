@@ -1042,30 +1042,36 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect(successorFinal.historyIncomplete).toBe(true); // the peer's marker survived
   });
 
-  it("UT-CONSOLE-CHAT-070 (#510): a read-side count-trim keyed loss persists through the first save after mount — the seed reads the store's gap state, not the projected view", async () => {
-    const storage = new MemoryStorage();
-    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
-    if (!keysA) throw new Error("key derivation unavailable in test environment");
+  // ─── #510: the read-side keyed-loss marker through the hook's seed. ──
 
-    // A LEGACY oversized snapshot (save() can never write one — #493
-    // pre-trims): 201 messages with TWO complete pairs ascending; the
-    // read-side trim buries the oldest pair and the projection marks the
-    // restored view (UT-CONSOLE-510-001's seam). AU-2/AU-3: without the
-    // seed rebase the marker is silently dropped at the first save — the
-    // trimmed window renders as complete history forever.
-    const keyedOldest = { id: "rd-oldest", role: "agent" as const, text: "t", timestamp: 1, serverMessageId: "mid-rd-oldest", serverTime: "2026-12-21T09:00:00Z" };
-    const keyedAnchor = { id: "rd-anchor", role: "agent" as const, text: "t", timestamp: 2, serverMessageId: "mid-rd-anchor", serverTime: "2026-12-21T11:00:00Z" };
-    const keyless = Array.from({ length: 199 }, (_, i) => ({ id: `rd-k-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i }));
-    storage.setItem(keysA.snapshot, JSON.stringify({
+  /** Seeds the legacy-loss shape both #510 hook cells share: a 201-message
+   * raw snapshot (save() can never write one — #493 pre-trims) with TWO
+   * complete pairs ascending, so the read-side trim buries the oldest pair
+   * and the projection marks the restored view (UT-CONSOLE-510-001's seam).
+   * AU-2/AU-3: the trimmed window must never render as complete history. */
+  async function seedLegacyLossSnapshot(prefix: string) {
+    const storage = new MemoryStorage();
+    const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keys) throw new Error("key derivation unavailable in test environment");
+    storage.setItem(keys.snapshot, JSON.stringify({
       version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: Date.now(),
-      messages: [keyedOldest, keyedAnchor, ...keyless], draft: "", phase: null, interruptedAtSave: false,
+      messages: [
+        { id: `${prefix}-oldest`, role: "agent" as const, text: "t", timestamp: 1, serverMessageId: `mid-${prefix}-oldest`, serverTime: "2026-12-21T09:00:00Z" },
+        { id: `${prefix}-anchor`, role: "agent" as const, text: "t", timestamp: 2, serverMessageId: `mid-${prefix}-anchor`, serverTime: "2026-12-21T11:00:00Z" },
+        ...Array.from({ length: 199 }, (_, i) => ({ id: `${prefix}-k-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i })),
+      ],
+      draft: "", phase: null, interruptedAtSave: false,
       stitchingProvenance: "bridge",
     }));
-    const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+    const store = createChatHistoryStore({ keys, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
     const restored = store.load();
     expect(restored!.historyIncomplete).toBe(true); // the projection marked the read-side loss
     expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    return { storage, keys, store, restored: restored! };
+  }
 
+  it("UT-CONSOLE-CHAT-070 (#510): a read-side count-trim keyed loss persists through the first save after mount — the seed reads the store's gap state, not the projected view", async () => {
+    const { storage, keys, store, restored } = await seedLegacyLossSnapshot("rd");
     const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
     await act(async () => {});
@@ -1075,7 +1081,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     // seed (the store's marker-less gap state — the carry's own source), so
     // the save passes explicit true and the marker PERSISTS instead of being
     // carried away from the marker-less legacy bytes.
-    const raw = JSON.parse(String(storage.getItem(keysA.snapshot))) as Record<string, unknown>;
+    const raw = JSON.parse(String(storage.getItem(keys.snapshot))) as Record<string, unknown>;
     expect(raw.historyIncomplete).toBe(true);
     expect((raw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     // The burial stays honest: the evicted pair is absent from the window.
@@ -1083,26 +1089,12 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
   });
 
   it("UT-CONSOLE-CHAT-071 (#510): an AUTOMATIC rotation's successor save carries the read-side marker — the dirty branch of automaticGapInputs, never the marker-less carry", async () => {
-    const storage = new MemoryStorage();
-    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
-    if (!keysA) throw new Error("key derivation unavailable in test environment");
-
     // Same legacy-loss shape as 070: the restored view carries the marker
     // while the raw bytes do not, so the seed (the store's gap state) is
     // dirty against the ref. AU-2/AU-3: pre-fix the rotation's
     // automaticGapInputs took the carried branch (the marker-less raw
     // value) and the marker was silently dropped through the rotation.
-    const keyedOldest = { id: "rr-oldest", role: "agent" as const, text: "t", timestamp: 1, serverMessageId: "mid-rr-oldest", serverTime: "2026-12-21T09:00:00Z" };
-    const keyedAnchor = { id: "rr-anchor", role: "agent" as const, text: "t", timestamp: 2, serverMessageId: "mid-rr-anchor", serverTime: "2026-12-21T11:00:00Z" };
-    const keyless = Array.from({ length: 199 }, (_, i) => ({ id: `rr-k-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i }));
-    storage.setItem(keysA.snapshot, JSON.stringify({
-      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: Date.now(),
-      messages: [keyedOldest, keyedAnchor, ...keyless], draft: "", phase: null, interruptedAtSave: false,
-      stitchingProvenance: "bridge",
-    }));
-    const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
-    const restored = store.load();
-    expect(restored!.historyIncomplete).toBe(true);
+    const { storage, store, restored } = await seedLegacyLossSnapshot("rr");
     const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
     await act(async () => {});
@@ -1113,6 +1105,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     // the ref's true — the marker survives into the successor drawer.
     gating = true;
     act(() => { result.current.resetContext(); });
+    expect(derivationGates).toHaveLength(1);
     const rotatedId = result.current.getConversationId();
     expect(rotatedId).toBeTruthy();
     expect(rotatedId).not.toBe(CONVERSATION_A);
