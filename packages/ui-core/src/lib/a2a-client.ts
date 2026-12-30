@@ -3,7 +3,7 @@ import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isRecord } from "./type-guards";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
-import { asNullableString, WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
+import { WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
 
 // kubernaut-console#90 (F-12): every SSE frame was treated as a valid
 // JsonRpcResponse via a bare type assertion. A frame that is valid JSON but
