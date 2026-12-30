@@ -90,8 +90,18 @@ In `handleSignOut` (`ChatContainer.tsx`), immediately after
 `history?.sweepOnSignOut()` and BEFORE `clearConversation()`:
 
 ```ts
-if (history?.keys) writeSessionFenceStrict(localStorage, history.keys.drawerPrefix, Date.now());
+if (history?.keys) writeSessionFenceThenSweep(localStorage, history.keys.drawerPrefix, Date.now(), () => history?.sweepOnSignOut());
+else history?.sweepOnSignOut();
 ```
+
+- **Seam (amendment 2, ensemble round 2):** the fence rides
+  `writeSessionFenceThenSweep` — the store's dedicated fence-first helper —
+  mirroring the sibling invalidation path's quota-recovery discipline
+  (KubernautChat.tsx:218-222): on a full origin the sweep reclaims, the
+  fence retries, and the sweep re-runs to remove writes that slipped in
+  before the fence existed. The owner sweep (mode-all + open-key fence)
+  runs as the helper's sweep closure; a fence/sweep failure throws into
+  the existing fail-closed catch.
 
 - **Option selection (Tier 1 rule 5):** REUSE — `writeSessionFenceStrict`
   plus `save()`'s existing session-fence refusal; one site covers every
@@ -216,6 +226,18 @@ the fix-batch commit message.
   (`chat-history-store.ts:1156-1158`), so drafts there persist today and
   stop post-fix. Named, accepted — the alternative is the un-tombstoned PII
   snapshot this slice exists to kill.
+- **Owner-side derivation race (amendment 2, ensemble round 2 — DECLINE,
+  named residual):** a sign-out click that fires while the OWNER's own
+  scope-key derivation is still pending skips the fence (no keys) — but no
+  store exists either (the presenter is not mounted; nothing can persist).
+  The residual window is the blocked arm ONLY: the derivation completes
+  after the click, a store materializes, and the still-signed-in user's
+  drafts persist unfenced until a successful sign-out retry (which now has
+  keys and fences). Bounded: navigation was blocked (the user remains
+  authenticated — live-session persistence, not a sign-out leak), and any
+  retry closes it. Fixing it would require a sign-out latch consulted
+  inside the provider's async completion — an ADD for a third-order,
+  self-healing edge; declined per the option-selection order.
 - The issue's two minor companions (closed-pane `handles`/`signOutRef`
   entry leak; unscoped `chatHistoryFixture.render(true)` shape) remain
   deferred per the issue's disposition — not this slice.

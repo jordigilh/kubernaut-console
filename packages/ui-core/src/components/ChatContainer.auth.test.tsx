@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeAll, vi } from "vitest";
+import { beforeAll, beforeEach, vi } from "vitest";
 import { ChatPresenter, PageLifetimeChatOwnerProvider, ScopedChatOwnerProvider } from "./ChatContainer";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { makeChipAuth } from "./banner-chip-test-support";
@@ -98,10 +98,13 @@ describe("Chat presentation authentication control", () => {
   // can cover a key that did not exist at sweep time. Only the session
   // sentinel at the owner's drawerPrefix can refuse it, and the two arms
   // below are exactly the ones where no other sentinel lands.
-  const drawerKeysUnderOutgoingPrefix = async (scope: { source: string; principal: string; session: string }): Promise<string[]> => {
+  const requireScopeKeys = async (scope: { source: string; principal: string; session: string }) => {
     const scopeKeys = await deriveChatHistoryScopeKeys(scope);
     if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
-    const prefix = scopeKeys.drawerPrefix;
+    return scopeKeys;
+  };
+  const drawerKeysUnderOutgoingPrefix = async (scope: { source: string; principal: string; session: string }): Promise<string[]> => {
+    const prefix = (await requireScopeKeys(scope)).drawerPrefix;
     const drawers: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i)!;
@@ -139,8 +142,7 @@ describe("Chat presentation authentication control", () => {
   // Positive post-state: the fix's own artifact — the session sentinel at
   // the owner's prefix (written synchronously in handleSignOut).
   const expectSentinelPresent = async (scope: { source: string; principal: string; session: string }): Promise<void> => {
-    const scopeKeys = await deriveChatHistoryScopeKeys(scope);
-    if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
+    const scopeKeys = await requireScopeKeys(scope);
     expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys.drawerPrefix))).not.toBeNull();
   };
   it("IT-CONSOLE-AUTH-007 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when the invalidation's own cleanup failed (blocked arm)", async () => {
@@ -173,11 +175,14 @@ describe("Chat presentation authentication control", () => {
     const drawers = await drawerKeysUnderOutgoingPrefix(scope);
     expect(drawers.join("\n")).not.toContain("secret-kept-draft");
   });
-  it("IT-CONSOLE-AUTH-008 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when sign-out beat the scope-key derivation (derivation-pending arm)", async () => {
-    // activeHistoryKeysRef unset at sign-out: invalidate sweeps mode-all but
-    // writes NO sentinel (KubernautChat.tsx:218-222) — the sweep runs before
-    // the async successor save exists, so nothing tombstones it and nothing
-    // refuses the later writes. The mock models exactly that arm.
+  it("IT-CONSOLE-AUTH-008 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when the invalidation's sentinel-less sweep arm runs (activeHistoryKeysRef unset)", async () => {
+    // The INVALIDATION's scope-key derivation had not landed in
+    // activeHistoryKeysRef at sign-out: KubernautChat's else branch sweeps
+    // mode-all and writes NO sentinel (KubernautChat.tsx:220-222) — the
+    // sweep runs before the async successor save exists, so nothing
+    // tombstones it and nothing refuses the later writes. The mock models
+    // that arm exactly; the OWNER's own keys are derived (the pre-control
+    // proves it) — the two derivations are distinct (DD §1).
     const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-505b" };
     const invalidate = vi.fn(() => {
       sweepScopedChatHistory(localStorage, { mode: "all" });
@@ -229,8 +234,7 @@ describe("Chat presentation authentication control", () => {
     fireEvent(window, new Event("pagehide"));
     const drawers = await drawerKeysUnderOutgoingPrefix(scope);
     expect(drawers.join("\n")).toContain("secret-kept-draft");
-    const scopeKeys = await deriveChatHistoryScopeKeys(scope);
-    if (!scopeKeys) throw new Error("scope-key derivation unavailable in the test environment");
+    const scopeKeys = await requireScopeKeys(scope);
     expect(localStorage.getItem(sessionFenceKeyOf(scopeKeys.drawerPrefix))).toBeNull();
   });
   it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
