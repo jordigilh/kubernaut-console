@@ -780,6 +780,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // generation check above.
           if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
             delete approvalReviewTokensRef.current[sideCardApproval.name];
+            // The uid association dies with the token (a later denial must
+            // not key on an association whose binding no longer exists).
+            delete approvalTokenRoundUidRef.current[sideCardApproval.name];
             setSideCardApproval(null);
             setApprovalAccessRevoked(sideCardApproval.name);
           }
@@ -1600,6 +1603,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           }
           if (sideCardApproval !== null && matchesRarName(rarName, sideCardApproval.name)) {
             delete approvalReviewTokensRef.current[sideCardApproval.name];
+            // The uid association dies with the token (a later denial must
+            // not key on an association whose binding no longer exists).
+            delete approvalTokenRoundUidRef.current[sideCardApproval.name];
             setSideCardApproval(null);
             setApprovalAccessRevoked(sideCardApproval.name);
           }
@@ -1613,12 +1619,18 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // fabricate a DEFAULT-STUB card from it (name fallback, standing
       // deadline) — a fabricated card must never replace the operator's
       // card, clear the access/denial notices, or reach the marker stamp
-      // as if it were live state. The refresh returns plain false
-      // (nothing landed; the caller's baseline and the could-not-be-read
-      // banner are the accurate outcome). The status path's stub RENDER
-      // is the pre-existing fails-closed contract, out of this change's
-      // scope.
-      if (Object.keys(parsed).length === 0) return false;
+      // as if it were live state. Keyed on the DTO's identity field: the
+      // backend ALWAYS emits `name` (non-omitempty), so a payload with no
+      // name at any mapped level (top-level, metadata, spec) is not live
+      // data — near-miss shapes like {foo: 1} or {spec: {}} are caught
+      // too. The refresh returns plain false (nothing landed; the
+      // caller's baseline and the could-not-be-read banner are the
+      // accurate outcome). The status path's stub RENDER is the
+      // pre-existing fails-closed contract, out of this change's scope.
+      const meta = typeof parsed.metadata === "object" && parsed.metadata !== null ? parsed.metadata as Record<string, unknown> : null;
+      const spec = typeof parsed.spec === "object" && parsed.spec !== null ? parsed.spec as Record<string, unknown> : null;
+      const parsedName = asNullableString(parsed.name) ?? asNullableString(meta?.name) ?? asNullableString(spec?.name);
+      if (parsedName === null) return false;
       const approvalData = toApprovalRequest(parsed, rarName);
       // R3: the refresh is a read landing too — it learned the round
       // identity and supersedes a pre-existing resolution REGARDLESS of
@@ -1920,6 +1932,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
             // so the drifted transcript's fresh round does not abstain
             // against it (the same-investigation branch's reasoning).
             delete approvalReviewTokensRef.current[rarName];
+            delete approvalTokenRoundUidRef.current[rarName];
             invalidateStaleMarkerUid(rarName, provenStaleUid);
             stripCardBindingToken(rarName);
           }
@@ -1930,6 +1943,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // stale binding and re-read so the next decision binds to the
           // current reviewed content, instead of dead-ending on the raw error.
           delete approvalReviewTokensRef.current[rarName];
+          delete approvalTokenRoundUidRef.current[rarName];
           // Retire the proven-stale uid BEFORE the refresh wait (a mid-await
           // current-round resolution must not abstain); the proven-uid
           // re-guard keeps re-mints alive.

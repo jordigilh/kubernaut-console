@@ -201,7 +201,8 @@ export function toApprovalRequest(parsed: Record<string, unknown>, rarName: stri
       ?? new Date(Date.now() + 300_000).toISOString(),
     // The round-identity fields (reviewToken, decidedBy, rarUid) read the
     // DTO's canonical wire spelling ONLY (the backend DTO's json tags) —
-    // one key per value (the owner's naming directive). The SSE artifact
+    // one key per value per the owner's naming directive (see the
+    // boundary note above). The SSE artifact
     // family is a DIFFERENT wire with its own spelling: its camelCase
     // rarUid is read by the text-payload mappers (useChat) per the backend
     // event contract, and the resolution's decidedBy rides the parsed

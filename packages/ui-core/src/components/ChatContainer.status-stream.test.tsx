@@ -2340,9 +2340,10 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // fixedUid = the same-round retry shape: the read-2 reason must NOT
     // claim a re-arm (the cells' premise is SAME-round) but MUST differ
     // from read 1 (the rendered gate discriminates the landing).
-    const readReason = () => (readSeq === 1
-      ? "Production approval required"
-      : options?.fixedUid ? "Re-read round content" : "Re-armed round content");
+    const readReason = () => {
+      if (readSeq === 1) return "Production approval required";
+      return options?.fixedUid ? "Re-read round content" : "Re-armed round content";
+    };
     // Read holding: once armed, reads resolve only
     // via resolveHeldRead until one is released (single-shot — the arming
     // clears with it); for the deferred-window interleaving. A
@@ -3319,6 +3320,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // re-read content.
     await waitFor(() => expect(screen.getByText(/No decision was recorded: the reviewed content changed since this request was read, and the re-read carried no reviewed-content binding\. Review the current card and decide again/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByText(/Recreated round content/i)).toBeInTheDocument());
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(1);
   });
 
   // The missing-binding branch's PLAIN-FALSE arm (a transport-failure
@@ -3339,8 +3341,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     // From here the refresh's re-read REJECTS (transport failure): the
     // refresh returns plain false — nothing landed, no writes. Scoped to
-    // the READ tool only: an erroneous kubernaut_approve dispatch still
-    // hits the harness's loud diagnostic, pinning zero dispatches.
+    // the READ tool only: an erroneous kubernaut_approve dispatch hits
+    // THIS override's loud unexpected-tool throw (the harness's own
+    // diagnostic was replaced), pinning zero dispatches.
     mockCallMcpTool.mockImplementation(async (toolName: string) => {
       if (toolName === "kubernaut_get_approval_request") throw new Error(`transport failure: ${toolName}`);
       throw new Error(`unexpected tool dispatch in the transport-failure cell: ${toolName}`);
