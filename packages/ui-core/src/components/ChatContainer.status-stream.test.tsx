@@ -2736,6 +2736,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     let statusOpts: { onPhaseChange: (phase: string, metadata: unknown) => void } | undefined;
     let sendCount = 0;
     let readSeq = 0;
+    let approveSeq = 0;
     let releaseHeldRead: (() => void) | undefined;
     let resolveRound1: ((v: { result: { status: string } }) => void) | undefined;
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
@@ -2793,8 +2794,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
           if (options.approveError || options.onApproveError) {
             throw new Error("holdApproveSuccess conflicts with approveError/onApproveError — the harness cannot hold an approve it is also configured to fail");
           }
-          if (readSeq === 1 && !resolveRound1) return new Promise((resolve) => { resolveRound1 = resolve; });
-          throw new Error(`kubernaut_approve dispatched in an unexpected state (readSeq=${readSeq}, ${resolveRound1 ? "a held approve already exists" : "the held approve was already released"}) — the harness flow broke before this point`);
+          // Keyed on the APPROVE counter, not the read counter (the two
+          // diverge in the tokenless cells, where a click drives reads
+          // without an approve dispatch).
+          approveSeq += 1;
+          if (approveSeq === 1) return new Promise((resolve) => { resolveRound1 = resolve; });
+          throw new Error(`kubernaut_approve dispatched in an unexpected state (approveSeq=${approveSeq}, ${resolveRound1 ? "a held approve already exists" : "the held approve was already released"}) — the harness flow broke before this point`);
         }
         if (!options.approveError) throw new Error("Approve clicked without approveError configured — the flow-broken fallback would synthesize a -1 'unknown outcome' the cell can't observe");
         options.onApproveError?.();
@@ -3286,13 +3291,16 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     dtoUidForRead: (readSeq: number) => string | undefined;
     tokenForRead?: (readSeq: number) => string | null;
     artifactsByTurn?: Record<number, Array<Record<string, unknown>>>;
+    /** Hold the first approve as an in-flight success (the latency-window
+     * guard cells); cells that never dispatch an approve leave it off. */
+    holdApproveSuccess?: boolean;
   }) {
     return wireWireIdentityApprovalHarness({
       rarName: "rar-n",
       dtoUidForRead: options.dtoUidForRead,
       tokenForRead: options.tokenForRead,
       artifactsByTurn: options.artifactsByTurn,
-      holdApproveSuccess: true,
+      holdApproveSuccess: options.holdApproveSuccess,
     });
   }
 
@@ -3304,6 +3312,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-495-001: an SSE-minted fresh-round marker inside the dispatch window is never stamped by the stale response — the #494 server-push residual closes", async () => {
     const h = wireDtoUidHarness({
       dtoUidForRead: () => "uid-1",
+      holdApproveSuccess: true,
       artifactsByTurn: { 1: [{ name: "rar-n", rarUid: "uid-1", confidence: 0.9, confidenceLevel: "High", reason: "Token round", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
     });
 
@@ -3376,7 +3385,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // DIFFERENT-uid resolution cannot stamp while it owns the marker.
     await act(async () => {
       h.emit()(sseApprovalEvent("approval_request_resolved", { name: "rar-n", rarUid: "uid-0", decision: "Rejected", decidedBy: "reviewer@acme.com" }));
-      await drainMicrotasks(2);
+      await drainMicrotasks(4);
     });
     expect(screen.queryByTestId("approval-ref-resolution")).not.toBeInTheDocument();
 
@@ -3448,8 +3457,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(h2.readSeq()).toBe(2));
     // New uid → new key → REMOUNT: the typed reason is gone, replaced by
-    // the fresh instance's default ("Reviewed by operator" in this
-    // harness's user mock).
+    // the fresh instance's default ("Reviewed by " + the identity the
+    // auth context provides — "operator" in this harness).
     await waitFor(() => expect(screen.getByRole("textbox", { name: /reason/i })).toHaveValue("Reviewed by operator"));
   });
 

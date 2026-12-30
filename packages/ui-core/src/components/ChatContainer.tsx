@@ -81,6 +81,15 @@ function reKeyOwnerMarker(msgs: ChatMessage[], rarName: string, dtoUid: string |
   return updated;
 }
 
+// The notice-guard baseline shared by both dispatch branches: a LANDED
+// refresh's own ref write is absorbed (bound or unbound — nothing
+// superseded it); plain false (transport failure or superseded
+// ownership) and "denied" wrote nothing, so the not-landed capture stands
+// and a superseding read's write suppresses the notice.
+function refreshBaselineUid(refreshed: "denied" | "unbound" | boolean, notLanded: string | undefined, current: string | undefined): string | undefined {
+  return refreshed === false || refreshed === "denied" ? notLanded : current;
+}
+
 // The approval-decision dispatch's tri-state result —
 // shared verbatim by dispatchApprovalDecision and submitApprovalDecision
 // (the wrapper), so the widened shape is declared once.
@@ -1756,6 +1765,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // fetch or a binding refresh rendered the side card. Never derived
       // here. The side card (not a transcript message) carries the
       // read content; the cache remains the RAR-keyed source of truth.
+      // EXACT-STRING by design (the exact-string-keying invariant on
+      // reKeyOwnerMarker and the round refs): the dispatch name IS the
+      // card's name (the click bound it), so the tolerant matcher would
+      // only blur the card-vs-cache divergence the restore exists to
+      // close.
       const card = sideCardApproval?.name === rarName ? sideCardApproval : undefined;
       const cardToken = card?.reviewToken;
       if (cardToken) {
@@ -1785,12 +1799,9 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         // the operator never saw.
         if (!stillSameInvestigation()) return false;
         // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
-        // R2, re-keyed): the baseline absorbs ONLY this dispatch's own
-        // refresh write when the refresh LANDED (bound or unbound — its
-        // tail is synchronous through return; keep this stretch
-        // await-free); plain false (transport/superseded) wrote nothing,
-        // so any change is a superseding read's and suppresses the SET.
-        const baselineUid = refreshed === false || refreshed === "denied" ? preRefreshUid : approvalRoundUidRef.current[rarName];
+        // R2, re-keyed): see refreshBaselineUid — the shared rule keeps the
+        // two notice branches symmetric (keep this stretch await-free).
+        const baselineUid = refreshBaselineUid(refreshed, preRefreshUid, approvalRoundUidRef.current[rarName]);
         if (approvalRoundUidRef.current[rarName] !== baselineUid) return false;
         approvalNoticeRarRef.current = rarName;
         if (refreshed === "denied") {
@@ -1905,13 +1916,12 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
           // its stale token).
           if (!stillSameInvestigation()) return false;
           // Round-guarded notice SET (docs/tests/487/IMPLEMENTATION_PLAN.md
-          // R2, re-keyed): the not-landed baseline is the DISPATCH-TIME
-          // approvalRoundUidRef value (a branch-entry capture would absorb a
-          // write landing during the approve's own flight); a LANDED
-          // refresh's own write (bound or unbound) IS the ref sampled here
-          // (its tail is synchronous through return; keep this stretch
-          // await-free) — plain false (transport/superseded) wrote nothing.
-          const baselineUid = refreshed === false || refreshed === "denied" ? dispatchTimeUid : approvalRoundUidRef.current[rarName];
+          // R2, re-keyed): see refreshBaselineUid — the shared rule keeps
+          // the two notice branches symmetric; the not-landed capture is
+          // the DISPATCH-TIME value (a branch-entry capture would absorb a
+          // write landing during the approve's own flight). Keep this
+          // stretch await-free.
+          const baselineUid = refreshBaselineUid(refreshed, dispatchTimeUid, approvalRoundUidRef.current[rarName]);
           if (approvalRoundUidRef.current[rarName] !== baselineUid) return false;
           approvalNoticeRarRef.current = rarName;
           if (refreshed === "denied") {

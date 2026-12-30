@@ -175,6 +175,12 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     const snake = toApprovalRequest({ review_token: "tok-1", decided_by: "reviewer@acme.com" }, "rar-1");
     expect(snake.reviewToken).toBe("tok-1");
     expect(snake.decidedBy).toBe("reviewer@acme.com");
+    // The dual-read collapse has no fall-through: a MALFORMED snake value
+    // abstains even when a valid camel spelling sits beside it (the
+    // pre-collapse mapper fell through to it).
+    const mixed = toApprovalRequest({ review_token: { evil: 1 }, reviewToken: "tok-camel", decided_by: 42, decidedBy: "camel@acme.com" }, "rar-1");
+    expect(mixed.reviewToken).toBeUndefined();
+    expect(mixed.decidedBy).toBeUndefined();
   });
 
   it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-finite or non-number confidence takes the 0 default; a non-string, empty, or unparseable requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {
