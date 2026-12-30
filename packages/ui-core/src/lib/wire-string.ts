@@ -2,9 +2,10 @@ import { isRecord } from "./type-guards";
 
 /**
  * The wire family's string validator, shared by the approval read
- * adapters: a truthy non-string AND an empty string abstain to null —
- * the contract every untrusted-payload string field rests on
- * (ASVS V5.1). Domain-neutral on purpose: no approval semantics live
+ * adapters, the A2A stream/status clients (via normalizeWireError), and
+ * every untrusted-payload string field: a truthy non-string AND an empty
+ * string abstain to null — the contract each consumer rests on
+ * (ASVS V5.1). Domain-neutral on purpose: no domain semantics live
  * here, so any wire adapter may consume it without coupling to a domain
  * module (ensemble-2 coupling finding).
  */
