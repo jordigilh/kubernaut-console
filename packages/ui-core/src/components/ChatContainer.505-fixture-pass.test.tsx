@@ -17,7 +17,7 @@ import {
 } from "../lib/chat-history-store";
 import { AuthContext, type AuthLifecycle } from "../providers/auth";
 
-// #505 fixture pass: edge probes around the handleSignOut session-fence write.
+// Fixture pass: edge probes for the handleSignOut session-fence write.
 // One cell per probed edge; the harness mirrors ChatContainer.auth.test.tsx
 // (cells IT-CONSOLE-AUTH-007/008/009 — do not duplicate them, they own the
 // pagehide arms). Each cell uses a DISTINCT draft string: the file's storage
@@ -202,9 +202,9 @@ describe("ChatContainer #505 fixture pass — post-sweep successor-persist fence
     if (!keys) throw new Error("key derivation unavailable in the test environment");
     const store = createChatHistoryStore({ keys });
     expect(store.save({ conversationId, messages: [], draft: "secret-fp4-draft", phase: undefined })).toBe(true);
-    // The production sign-out sequence: the #505 fence FIRST (the D9
-    // fence-first discipline — writeSessionFenceThenSweep's own ordering),
-    // then the mode-all sweep.
+    // The production sign-out sequence: fence FIRST (the D9 fence-first
+    // discipline — writeSessionFenceThenSweep's own ordering), then the
+    // mode-all sweep.
     writeSessionFenceThenSweep(localStorage, keys.drawerPrefix, Date.now(), () => sweepScopedChatHistory(localStorage, { mode: "all" }));
     expect(localStorage.getItem(keys.snapshot)).toBeNull();
     // A peer-tab heartbeat store refreshing its claim AFTER the sentinel.

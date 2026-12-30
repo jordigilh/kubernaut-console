@@ -2334,7 +2334,7 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
   const handleSignOut = useCallback((event: MouseEvent<HTMLAnchorElement>) => {
     cancelStream();
     try {
-      // #505: fence the owner's session prefix STRICTLY before the sign-out
+      // Fence the owner's session prefix STRICTLY before the sign-out
       // sweep (the D9 fence-first discipline, chat-history-store.ts:1090-1099)
       // so the async rekey successor save, the post-handler persist effect,
       // and the pagehide/visibility flush all refuse through save()'s

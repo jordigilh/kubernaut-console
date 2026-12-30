@@ -93,7 +93,7 @@ describe("Chat presentation authentication control", () => {
     expect(click.defaultPrevented).toBe(true);
     expect(screen.getByText(/unable to clear conversation history from this browser/i)).toBeInTheDocument();
   });
-  // #505: the kept draft's successor persist must not survive sign-out. The
+  // The kept draft's successor persist must not survive sign-out: the
   // rekey's successor save fires from the resolved key-derivation promise —
   // AFTER handleSignOut returns, after both sweeps — and no per-key tombstone
   // can cover a key that did not exist at sweep time. Only the session
@@ -123,9 +123,8 @@ describe("Chat presentation authentication control", () => {
   };
   // Macrotask turns settle the rekey's promise chain (the successor save
   // fires from the resolved deriveChatHistoryKeys promise) without a fixed
-  // real-time sleep; the flush count is generous on purpose (cheap, and a
-  // scheduler hiccup must not flake the settle). Discriminating power
-  // receipted against the fence-disabled variant.
+  // real-time sleep; the flush count is generous so a scheduler hiccup
+  // cannot flake the settle.
   const settleRekeyWindow = async (): Promise<void> => {
     for (let i = 0; i < 10; i += 1) {
       await act(async () => {
@@ -160,10 +159,9 @@ describe("Chat presentation authentication control", () => {
     expect(clickSignOut(link).defaultPrevented).toBe(false);
   };
   it("IT-CONSOLE-AUTH-007 [FedRAMP AU-2/AU-3; SOC 2 CC6.1; ASVS V5.1]: a kept draft never persists a successor drawer when the invalidation's own cleanup failed (blocked arm)", async () => {
-    // The #403 receipted quota-cliff arm: invalidate returns false — its
-    // sweep and sentinel never land. Pre-fix (RED), the async rekey save and
-    // the pagehide flush wrote {"messages":[],"draft":"secret-kept-draft"}
-    // under the un-tombstoned successor key (probe receipt, DD §1).
+    // The quota-cliff arm: invalidate returns false — its own sweep and
+    // sentinel never land, so the owner's fence is the ONLY one that can
+    // refuse the async rekey save and the pagehide flush.
     const scope = makeScope("sess-505a");
     const invalidate = vi.fn(() => false);
     render(
