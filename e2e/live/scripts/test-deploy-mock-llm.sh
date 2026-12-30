@@ -4,7 +4,8 @@
 # Runs the deploy script against stubbed kubectl/kind (no cluster needed)
 # and asserts the generated scenario selectors are well-formed YAML with
 # unique, collision-free keywords, real workflow IDs, correct chain shapes,
-# fleet-only cluster_id, and fail-closed behavior on missing registrations.
+# fleet-only cluster_id, caller/phase scoping, and fail-closed behavior on
+# missing registrations.
 # Executed by ci.yml's live-lane-scripts job so the selector-generation
 # logic cannot silently regress between live runs.
 set -uo pipefail
@@ -220,6 +221,11 @@ for sel_name in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", 
     assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
+# Every keyword-driven selector must be af-gated: any one losing its gate can
+# steal KA requests — the #514 hazard class.
+for sel_name, sel in by.items():
+    if "keywords" in sel:
+        assert sel["caller"] == "af", sel_name
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
