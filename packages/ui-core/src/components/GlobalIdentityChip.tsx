@@ -29,9 +29,12 @@ export function GlobalIdentityChip() {
   const auth = useContext(AuthContext);
   const owner = useContext(ChatOwnerContext);
   const host = useInvestigationChatHost();
-  // Decision B on CONTENT, not object truthiness: only a VERIFIED auth
-  // principal renders the chip. The owner's never-null default projection
-  // (empty name/email) can never mint an unverified affordance, and no
+  // Decision B: only a VERIFIED auth principal renders the chip — without
+  // one (pre-verification) nothing renders; the session surface owns the
+  // sign-in path. A verified principal ALWAYS gets the sign-out
+  // affordance, even with empty name and email claims — honestly labeled
+  // with the canonical placeholder (AC-12: termination stays offered).
+  // The owner's never-null default projection is never consulted: no
   // owner can carry identity its AuthContext did not supply.
   const identity = auth?.user ? { name: auth.user.name, email: auth.user.email } : null;
   if (!identity) return null;
@@ -52,16 +55,19 @@ export function GlobalIdentityChip() {
     notifyAuthLifecycleChanged("signout-started");
     auth?.lifecycle?.invalidate("signout-started");
   };
-  // The visible prefix: an empty name or an email-in-name principal (an
-  // IdP whose preferredUsername is the UPN) renders the canonical
-  // placeholder so the separator never dangles and the email never shows
-  // (PII posture). The mask is deliberately case-INSENSITIVE where
-  // formatUserIdentity's dedup is case-sensitive — the mask is strictly
-  // more protective; the accessible name still carries the identity.
+  // The visible prefix: an empty name or an email-BEARING principal (the
+  // name IS the address, or a display string embedding it — an IdP whose
+  // preferredUsername is the UPN) renders the canonical placeholder so the
+  // separator never dangles and no address shows (PII posture). The
+  // boundary is CONTAINMENT of the full address: a bare local part
+  // ("sam.adams") is a legitimate display name and renders as-is — the
+  // posture hides the ADDRESS, not the person's name form. Stricter than
+  // formatUserIdentity's dedup, which governs the accessible name (the
+  // identity still shows there).
   const trimmedName = identity.name.trim();
-  const visibleName = !trimmedName || trimmedName.toLowerCase() === identity.email.trim().toLowerCase()
-    ? UNKNOWN_USER
-    : trimmedName;
+  const normalizedEmail = identity.email.trim().toLowerCase();
+  const emailLeak = normalizedEmail.length > 0 && trimmedName.toLowerCase().includes(normalizedEmail);
+  const visibleName = !trimmedName || emailLeak ? UNKNOWN_USER : trimmedName;
   return (
     <span className="kn-console-identity-chip">
       {visibleName} ·{" "}

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { useEffect, useRef, type MouseEvent } from "react";
 import { GlobalIdentityChip } from "./GlobalIdentityChip";
 import { ChatOwnerContext, ChatPresenter, PageLifetimeChatOwnerProvider, type PaneOwnerHandle } from "./ChatContainer";
+import type { ChatSurfacePresenterComponents } from "./chat-surface-presenter-seam";
 import { InvestigationChatHostProvider, useInvestigationChatHost } from "./InvestigationChatHost";
 import { AuthContext } from "../providers/auth";
 import { makeChipAuth } from "./banner-chip-test-support";
@@ -46,31 +47,42 @@ function SessionOpener() {
  * The #403 banner chip under the dock (host) topology: a stub owner host
  * reporting the presented session's handle, with a real host provider and a
  * session opened through the host seam. FRESH auth per cell (makeChipAuth)
- * so lifecycle assertions never bleed across cells. Control objectives:
- * FedRAMP AC-12, SC-7; OWASP ASVS V3.3; WCAG 1.3.1/4.1.2.
+ * so lifecycle assertions never bleed across cells. The presenter doubles
+ * live at MODULE scope (stable identities across renders — inline doubles
+ * would remount the OwnerHost subtree on every provider re-render); the
+ * sign-out dispatch rides a mutable holder the harness sets before render.
+ * Control objectives: FedRAMP AC-12, SC-7; OWASP ASVS V3.3; WCAG
+ * 1.3.1/4.1.2.
  */
+const harnessSignOut: { current: ((event: MouseEvent<HTMLAnchorElement>) => void) | null } = { current: null };
+const HarnessOwnerHost: ChatSurfacePresenterComponents["OwnerHost"] = ({ onHandle, children }) => {
+  useEffect(() => {
+    onHandle("pane-1", {
+      phase: undefined,
+      rrId: undefined,
+      streaming: false,
+      lastAgentText: undefined,
+      restored: false,
+      hasUserContent: false,
+      abandon: () => {},
+      signOut: (event) => { harnessSignOut.current?.(event); },
+    } satisfies PaneOwnerHandle);
+  }, [onHandle]);
+  return <>{children}</>;
+};
+const HarnessPresenter: ChatSurfacePresenterComponents["Presenter"] = () => null;
+
 function HostBannerHarness({ auth, onSignOut }: { auth: ReturnType<typeof makeChipAuth>; onSignOut: (event: MouseEvent<HTMLAnchorElement>) => void }) {
+  // Post-commit assignment: the dispatch must be current when a click
+  // lands, and render-time mutation of the holder is a react-hooks error.
+  useEffect(() => {
+    harnessSignOut.current = onSignOut;
+    return () => { harnessSignOut.current = null; };
+  }, [onSignOut]);
   return (
     <AuthContext.Provider value={auth}>
       <InvestigationChatHostProvider
-        presenter={{
-          Presenter: () => null,
-          OwnerHost: ({ onHandle, children }) => {
-            useEffect(() => {
-              onHandle("pane-1", {
-                phase: undefined,
-                rrId: undefined,
-                streaming: false,
-                lastAgentText: undefined,
-                restored: false,
-                hasUserContent: false,
-                abandon: () => {},
-                signOut: onSignOut,
-              } satisfies PaneOwnerHandle);
-            }, [onHandle]);
-            return <>{children}</>;
-          },
-        }}
+        presenter={{ Presenter: HarnessPresenter, OwnerHost: HarnessOwnerHost }}
       >
         <SessionOpener />
         <GlobalIdentityChip />
@@ -223,13 +235,50 @@ describe("GlobalIdentityChip — #403 banner sign-out (variant C1)", () => {
     expect(screen.getByRole("link", { name: /sign out as sre-user@kubernaut\.ai/i })).toBeInTheDocument();
   });
 
-  it("UT-CONSOLE-403-010 [PII posture, WCAG 1.3.1]: an IdP that puts the EMAIL in the name field (case-only mismatch included) never renders the address on screen", () => {
-    // ProxyAuthProvider's preferredUsername can be the UPN; the mask is
-    // case-insensitive so a casing-only difference still hides the email.
-    // The accessible name carries the identity (formatUserIdentity's
-    // case-sensitive dedup shows the raw name when it differs in case).
+  it("UT-CONSOLE-403-010 [PII posture, WCAG 1.3.1]: an ADDRESS-bearing principal never renders it on screen; a bare local part renders as the name", () => {
+    // The containment boundary: the name CONTAINING the full address
+    // (exact, case-only, or embedded in a display string) masks to the
+    // placeholder; a bare local part ("sam.adams") is a legitimate display
+    // name and renders as-is — the posture hides the ADDRESS, not the
+    // name form. The accessible name keeps the identity either way.
+    const masked: Array<{ name: string; email: string }> = [
+      { name: "sam.adams@corp.com", email: "sam.adams@corp.com" }, // exact
+      { name: "Sam.Adams@corp.com", email: "sam.adams@corp.com" }, // case-only
+      { name: "Sam Adams <sam.adams@corp.com>", email: "sam.adams@corp.com" }, // embedded
+    ];
+    for (const shape of masked) {
+      const auth = makeChipAuth();
+      auth.user = { name: shape.name, email: shape.email, initials: "SA", principalKey: "test:sre-user" };
+      const { container, unmount } = render(
+        <AuthContext.Provider value={auth}>
+          <GlobalIdentityChip />
+        </AuthContext.Provider>,
+      );
+      const chip = container.querySelector(".kn-console-identity-chip");
+      expect(chip, `shape: ${shape.name}`).not.toBeNull();
+      expect(chip!.textContent, `shape: ${shape.name}`).toBe("Unknown user · Sign out");
+      expect(chip!.textContent, `shape: ${shape.name}`).not.toContain("@");
+      unmount();
+    }
+    // Negative control: the local part alone renders as the visible name.
+    const localPartAuth = makeChipAuth();
+    localPartAuth.user = { name: "sam.adams", email: "sam.adams@corp.com", initials: "SA", principalKey: "test:sre-user" };
+    const { container: localContainer } = render(
+      <AuthContext.Provider value={localPartAuth}>
+        <GlobalIdentityChip />
+      </AuthContext.Provider>,
+    );
+    expect(localContainer.querySelector(".kn-console-identity-chip")!.textContent).toBe("sam.adams · Sign out");
+  });
+
+  it("UT-CONSOLE-403-011 [AC-12; WCAG 4.1.2]: a VERIFIED principal with NO usable identity (empty name AND email) still gets the sign-out affordance, honestly labeled", () => {
+    // Owner ruling (this session): a verified principal always gets the
+    // sign-out affordance (AC-12); the placeholder is the honest label for
+    // an IdP that returned no usable identity claims. Distinct from
+    // UT-403-004 (unverified — user null — renders nothing) and from
+    // UT-403-008 (owner-context arm).
     const auth = makeChipAuth();
-    auth.user = { name: "Sam.Adams@corp.com", email: "sam.adams@corp.com", initials: "SA", principalKey: "test:sre-user" };
+    auth.user = { name: "", email: "", initials: "??", principalKey: "test:sre-user" };
     const { container } = render(
       <AuthContext.Provider value={auth}>
         <GlobalIdentityChip />
@@ -238,7 +287,6 @@ describe("GlobalIdentityChip — #403 banner sign-out (variant C1)", () => {
     const chip = container.querySelector(".kn-console-identity-chip");
     expect(chip).not.toBeNull();
     expect(chip!.textContent).toBe("Unknown user · Sign out");
-    expect(chip!.textContent).not.toContain("@");
-    expect(screen.getByRole("link", { name: /sign out as Sam\.Adams@corp\.com \(sam\.adams@corp\.com\)/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /sign out as Unknown user/i })).toBeInTheDocument();
   });
 });
