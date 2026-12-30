@@ -1,5 +1,5 @@
 // Reassessment-trigger logic for the GENERATOR-LIMITATIONS records
-// (kubernaut-console issue #317): the two documented openapi-typescript
+// (kubernaut-console issue #317): the documented openapi-typescript
 // over-statements stay valid only while the pinned generator stays the one
 // the records were audited against. oas/pin.json records the generator
 // version; this module is the single source of truth for what "drift" means

@@ -82,6 +82,8 @@ New cells (UT-CONSOLE-STATUS prefix, this file's convention):
 
 The non-string-phase fatal boundary stays pinned by the EXISTING `UT-CONSOLE-STATUS-026` (round-1 finding 5: a near-duplicate new cell would be synthetic coverage of unchanged behavior — 026 runs unchanged through the new guard and remains the discriminating cell for that boundary).
 
+OCR-loop cells added during the gate rounds (all receipted in the round commit messages): `UT-CONSOLE-STATUS-055..061` (required-member-loss skip, non-record-params fatal, null-params skip, null-metadata dispatch, empty-rr_id skip, the rejection-branch table incl. the terminal-phase-skip pin, and the `final:true`+non-terminal arm) and `IT-CONSOLE-BANNER-005..007` (Cancelling/retained-Investigating/Cancelled banner mappings). The former `UT-054` (builder envelope) was folded into `UT-001` during the OCR round-5 dedupe — the builder contract lives in one place.
+
 Updated cells: the stale-session cell (`IT-CONSOLE-168-046`) and `useRRStatus.mock-stream.test.ts` cells move off `Investigating` to a CRD-valid phase. Existing cells 001-050 run unchanged (regression: no behavior change beyond scope decisions 4-5).
 
 Probes (empirical, pre-push):

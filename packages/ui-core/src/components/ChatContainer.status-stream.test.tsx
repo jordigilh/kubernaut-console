@@ -127,7 +127,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
   // #509: PHASE_MAP's new Cancelling entry — the CRD's in-flight
   // cancellation phase maps to the remediation banner (label "Executing"),
-  // never a terminal stage. Near-miss pair with Cancelled → complete.
+  // never a terminal stage. Near-miss pair with Cancelled → complete,
+  // pinned by the IT-CONSOLE-BANNER-007 sibling below.
   it("IT-CONSOLE-BANNER-005: a Cancelling phase maps to the remediation banner, never a terminal one", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
@@ -155,12 +156,13 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.getByTestId("phase-indicator")).not.toHaveTextContent("Timed Out");
   });
 
-  // #509: the retained inert Investigating display key stays mapped —
-  // chat-stream metadata fixtures still carry it, so a regression that
-  // drops the key must fail here. The chat fixture deliberately emits an
-  // rr_update WITHOUT a metadata phase so the status lane is the ONLY
-  // source of the investigation state (a fixture carrying phase
-  // "Investigating" would let both lanes satisfy the assertion).
+  // #509: the retained Investigating display key stays mapped — the status
+  // lane forwards unrecognized-but-string phases (UT-CONSOLE-STATUS-021
+  // forward compat), so a dropped key would regress any such name. The
+  // chat fixture deliberately emits an rr_update WITHOUT a metadata phase
+  // so the status lane is the ONLY source of the investigation state (a
+  // fixture carrying phase "Investigating" would let both lanes satisfy
+  // the assertion).
   it("IT-CONSOLE-BANNER-006: the retained Investigating display key still maps to the investigation banner", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
@@ -195,7 +197,43 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  it("IT-CONSOLE-CANCEL-001: explicit cancellation releases the active investigation through MCP", async () => {    mockCallMcpTool.mockResolvedValue({ result: { status: "cancelled" } });
+  // #509: the terminal half of the near-miss pair — Cancelled (terminal)
+  // maps to the complete banner on the STATUS lane, complementing
+  // IT-CONSOLE-BANNER-005's Cancelling (in-flight) → remediation.
+  it("IT-CONSOLE-BANNER-007: a Cancelled phase maps to the complete banner on the status lane", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      opts.onEvent?.({
+        kind: "status-update",
+        taskId: "t1",
+        contextId: "ctx-1",
+        status: { state: "working", message: { role: "agent", parts: [] } },
+        metadata: { type: "rr_update", rr_id: "rr-test-001", alert_name: "KubePodCrashLooping", namespace: "demo" },
+      });
+      opts.onComplete?.();
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Cancelled", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("phase-indicator")).toHaveTextContent("Complete");
+    });
+  });
+
+  it("IT-CONSOLE-CANCEL-001: explicit cancellation releases the active investigation through MCP", async () => {
+    mockCallMcpTool.mockResolvedValue({ result: { status: "cancelled" } });
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;

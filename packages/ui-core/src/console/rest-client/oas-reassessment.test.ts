@@ -1,5 +1,5 @@
 // Reassessment-gate unit tests for the #317 GENERATOR-LIMITATIONS records:
-// the pinned-generator drift logic is the control that keeps the two
+// the pinned-generator drift logic is the control that keeps the
 // documented openapi-typescript over-statements trustworthy (a record is only
 // valid while the generator stays the audited version — issue #317's
 // reassessment trigger). Business behavior, contract-integrity control

@@ -43,6 +43,16 @@ describe("buildStatusSubscribeRequest", () => {
     expect(req.method).toBe("status/subscribe");
     expect(req.params.rr_id).toBe("rr-abc-123");
     expect(req.id).toBeDefined();
+    // #509 work item 1: the builder is typed against the generated
+    // StatusSubscribeRequest (compile-truth rides tsc -b); the toEqual
+    // pins the ratified envelope bytes AND rejects extra members (folded
+    // from the former UT-054, OCR round-5 dedupe).
+    expect(req).toEqual({
+      jsonrpc: "2.0",
+      id: expect.any(String),
+      method: "status/subscribe",
+      params: { rr_id: "rr-abc-123" },
+    });
   });
 
   it("UT-CONSOLE-STATUS-002: generates unique ids for sequential requests", () => {
@@ -134,7 +144,9 @@ describe("subscribeRRStatus", () => {
       createSSEResponse([sseFrame({
         jsonrpc: "2.0", method: "status/update",
         // final:false pins the TERMINAL_PHASES set-membership arm; the
-        // final:true arm is covered by UT-021/058 (OCR round-4 finding).
+        // final:true arm is pinned by UT-061 (OCR round-5 finding: the
+        // round-4 comment's UT-021/058 claim was false — both pair
+        // final:true with an already-terminal phase).
         params: { rr_id: "rr-1", phase: "Completed", final: false, timestamp: "t1", metadata: {} },
       })])
     );
@@ -902,7 +914,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
   // lose a REQUIRED member the cell exercises (final, timestamp) fails
   // narrowing and is skipped — never dispatched on a partially-trusted
   // envelope. Pins the delta vs the pre-#509 truthiness path, which
-  // dispatched these frames. (rr_id loss fails the same single guard line.)
+  // dispatched these frames. (The rr_id arms are probed by UT-060.)
   it("UT-CONSOLE-STATUS-055: a status/update missing required params members is skipped, never dispatched", async () => {
     const onPhaseChange = vi.fn();
     const onError = vi.fn();
@@ -1005,7 +1017,14 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
   // member loss, 056 string params, 057 null params, 059 empty rr_id).
   it.each([
     ["update: non-record metadata string", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: "opaque" } }],
+    ["update: array metadata", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: [] } }],
     ["update: wrong-typed final", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", final: "true", metadata: {} } }],
+    ["update: absent rr_id", { jsonrpc: "2.0", method: "status/update", params: { phase: "Executing", timestamp: "t1", final: false, metadata: {} } }],
+    ["update: non-string rr_id", { jsonrpc: "2.0", method: "status/update", params: { rr_id: 42, phase: "Executing", timestamp: "t1", final: false, metadata: {} } }],
+    // Terminal-phase skip pin (OCR round-5): a terminal phase losing a
+    // required member is skipped WHOLE — the TERMINAL_PHASES backstop
+    // never sees it; the receipted narrowing-over-set outcome.
+    ["update: terminal phase with missing final", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} } }],
     ["closing: missing reconnect", { jsonrpc: "2.0", method: "status/closing", params: { reason: "token_expiry" } }],
     ["closing: non-string reason", { jsonrpc: "2.0", method: "status/closing", params: { reason: 42, reconnect: true } }],
   ])("UT-CONSOLE-STATUS-060: %s is skipped, never dispatched, never fatal", async (_label, frame) => {
@@ -1025,16 +1044,23 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  // #509 work item 1: the builder is typed against the generated
-  // StatusSubscribeRequest (compile-truth rides tsc -b); the behavioral half
-  // pins the ratified envelope bytes.
-  it("UT-CONSOLE-STATUS-054: buildStatusSubscribeRequest emits the ratified StatusSubscribeRequest envelope", async () => {
-    const req = buildStatusSubscribeRequest("rr-abc-123");
-    expect(req).toEqual({
-      jsonrpc: "2.0",
-      id: expect.any(String),
-      method: "status/subscribe",
-      params: { rr_id: "rr-abc-123" },
-    });
+  // OCR round-5 MED: the final:true arm of `params.final ||
+  // TERMINAL_PHASES.has(phase)` — final:true with a NON-terminal phase
+  // fires onTerminal; without this cell, deleting the `params.final` operand
+  // passed the whole suite.
+  it("UT-CONSOLE-STATUS-061: final:true with a non-terminal phase fires onTerminal", async () => {
+    const onPhaseChange = vi.fn();
+    const onTerminal = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      createSSEResponse([sseFrame({
+        jsonrpc: "2.0", method: "status/update",
+        params: { rr_id: "rr-1", phase: "Verifying", final: true, timestamp: "t1", metadata: {} },
+      })])
+    );
+
+    await subscribeRRStatus("rr-1", { onPhaseChange, onTerminal, onError: vi.fn(), maxRetries: 0 });
+
+    expect(onPhaseChange).toHaveBeenCalledWith("Verifying", {});
+    expect(onTerminal).toHaveBeenCalledWith("Verifying");
   });
 });

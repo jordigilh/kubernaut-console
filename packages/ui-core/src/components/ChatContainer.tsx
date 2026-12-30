@@ -41,8 +41,10 @@ import { WelcomeState } from "./WelcomeState";
 
 // Investigating (not a CRD phase; the backend never emits it) stays mapped
 // because unrecognized-but-string phases still flow through the status lane
-// (UT-CONSOLE-STATUS-021 forward compat) and chat-stream metadata fixtures
-// still carry the name — IT-CONSOLE-BANNER-006 pins this key.
+// (UT-CONSOLE-STATUS-021 forward compat) — dropping the key would silently
+// regress any such name to the rawBannerPhase fallback. IT-CONSOLE-BANNER-006
+// pins this key. Chat-stream metadata.phase does NOT pass through this map
+// (useChat.ts has its own phaseMap).
 const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Pending: "investigation", Processing: "investigation", Analyzing: "investigation", Investigating: "investigation",
   AwaitingApproval: "decision", Executing: "remediation", Verifying: "verifying",

@@ -24,13 +24,13 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  *    permits the combination. Runtime enforcement lives in
  *    investigations-read.ts: a withheld outcome carrying workspace data
  *    fails closed as unavailable (AC-6).
- * 2. BackendIncarnationConditional429 (yaml lines 2036-2038): the schema
+ * 2. BackendIncarnationConditional429 (yaml lines 2035-2037): the schema
  *    marks X-Kubernaut-Backend-Incarnation \`required: false\` (a
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
  *    code reads this header (zero non-generated references).
  * 3. postA2AStatus 200 body (issue #509, pin 51e97aaf; yaml lines
- *    353-364): the 200 text/event-stream media type is
+ *    353-359): the 200 text/event-stream media type is
  *    oneOf[StatusUpdateFrame, StatusClosingFrame] — openapi-typescript
  *    types the response body as a SINGLE frame union, but the wire body is
  *    a SEQUENCE of frames (status/update frames, a status/closing frame,
@@ -41,7 +41,7 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  *    frame-by-frame and hands each parsed payload to a2a-status-client.ts's
  *    narrowing guards.
  * 4. StatusSubscribeRequest.id (issue #509, pin 51e97aaf; yaml lines
- *    2316-2322): the schema declares the client request id as
+ *    2316-2327): the schema declares the client request id as
  *    oneOf[string, integer] with NO upper bound, and the backend echoes it
  *    byte-for-byte as raw bytes; the generated \`id?: string | number\`
  *    over-states a TS number's reach — JSON numbers parsed as IEEE doubles
@@ -71,15 +71,18 @@ export const GENERATOR_LIMITATIONS_BANNER = `/* GENERATOR-LIMITATIONS BEGIN
  * frame contract, kubernaut#2974), the SessionEvent-family schemas
  * (SessionEvent, SessionEventPayload, SessionTranscriptPage,
  * TranscriptCursor) and the /api/v1/console/sessions/{sessionID}/events
- * route, plus fresh-start description prose. All were audited against
- * openapi-typescript 7.13: the constructs are ones the existing contract
- * already exercises (const — emitted as literal types; oneOf — emitted as
- * unions, e.g. the 200 media type's StatusUpdateFrame | StatusClosingFrame;
- * additionalProperties open records; format). TWO over-statements are
- * minted by this very delta and recorded above: record 3 (the postA2AStatus
- * SSE body sequence) and record 4 (StatusSubscribeRequest.id precision);
- * their yaml line citations were re-anchored along with the existing
- * records' (3448-3449, 2036-2038).
+ * route, fresh-start description prose, and nine new optional follow-up
+ * string fields on AuditLifecycleEvent (question, answer, context_as_of,
+ * mcp_session_id, terminal_phase, bound_principal, requested_rr_id,
+ * refusal_correlation, followup_exchange_id — plain optional strings,
+ * audited: no new over-statement). The constructs are ones the existing
+ * contract already exercises (const — emitted as literal types; oneOf —
+ * emitted as unions, e.g. the 200 media type's StatusUpdateFrame |
+ * StatusClosingFrame; additionalProperties open records; format). TWO
+ * over-statements are minted by this very delta and recorded above:
+ * record 3 (the postA2AStatus SSE body sequence) and record 4
+ * (StatusSubscribeRequest.id precision); their yaml line citations were
+ * re-anchored along with the existing records' (3448-3449, 2035-2037).
  * Reassessment of the records is AUTOMATED (issue #317): oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift
