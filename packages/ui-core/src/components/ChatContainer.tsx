@@ -2963,8 +2963,11 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
  * rounds: those hand-rolled the identical DOM and were folded in). The
  * .kn-chat .kn-restored-notice CSS rule is the single padding source.
  * role=status, announced text per WCAG 1.3.1/4.1.2; the composer stays
- * usable in every state. */
-function ResyncNote({ title, text }: { title: string; text: string }) {
+ * usable in every state.
+ * #510: exported — the investigations pane renders the same standing
+ * incomplete-history note from the identical component, so the copy and
+ * markup cannot drift between the two surfaces. */
+export function ResyncNote({ title, text }: { title: string; text: string }) {
   return (
     <div className="kn-restored-notice" role="status">
       <div className="kn-approval-denied-card">
