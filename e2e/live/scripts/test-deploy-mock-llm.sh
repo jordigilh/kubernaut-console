@@ -312,6 +312,16 @@ for name, sel in by.items():
     assert sel["workflow_id"] == sel["tool_call"]["arguments"]["workflow_id"], name
     assert sel["severity"] == twin["severity"], name
     assert sel["root_cause"] == twin["root_cause"], name
+    # action_type must match the twin's presented workflow: the discovery
+    # planner queries list_workflows by it (the signal selectors' pin
+    # records the same constraint).
+    wf_action_type = {
+        "fix-statefulset-pvc-v1": "FixStatefulSetPVC",
+        "increase-memory-limits-v1": "IncreaseMemoryLimits",
+        "crashloop-rollback-v1": "RollbackDeployment",
+    }
+    twin_wf = twin["next_tool_call"]["next_tool_call"]["arguments"]["options"][0]["name"]
+    assert sel["action_type"] == wf_action_type[twin_wf], name
     dra = sel["tool_call"]["arguments"]["root_cause_analysis"]
     assert (dra["summary"], dra["severity"]) == (twin["root_cause"], twin["severity"]), name
 # The twinned set is a DELIBERATE boundary (plan §1 sibling examination):
@@ -368,17 +378,12 @@ for name, sel in by.items():
         assert cfg["scenarios"].get(name, {}).get("confidence") == 0.95, (
             f"{name}: every discovery-lane selector needs the confidence override"
         )
-# Pre-existing override asymmetry, pinned as-is (OCR round-2 finding): the
-# interactive twins of the twinned set are in the override loop EXCEPT
-# approval_dismiss and lifecycle_oom, which predate this diff without the
-# override — their journey shapes may not run the submit rebuild. Their
-# discovery twins DO carry it (uniform for the ka lane: every discovery
-# submit is a rebuild candidate). Whether the two interactive journeys
-# also need it is upstream-dependent and a #519 live-validation
-# watch-item; this pin makes the asymmetry visible rather than silently
-# changing either side.
-for twin_missing in ("console_e2e_approval_dismiss", "console_e2e_lifecycle_oom"):
-    assert twin_missing not in cfg["scenarios"], twin_missing
+# Known override asymmetry (#519 live-validation watch-item): the
+# interactive twins approval_dismiss and lifecycle_oom predate this diff
+# without the 0.95 confidence override their discovery twins carry.
+# Not negatively pinned, so resolving the asymmetry does not require
+# editing this test; several other interactive selectors (cancel,
+# contract_*, consent_gate) share the pre-existing gap.
 print("fleet manifest OK")
 PY
 
