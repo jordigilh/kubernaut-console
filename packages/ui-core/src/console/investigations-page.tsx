@@ -911,10 +911,11 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
       {state.status === "restored" && (
         <div className="kn-inv-history-transcript" role="region" aria-label="Chat history — read-only">
           {/* #510 (AU-2/AU-3): the restored view's honesty marker — the
-           * shared HistoryIncompleteNote (one copy of title and body for
-           * this pane and the chat surface); set by a save-time or
-           * read-time keyed eviction, or a resync gap. */}
-          {state.historyIncomplete && <HistoryIncompleteNote />}
+           * shared HistoryIncompleteNote (pane variant: a static
+           * transcript omits content; it does not re-walk recorded
+           * progress); set by a save-time or read-time keyed eviction,
+           * or a resync gap. */}
+          {state.historyIncomplete && <HistoryIncompleteNote variant="pane" />}
           <ol>
             {state.messages.map((message) => (
               <li key={message.id} data-role={message.role}>

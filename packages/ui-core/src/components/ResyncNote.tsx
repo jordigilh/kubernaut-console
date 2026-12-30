@@ -21,17 +21,22 @@ export function ResyncNote({ title, text }: { title: string; text: string }) {
   );
 }
 
-/** #510 (D7): the incomplete-history standing note — ONE copy of the title
- * and body for BOTH renderers (the chat owner's resync note stack and the
- * read-only investigations pane), so the wording cannot drift between the
- * surfaces; set by a save-time or read-time keyed eviction, or a resync
- * gap. AU-2/AU-3: a restored transcript never renders evicted keyed
- * content as complete history. */
-export function HistoryIncompleteNote() {
+/** #510 (D7): the incomplete-history standing note — ONE component for
+ * BOTH renderers (the chat owner's resync note stack and the read-only
+ * investigations pane) so the markup and title cannot drift between the
+ * surfaces; the body is VARIANT-scoped because the surfaces state
+ * different facts: the chat surface re-walks recorded progress ("since
+ * last viewed… content may repeat"), while the pane renders a static
+ * transcript that simply omits the evicted content. Set by a save-time or
+ * read-time keyed eviction, or a resync gap. AU-2/AU-3: a restored
+ * transcript never renders evicted keyed content as complete history. */
+export function HistoryIncompleteNote({ variant }: { variant: "chat" | "pane" }) {
   return (
     <ResyncNote
       title="Recorded progress incomplete"
-      text="Some earlier progress since this conversation was last viewed is not shown. Content may repeat what is already shown."
+      text={variant === "chat"
+        ? "Some earlier progress since this conversation was last viewed is not shown. Content may repeat what is already shown."
+        : "Some earlier progress in this conversation is not shown."}
     />
   );
 }

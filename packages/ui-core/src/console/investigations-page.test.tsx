@@ -26,6 +26,12 @@ import { consoleScreenRenderers } from "./screen-renderers";
 import { CHAT_HISTORY_MAX_MESSAGES, deriveChatHistoryKeys, deriveChatHistoryScopeKeys, writeSessionFenceStrict, type ChatHistoryScope } from "../lib/chat-history-store";
 import type { ChatConversationIdentity, ChatSurfacePhase, ChatSurfaceValue, QualifiedConversationBinding, WorkspaceConversationHost } from "../components/chat-surface";
 
+// The owner partition's scope (standalone backendUrl "" — a DIFFERENT
+// partition because key derivation hashes the literal source). One
+// module-level constant declared before its first use: every
+// cross-partition describe shares it.
+const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
+
 const listRoute: ConsoleRoute = { screenId: "investigations.list", params: {}, query: {} };
 const caseRoute = (caseId: string): ConsoleRoute => ({ screenId: "investigations.case", params: { caseId }, query: {} });
 
@@ -1608,7 +1614,7 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     expect(await screen.findByText(/investigate the crashloop/)).toBeVisible();
     // The standing note — the shared HistoryIncompleteNote both surfaces render.
     expect(await screen.findByText(/Recorded progress incomplete/)).toBeVisible();
-    expect(screen.getByText(/Some earlier progress since this conversation was last viewed is not shown/)).toBeVisible();
+    expect(screen.getByText(/Some earlier progress in this conversation is not shown/)).toBeVisible(); // the pane variant states the static-transcript fact
   });
 
   it("the note follows the CROSS-PARTITION ranked winner, never the also-ran: a newer marker-less drawer beats an older marked one (AU-2/AU-3/CC6.1)", async () => {
@@ -1641,10 +1647,11 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     // OWNER partition wins, so the owner's clean restore renders NO note
     // even though the binding partition's loser carried one. One shared
     // instant — two Date.now() calls could straddle a millisecond and
-    // silently un-tie the race.
+    // silently un-tie the race. Neutral conversation ids: age is
+    // irrelevant in this cell by construction.
     const tieSavedAt = Date.now() - 1_500;
-    await seedDrawerFor(OWNER_SCOPE, OLDER_CONV, tieSavedAt, "owner tie summary for rr-1", false);
-    await seedDrawerFor(HISTORY_SCOPE, NEWER_CONV, tieSavedAt, "binding tie summary for rr-1", true);
+    await seedDrawerFor(OWNER_SCOPE, "88888888-8888-4888-8888-888888888888", tieSavedAt, "owner tie summary for rr-1", false);
+    await seedDrawerFor(HISTORY_SCOPE, "77777777-7777-4777-8777-777777777777", tieSavedAt, "binding tie summary for rr-1", true);
     renderTerminalHistory({ ...surfaceValue("ready"), historyScope: OWNER_SCOPE });
     expect(await screen.findByText(/owner tie summary for rr-1/)).toBeVisible();
     expect(screen.queryByText(/binding tie summary for rr-1/)).toBeNull();
@@ -1840,10 +1847,6 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
 });
 
 const HISTORY_SCOPE_392: ChatHistoryScope = { source: "https://af", principal: "issuer|subject", session: "session-1" };
-// The owner partition's scope (standalone backendUrl "" — a DIFFERENT
-// partition because key derivation hashes the literal source). One
-// module-level constant: every cross-partition describe shares it.
-const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
 
 // ---------------------------------------------------------------------------
 // #392 CodeRabbit round-1: renderer-level conversation threading (arch
@@ -2008,7 +2011,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
       messages: [{ id: "b1", role: "agent", text: "legacy partition summary for rr-1", timestamp: 1, rrId: "rr-1" }],
       draft: "", phase: null, interruptedAtSave: false,
     }));
-    const surface = { ...surfaceValue("ready"), historyScope: { source: "", principal: "issuer|subject", session: "session-1" } };
+    const surface = { ...surfaceValue("ready"), historyScope: OWNER_SCOPE };
     render(
       <ChatSurfaceContext.Provider value={surface}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">
@@ -2020,7 +2023,7 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
   });
 
   it("both partitions empty renders the honest no-history note (CC6.1)", async () => {
-    const surface = { ...surfaceValue("ready"), historyScope: { source: "", principal: "issuer|subject", session: "session-1" } };
+    const surface = { ...surfaceValue("ready"), historyScope: OWNER_SCOPE };
     render(
       <ChatSurfaceContext.Provider value={surface}>
         <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">

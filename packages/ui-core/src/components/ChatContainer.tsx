@@ -3280,7 +3280,7 @@ export function ChatPresenter() {
        * marker — the latest read's completeness never clears an
        * unrecovered gap. */}
       {(resyncOutcome?.kind === "truncated" || historyIncomplete) && (
-        <HistoryIncompleteNote />
+        <HistoryIncompleteNote variant="chat" />
       )}
       {resyncOutcome?.kind === "recorded" && (
         <ResyncNote title="Recorded progress added" text="Progress recorded on the server was added to this conversation. It predates exact merge keys, so content may repeat what is already shown." />

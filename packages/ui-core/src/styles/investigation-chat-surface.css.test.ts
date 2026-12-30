@@ -59,18 +59,21 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     // padding (the .kn-chat-scoped rule never matches here); the p override
     // undoes the transcript's margin-0/pre-wrap capture so the note body
     // gets the same UA defaults the chat surface gets. Parity is pinned
-    // against the chat stylesheet itself — both paddings must stay equal.
-    const paddingOf = (source: string, selector: string) => new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`).exec(source)?.[1]?.match(/padding: ([^;]+);/)?.[1];
-    const chatPadding = paddingOf(chatCss, ".kn-chat .kn-restored-notice");
+    // against the chat stylesheet itself: FULL declaration values, exact
+    // equality (a prefix match would pass on a longer shorthand).
+    const declarationOf = (block: string, property: string) => new RegExp(`${property}: ([^;]+);`).exec(block)?.[1];
+    const chatBlock = /\.kn-chat \.kn-restored-notice \{([^}]*)\}/.exec(chatCss);
+    expect(chatBlock).not.toBeNull();
+    const chatPadding = declarationOf(chatBlock![1], "padding");
     expect(chatPadding).toBeDefined();
     const paneBlock = /\.kn-inv-history-transcript \.kn-restored-notice \{([^}]*)\}/.exec(css);
     expect(paneBlock).not.toBeNull();
-    expect(paneBlock![1]).toContain(`padding: ${chatPadding}`);
-    // Declaration-presence pins (not order/format) — the specificity
-    // argument is structural in the selector itself.
+    expect(declarationOf(paneBlock![1], "padding")).toBe(chatPadding);
+    // Declaration-presence pins, each anchored by its terminating semicolon
+    // — the specificity argument is structural in the selector itself.
     const override = /\.kn-inv-history-transcript \.kn-restored-notice p \{([^}]*)\}/.exec(css);
     expect(override).not.toBeNull();
-    for (const declaration of ["margin: 1em 0", "white-space: normal", "word-break: normal"]) {
+    for (const declaration of ["margin: 1em 0;", "white-space: normal;", "word-break: normal;"]) {
       expect(override![1]).toContain(declaration);
     }
   });
