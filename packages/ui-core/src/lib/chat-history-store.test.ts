@@ -4112,6 +4112,10 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 1 }, (_, i) => message({ id: `${prefix}-k-${i}`, timestamp: 10 + i })),
   ];
 
+  /** Cap+1 keyless messages — 002/003's over-cap shape with no keyed pair. */
+  const overCapKeylessMessages = (prefix: string): ChatMessage[] =>
+    Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 1 }, (_, i) => message({ id: `${prefix}-${i}`, timestamp: i + 1 }));
+
   it("UT-CONSOLE-510-001: a read-side count-cap keyed drop marks the restored view and writes nothing", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     // Cap+1 messages with TWO complete pairs (ascending serverTime): the
@@ -4138,7 +4142,7 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
 
   it("UT-CONSOLE-510-002: a keyless-only read-side eviction never marks — and a wrong-typed stored marker counts as absent for both fields", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    const keyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 1 }, (_, i) => message({ id: `rc-kl-${i}`, timestamp: i + 1 }));
+    const keyless = overCapKeylessMessages("rc-kl");
     seedLegacySnapshot(keyless);
     const restored = store.load();
     expect(restored).not.toBeNull();
@@ -4156,7 +4160,7 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
 
   it("UT-CONSOLE-510-003: a stored marker survives a keyless-only read-side trim (the OR never loses the stored value)", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    const keyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 1 }, (_, i) => message({ id: `rc-so-${i}`, timestamp: i + 1 }));
+    const keyless = overCapKeylessMessages("rc-so");
     seedLegacySnapshot(keyless, { historyIncomplete: true });
     const restored = store.load();
     expect(restored).not.toBeNull();
@@ -4186,7 +4190,7 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
 
-  it("UT-CONSOLE-510-005: readChatHistoryDrawer projects the same marker — both restore paths mark identically, bytes intact", () => {
+  it("UT-CONSOLE-510-005: readChatHistoryDrawer projects the same marker as load() — the shared fixture and predicate make both paths mark identically", () => {
     // The #389 non-destructive reader shares projectStoredSnapshot; the
     // marker must not diverge between load() and the reader (the discovery
     // restore path routes through this reader, not load()).
@@ -4204,6 +4208,23 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     const raw005 = readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!);
     expect(raw005.historyIncomplete).toBeUndefined();
     expect(raw005.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES + 1);
+  });
+
+  it("UT-CONSOLE-510-006: BOTH OR arms at once — a stored marker over an over-cap keyed-loss trim stays true while the trim still runs (the OR's full matrix)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 001's trim-loss shape PLUS 003's stored marker: an implementation
+    // that XORs the arms, lets the stored value suppress the trim's
+    // detection, or vice versa, fails here. AU-2/AU-3/CC6.1.
+    seedLegacySnapshot(overCapKeyedLossMessages("rc-both"), { historyIncomplete: true });
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true); // stored OR trim — both true
+    expect(restored!.storedHistoryIncomplete).toBe(true);
+    // The trim still ran: the over-cap window was cut and the oldest keyed
+    // pair evicted.
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages.some((m) => m.id === "rc-both-oldest")).toBe(false);
+    expect(restored!.messages.some((m) => m.id === "rc-both-anchor")).toBe(true);
   });
 
   it("UT-CONSOLE-510-007: an EXACTLY-at-cap snapshot never marks — the boundary is guarded twice, so the observable behavior is pinned", () => {

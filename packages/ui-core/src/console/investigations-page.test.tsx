@@ -1519,9 +1519,6 @@ describe("UT-CONSOLE-389-02: the workspace read settles the pending intent (plan
 
 describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.4)", () => {
   const HISTORY_SCOPE: ChatHistoryScope = { source: "https://af", principal: "issuer|subject", session: "session-1" };
-  // The owner partition's scope (standalone backendUrl "" — a DIFFERENT
-  // partition because key derivation hashes the literal source).
-  const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
   const OLDER_CONV = "66666666-6666-4666-8666-666666666666";
   const NEWER_CONV = "55555555-5555-4555-8555-555555555555";
 
@@ -1542,11 +1539,13 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
   };
 
   /** Seeds one rr-1-referencing drawer under an arbitrary scope — the
-   * cross-partition ranking cells put one drawer in EACH partition. */
-  const seedDrawerFor = async (scope: ChatHistoryScope, conversationId: string, savedAtOffsetMs: number, text: string, marked: boolean) => {
+   * cross-partition ranking cells put one drawer in EACH partition. The
+   * savedAt is ABSOLUTE so a tie cell can seed both partitions with the
+   * exact same instant. */
+  const seedDrawerFor = async (scope: ChatHistoryScope, conversationId: string, savedAt: number, text: string, marked: boolean) => {
     const derived = await deriveChatHistoryKeys(scope, conversationId);
     localStorage.setItem(derived!.snapshot, JSON.stringify({
-      version: 1, conversationId, savedAt: Date.now() - savedAtOffsetMs,
+      version: 1, conversationId, savedAt,
       messages: [{ id: `m-${conversationId}`, role: "agent" as const, text, timestamp: 2, rrId: "rr-1" }],
       draft: "", phase: null, interruptedAtSave: false,
       ...(marked ? { historyIncomplete: true } : {}),
@@ -1619,8 +1618,8 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     // winner — an owner-partition-always, first-partition, or
     // OR-across-candidates implementation would surface the older
     // drawer's note over the winner's honest marker-less restore.
-    await seedDrawerFor(OWNER_SCOPE, OLDER_CONV, 2_000, "older marked summary for rr-1", true);
-    await seedDrawerFor(HISTORY_SCOPE, NEWER_CONV, 1_000, "newer clean summary for rr-1", false);
+    await seedDrawerFor(OWNER_SCOPE, OLDER_CONV, Date.now() - 2_000, "older marked summary for rr-1", true);
+    await seedDrawerFor(HISTORY_SCOPE, NEWER_CONV, Date.now() - 1_000, "newer clean summary for rr-1", false);
     renderTerminalHistory({ ...surfaceValue("ready"), historyScope: OWNER_SCOPE });
     expect(await screen.findByText(/newer clean summary for rr-1/)).toBeVisible();
     expect(screen.queryByText(/older marked summary for rr-1/)).toBeNull();
@@ -1628,12 +1627,28 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
   });
 
   it("the reverse cross-partition rank: a newer marked drawer wins and its note renders (AU-2/AU-3)", async () => {
-    await seedDrawerFor(OWNER_SCOPE, NEWER_CONV, 1_000, "newer marked summary for rr-1", true);
-    await seedDrawerFor(HISTORY_SCOPE, OLDER_CONV, 2_000, "older clean summary for rr-1", false);
+    await seedDrawerFor(OWNER_SCOPE, NEWER_CONV, Date.now() - 1_000, "newer marked summary for rr-1", true);
+    await seedDrawerFor(HISTORY_SCOPE, OLDER_CONV, Date.now() - 2_000, "older clean summary for rr-1", false);
     renderTerminalHistory({ ...surfaceValue("ready"), historyScope: OWNER_SCOPE });
     expect(await screen.findByText(/newer marked summary for rr-1/)).toBeVisible();
     expect(screen.queryByText(/older clean summary for rr-1/)).toBeNull();
     expect(await screen.findByText(/Recorded progress incomplete/)).toBeVisible(); // the winner's own marker reaches the pane
+  });
+
+  it("a savedAt TIE keeps the OWNER partition's drawer — and its marker decides the note (the #392 tie rule through #510)", async () => {
+    // The ranking's tie-break (strict >, owner first) now also decides
+    // which drawer's marker reaches the pane: with equal savedAt the
+    // OWNER partition wins, so the owner's clean restore renders NO note
+    // even though the binding partition's loser carried one. One shared
+    // instant — two Date.now() calls could straddle a millisecond and
+    // silently un-tie the race.
+    const tieSavedAt = Date.now() - 1_500;
+    await seedDrawerFor(OWNER_SCOPE, OLDER_CONV, tieSavedAt, "owner tie summary for rr-1", false);
+    await seedDrawerFor(HISTORY_SCOPE, NEWER_CONV, tieSavedAt, "binding tie summary for rr-1", true);
+    renderTerminalHistory({ ...surfaceValue("ready"), historyScope: OWNER_SCOPE });
+    expect(await screen.findByText(/owner tie summary for rr-1/)).toBeVisible();
+    expect(screen.queryByText(/binding tie summary for rr-1/)).toBeNull();
+    expect(screen.queryByText(/Recorded progress incomplete/)).toBeNull(); // the tie-winner's own marker is the honest one
   });
 
   it("a READ-SIDE keyed loss marks the pane too — the projected marker (stored OR trim loss), never the stored bytes alone (AU-2/AU-3)", async () => {
@@ -1650,7 +1665,10 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
       messages: [
         { id: "ro", role: "agent", text: "evicted keyed oldest", timestamp: 1, serverMessageId: "mid-ro", serverTime: "2026-12-21T09:00:00Z" },
         { id: "ra", role: "agent", text: "t", timestamp: 2, serverMessageId: "mid-ra", serverTime: "2026-12-21T11:00:00Z" },
-        ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 1 }, (_, i) => ({ id: `rk-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i, ...(i === CHAT_HISTORY_MAX_MESSAGES - 2 ? { rrId: "rr-1", text: "retained summary for rr-1" } : {}) })),
+        ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 2 }, (_, i) => ({ id: `rk-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i })),
+        // The rrId rides the RETAINED last message, so the discovery match
+        // survives the trim (the keyed-first sweep evicts only "ro").
+        { id: "rk-rr", role: "agent", text: "retained summary for rr-1", timestamp: 999, rrId: "rr-1" },
       ],
       draft: "", phase: null, interruptedAtSave: false,
       stitchingProvenance: "bridge",
@@ -1822,6 +1840,10 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
 });
 
 const HISTORY_SCOPE_392: ChatHistoryScope = { source: "https://af", principal: "issuer|subject", session: "session-1" };
+// The owner partition's scope (standalone backendUrl "" — a DIFFERENT
+// partition because key derivation hashes the literal source). One
+// module-level constant: every cross-partition describe shares it.
+const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
 
 // ---------------------------------------------------------------------------
 // #392 CodeRabbit round-1: renderer-level conversation threading (arch
@@ -1930,8 +1952,6 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
   });
 
   it("the ACTUAL standalone source values find the owner's drawer partition — the chat owner saves with source:\"\" (CC6.1/AU-2/AU-3)", async () => {
-    // The owner's persistence scope in standalone: backendUrl "" (App.tsx).
-    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
     const conv = "33333333-3333-4333-8333-333333333333";
     const keys = await deriveChatHistoryKeys(OWNER_SCOPE, conv);
     localStorage.setItem(keys!.snapshot, JSON.stringify({
@@ -2055,7 +2075,6 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
   // AC-6/AU-2/AU-3.
   it("the globally-newest matching transcript renders across both partitions — not just the owner partition's", async () => {
     // Owner partition (source ""): an OLDER matching drawer.
-    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
     const ownerConv = "12121212-1212-4121-8121-121212121212";
     const ownerKeys = await deriveChatHistoryKeys(OWNER_SCOPE, ownerConv);
     localStorage.setItem(ownerKeys!.snapshot, JSON.stringify({
@@ -2089,7 +2108,6 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
   // other partition's readable transcript; only a denial with NO verified
   // transcript anywhere degrades. CC6.1.
   it("a FENCED owner partition does not shadow the binding partition's readable transcript; both denied degrades honestly", async () => {
-    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
     // Owner partition: readable matching drawer, then FENCED via its own
     // session sentinel.
     const ownerConv = "14141414-1414-4141-8141-141414141414";
@@ -2139,7 +2157,6 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
   // #392 round-2 synthesis row 8: equal savedAt across partitions keeps the
   // OWNER partition's transcript (deterministic tie-break, documented).
   it("equal savedAt across partitions keeps the owner partition's transcript (tie contract)", async () => {
-    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
     const ownerConv = "16161616-1616-4161-8161-161616161616";
     const ownerKeys = await deriveChatHistoryKeys(OWNER_SCOPE, ownerConv);
     const savedAt = Date.now() - 500;
@@ -2176,7 +2193,6 @@ describe("UT-CONSOLE-392-01: CodeRabbit round-1 fixes", () => {
   // read-time savedAt renders the REWRITTEN owner transcript; ranking on the
   // discovery-time value would show the older binding one. AC-6/AU-2/AU-3.
   it("cross-partition ranking uses the RESTORED snapshot's savedAt — a concurrent rewrite wins on its read-time timestamp", async () => {
-    const OWNER_SCOPE: ChatHistoryScope = { source: "", principal: "issuer|subject", session: "session-1" };
     const ownerConv = "18181818-1818-4181-8181-181818181818";
     const ownerKeys = await deriveChatHistoryKeys(OWNER_SCOPE, ownerConv);
     const ownerOldBytes = JSON.stringify({

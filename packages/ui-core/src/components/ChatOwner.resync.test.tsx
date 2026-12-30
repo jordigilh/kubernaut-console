@@ -142,12 +142,13 @@ async function seedCappedTailScenarioPreChange(originalsCount: number, tailLengt
  * cells' floors and withheld boundaries live at the window's newer end).
  * `extra` merges top-level fields (the pre-change cells' bridge stamp). */
 function appendStampAtCap(storage: Storage, key: string, stamp: Record<string, unknown>, extra: Record<string, unknown> = {}): void {
-  const raw = JSON.parse(String(storage.getItem(key))) as { messages: unknown[] } | null;
+  const raw = storage.getItem(key);
   if (raw === null) throw new Error(`snapshot absent under ${key} — the scenario's save never landed`);
-  expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
-  raw.messages.push(stamp);
-  raw.messages.shift();
-  storage.setItem(key, JSON.stringify({ ...raw, ...extra }));
+  const parsed = JSON.parse(raw) as { messages: unknown[] };
+  expect(parsed.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  parsed.messages.push(stamp);
+  parsed.messages.shift();
+  storage.setItem(key, JSON.stringify({ ...parsed, ...extra }));
 }
 
 let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;

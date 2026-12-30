@@ -12,6 +12,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(resolve(process.cwd(), "src/styles/investigation-chat-surface.css"), "utf8");
+const chatCss = readFileSync(resolve(process.cwd(), "src/styles/kubernaut-chat.css"), "utf8");
 
 describe("investigation-chat-surface.css (rules 12/14)", () => {
   const TOKENS = ["--kn-cs-surface-2", "--kn-cs-warn-bg", "--kn-cs-warn-edge", "--kn-cs-warn-text", "--kn-cs-ok-bg", "--kn-cs-ok-text", "--kn-cs-bad-bg", "--kn-cs-bad-text", "--kn-cs-info-bg", "--kn-cs-info-text"];
@@ -53,15 +54,20 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     expect(css).toMatch(/prefers-reduced-motion: reduce\)[\s\S]*?transition: none/);
   });
 
-  it("pads the #510 incomplete-history note and restores its body's UA defaults under the transcript region", () => {
+  it("pads the #510 incomplete-history note in parity with the chat root's rule, and restores its body's UA defaults", () => {
     // The pane carries its own scoped copy of the chat root's ResyncNote
-    // padding (the .kn-chat-scoped rule never matches here), and the p
-    // override undoes the transcript's margin-0/pre-wrap capture so the
-    // note body renders with the same UA defaults the chat surface gets.
-    // Declaration-presence pins (not order/format): the override must
-    // out-specify .kn-inv-history-transcript p, which is structural in the
-    // selector itself.
-    expect(css).toMatch(/\.kn-inv-history-transcript \.kn-restored-notice \{[^}]*padding: 0\.5rem 1rem;/);
+    // padding (the .kn-chat-scoped rule never matches here); the p override
+    // undoes the transcript's margin-0/pre-wrap capture so the note body
+    // gets the same UA defaults the chat surface gets. Parity is pinned
+    // against the chat stylesheet itself — both paddings must stay equal.
+    const paddingOf = (source: string, selector: string) => new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`).exec(source)?.[1]?.match(/padding: ([^;]+);/)?.[1];
+    const chatPadding = paddingOf(chatCss, ".kn-chat .kn-restored-notice");
+    expect(chatPadding).toBeDefined();
+    const paneBlock = /\.kn-inv-history-transcript \.kn-restored-notice \{([^}]*)\}/.exec(css);
+    expect(paneBlock).not.toBeNull();
+    expect(paneBlock![1]).toContain(`padding: ${chatPadding}`);
+    // Declaration-presence pins (not order/format) — the specificity
+    // argument is structural in the selector itself.
     const override = /\.kn-inv-history-transcript \.kn-restored-notice p \{([^}]*)\}/.exec(css);
     expect(override).not.toBeNull();
     for (const declaration of ["margin: 1em 0", "white-space: normal", "word-break: normal"]) {
