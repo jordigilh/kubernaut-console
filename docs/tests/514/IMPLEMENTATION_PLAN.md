@@ -95,3 +95,7 @@ The suite already pins the signal selectors' generated ConfigMap
 - KA rca-phase cross-matches from OTHER fixtures' conversations remain possible by design
   (the selector legally matches any KA rca-phase request carrying the signal name). Not
   widened beyond the validated scoping without owner authorization.
+- The test pins verify the emitted YAML, not the deployed image's phase-gate behavior: a
+  mock-llm image predating `phase` support (or strict-decoding on unknown keys) is
+  invisible to this suite. The lab receipts cover kubernaut@6431bfa0; pinning the image
+  tag/contract to that ref is beyond this slice (fresh-eyes finding 3, owner-scoped).
