@@ -1,8 +1,8 @@
-# #517 — summary-render predicate: RCA-first, staged fix
+# #519 — summary-render predicate: RCA-first, staged fix
 
-Spec of record for the #517 slice. Ratified on issue #517.
+Spec of record for the #519 slice (consolidates #517, closed as its duplicate — same defect, complementary evidence). Ratified on issue #519.
 
-## Preflight (on `fix/517-summary-render-predicate` @ 1f203215, cut from origin/main post-#515)
+## Preflight (on `fix/517-summary-render-predicate` @ 1f203215+, cut from origin/main post-#515)
 
 **The predicate.** `waitForInvestigationSummaryOrFailure`
 (`e2e/live/helpers.ts:824-836`) passes only when an element with
@@ -37,9 +37,9 @@ text-fallback only.
   investigation_summary at all (`autonomous-fix.spec.ts:99-104`) — by design,
   not this defect.
 
-#514's evidence says the sessions now complete and AA receives the result
-(post-#515), which primes (b) or (c) — but the mode is NOT yet proven against a
-post-#515 lane run. Which mode fires is Phase 1's deliverable.
+**#519's regression-window evidence (folded in from the helios08 session's tracker):** last green run 50462102366 (Dec 19) → first red 50600085913 (Dec 20); operator pin `9f99757` identical, scenarios pin `3e92b8d` identical, kubernaut +3 innocuous logging commits, console + PR #376 (the chat-surface cutover, merged 13 minutes after the green run started) — prime suspect at ~70% confidence. The cutover hypothesis maps onto this census's render-side branch: if the artifact ARRIVES but does not render, the fault is at the `AgentBubble`/`useChat` gates above. The two closing probes (delivery-vs-render trace; surviving signal_statefulset match attribution) run against the helios08 rebuild and classify the mode.
+
+**Corrected failure taxonomy (from run 52719736476's job logs, pre-#515):** the "29 failures/lane" conflates classes — the fleet lane had only 2 summary-render timeouts (both `approval-gate.spec.ts` approve path, #514-steal-compatible); the local lane had ZERO summary-render timeouts (its failures: `/oauth2/userinfo` 401 session expiry mid-run, plus the dependent-spec seeding cascade). The post-#515 lane run's taxonomy delta is the decisive input.
 
 **Regression window.** Recent structural changes on the render path:
 `757b1e22` (#493 count-cap eviction), `15b090f0` (#497 asNullableString sweep),
