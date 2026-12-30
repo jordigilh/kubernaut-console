@@ -1983,16 +1983,17 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       vi.advanceTimersByTime(100);
     });
     // The scalar payload renders no usable card data; the decision path must
-    // still fail closed with the LANDED-unbound message (a literal-null DTO
-    // maps to a token-less read — refreshApprovalBinding's "unbound"
-    // return), not a rejection.
+    // still fail closed. The refresh's re-read ALSO lands a literal-null
+    // payload: the no-data guard returns plain false (nothing landed — a
+    // fabricated stub card must not replace the operator's card), so the
+    // could-not-be-read banner is the outcome, never a rejection.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       await Promise.resolve();
     });
     expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(0);
     await waitFor(() => {
-      expect(screen.getByText(/reviewed-content binding for this approval request was re-read but carried no binding/i)).toBeInTheDocument();
+      expect(screen.getByText(/reviewed-content binding for this approval request could not be read\. Re-read the request before deciding/i)).toBeInTheDocument();
     });
     expect(unhandled).not.toHaveBeenCalled();
     process.off("unhandledRejection", unhandled);
@@ -3294,7 +3295,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // the denial branch's own banner and the card is replaced with the
   // re-read content.
   it("UT-CONSOLE-495-008: a binding denial whose re-read lands tokenless renders the denial branch's unbound banner", async () => {
-    const h = wireWireIdentityApprovalHarness({
+    // The harness is wired for its mock side effects only (no accessor
+    // drives this cell — the assertions run against the rendered output).
+    wireWireIdentityApprovalHarness({
       rarName: "rar-d",
       dtoUidForRead: (seq) => (seq === 1 ? "uid-1" : "uid-2"),
       tokenForRead: (seq) => (seq === 1 ? `v1:${"aa".repeat(32)}` : null),
@@ -3323,7 +3326,8 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   // The re-baselines moved its siblings to the "unbound" wording; this
   // pins the arm that remains.
   it("UT-CONSOLE-495-009: a transport-failure binding refresh renders the could-not-be-read banner", async () => {
-    const h = wireWireIdentityApprovalHarness({
+    // The harness is wired for its mock side effects only.
+    wireWireIdentityApprovalHarness({
       rarName: "rar-e",
       dtoUidForRead: () => "uid-1",
       tokenForRead: () => null,
@@ -3993,6 +3997,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    // Anchor the landing on the rendered read-2 content (the same-round
+    // re-read's own text — not the mock counter).
+    await waitFor(() => expect(screen.getByText(/Re-read round content/i)).toBeInTheDocument());
     // PIN the mid-flight disabled state the comment above claims: this
     // disabled state is decisionPending (R18-4, container-held) — the
     // owner's duplicate-dispatch guard, not the card-local `submitted`.

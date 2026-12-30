@@ -1607,7 +1607,19 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
         }
         return false;
       }
-      const approvalData = toApprovalRequest(parseApprovalToolResult(res.result), rarName);
+      const parsed = parseApprovalToolResult(res.result);
+      // The no-data guard: an empty/unparseable payload maps to {} (the
+      // standing fails-closed contract) and toApprovalRequest would
+      // fabricate a DEFAULT-STUB card from it (name fallback, standing
+      // deadline) — a fabricated card must never replace the operator's
+      // card, clear the access/denial notices, or reach the marker stamp
+      // as if it were live state. The refresh returns plain false
+      // (nothing landed; the caller's baseline and the could-not-be-read
+      // banner are the accurate outcome). The status path's stub RENDER
+      // is the pre-existing fails-closed contract, out of this change's
+      // scope.
+      if (Object.keys(parsed).length === 0) return false;
+      const approvalData = toApprovalRequest(parsed, rarName);
       // R3: the refresh is a read landing too — it learned the round
       // identity and supersedes a pre-existing resolution REGARDLESS of
       // the binding (a token-less refresh still learned both), so the
