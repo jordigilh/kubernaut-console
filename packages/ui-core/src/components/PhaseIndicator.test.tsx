@@ -253,9 +253,10 @@ describe("PhaseIndicator", () => {
   });
 
   it("UT-CONSOLE-497-006e: numeric deadline/started_at abstain — the elapsed-only form, never the windowed form", () => {
-    // Discriminating vs the old blind cast: `new Date(1750000000000)` was
-    // a VALID parse, so the old code computed a windowed total and
-    // rendered 'ea · elapsed / total'; the abstain renders elapsed-only.
+    // Discriminating vs the old blind cast: with a POSITIVE numeric
+    // window (start 1749999990000, deadline 1750000000000), the old code
+    // parsed both numbers into a windowed total and rendered
+    // 'Stabilizing · elapsed / total'; the abstain renders elapsed-only.
     render(
       <PhaseIndicator
         phase="verifying"
@@ -263,7 +264,7 @@ describe("PhaseIndicator", () => {
         phaseMetadata={{
           ea_phase: "Stabilizing",
           stabilization_deadline: 1750000000000,
-          started_at: 1750000000000,
+          started_at: 1749999990000,
         }}
       />
     );
