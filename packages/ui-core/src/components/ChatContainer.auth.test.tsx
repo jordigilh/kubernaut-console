@@ -60,6 +60,31 @@ describe("Chat presentation authentication control", () => {
       remove.mockRestore();
     }
   });
+  it("IT-CONSOLE-AUTH-006 [AC-12, SC-7; ASVS V3.3]: the invalidation's OWN sweep failing after the owner's succeeded blocks navigation — pinned via the invalidate mock, storage healthy", async () => {
+    // The quota-cliff window: the owner's sweep succeeds, then the
+    // lifecycle invalidate's internal sweep fails and returns false. The
+    // two failure arms render identical copy — the ARM is pinned by the
+    // invalidate mock (called, returned false), with storage healthy (no
+    // removeItem spy, nothing seeded).
+    const invalidate = vi.fn(() => false);
+    const scope = { source: "https://kubernaut.example.com", principal: "issuer\0sre-user", session: "sess-1" };
+    render(
+      <AuthContext.Provider value={{ ...makeChipAuth(), lifecycle: { generation: 1, isCurrent: () => true, invalidate, observeBackendIncarnation: vi.fn() } }}>
+        <ScopedChatOwnerProvider scope={scope}>
+          <ChatPresenter />
+          <GlobalIdentityChip />
+        </ScopedChatOwnerProvider>
+      </AuthContext.Provider>,
+    );
+    // The scoped owner mounts asynchronously (history-key derivation).
+    const link = await screen.findByRole("link", { name: /sign out as/i });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    fireEvent(link, click);
+    expect(invalidate).toHaveBeenCalledWith("signout-started");
+    expect(invalidate).toHaveReturnedWith(false);
+    expect(click.defaultPrevented).toBe(true);
+    expect(screen.getByText(/unable to clear conversation history from this browser/i)).toBeInTheDocument();
+  });
   it("IT-CONSOLE-AUTH-002 [FedRAMP AC-2/AC-6; SOC 2 CC6.1; OWASP ASVS V7.2.1]: exposes the authenticated username and email", () => {
     const { container } = render(
       <AuthContext.Provider value={makeChipAuth()}>

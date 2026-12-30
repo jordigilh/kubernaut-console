@@ -1403,9 +1403,19 @@ export function InvestigationChatHostProvider({
           // boundary before any user event task can run; only same-batch
           // programmatic invocation (the cell) reaches it.
           event.preventDefault();
-          return;
+        } else {
+          dispatch(event);
         }
-        dispatch(event);
+        // preventDefault is the failure signal on EVERY sign-out arm (the
+        // pane's sweep/invalidate-failure catches, and the gap refusal
+        // above). The presenter may be hidden (collapsed popover), so the
+        // PAGE-level notice — not pane-local state — carries the
+        // explanation; with the presenter expanded both surfaces render
+        // (intentional duplication). Success navigates the page away, so
+        // no notice can go stale after success.
+        if (event.defaultPrevented) {
+          setDegradedNotice("Sign-out did not complete — retry from the banner.");
+        }
       },
   }), [openSession, closeSession, popOut, openPanel, blockedMessage, liveCounts.liveCount, snippets, surfaceFenced, presentedPaneId, unresolvedSeatAttachRoute, handles]);
 
@@ -1564,6 +1574,9 @@ export interface InvestigationChatHostValue {
   /**
    * the PRESENTED session's sign-out handle for the
    * banner chip; null when nothing presents or the surface is fenced.
+   * Failure contract: a preventDefaulted event (the pane's cleanup
+   * failure, or the commit-gap refusal) surfaces the host's page-level
+   * notice — the presenter may be hidden (collapsed popover).
    */
   signOut: ((event: React.MouseEvent<HTMLAnchorElement>) => void) | null;
 }

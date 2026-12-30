@@ -2572,6 +2572,36 @@ it("IT-CONSOLE-SURFACE-403-001 [AC-12; ASVS V3.3]: the host projects the PRESENT
   expect(probeRef.api?.signOut).toBeNull();
 });
 
+it("IT-CONSOLE-SURFACE-403-005 [AC-12; WCAG 1.3.1/4.1.2]: a FAILED banner sign-out surfaces the PAGE-LEVEL notice — visible even with the presenter hidden — and success sets none", async () => {
+  // The failure signal is preventDefault (the pane's cleanup failure or
+  // the commit-gap refusal); the presenter may be hidden (collapsed
+  // popover), so the host's notice — not pane-local state — carries the
+  // explanation.
+  await openSessionOnFreshHost("failure notice");
+  const paneId = sessionIdOf(0);
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  // FAILURE arm: the pane's handle preventDefaults (storage-denied class).
+  act(() => bump(paneId, { signOut: (event: { defaultPrevented?: boolean; preventDefault: () => void }) => { event.preventDefault(); event.defaultPrevented = true; }, rrId: "rr-failure-notice" } as Partial<PaneOwnerHandle>));
+  const failingClick = { defaultPrevented: false, preventDefault: vi.fn(() => { failingClick.defaultPrevented = true; }) } as unknown as React.MouseEvent<HTMLAnchorElement>;
+  act(() => { probeRef.api!.signOut!(failingClick); });
+  await waitFor(() => expect(screen.getByText(/sign-out did not complete/i)).toBeVisible());
+  // The notice is dismissible (manual reset — no auto-clear).
+  const dismissed = screen.getAllByRole("button", { name: /dismiss/i }).find((button) => button.textContent === "Dismiss");
+  expect(dismissed).toBeDefined();
+  fireEvent.click(dismissed!);
+  await waitFor(() => expect(screen.queryByText(/sign-out did not complete/i)).toBeNull());
+  // SUCCESS arm: no preventDefault, no notice.
+  await act(async () => { await openSession("success sets no notice"); });
+  const secondPane = sessionIdOf(1);
+  await waitFor(() => expect(probeRef.api?.signOut).not.toBeNull());
+  const successClick = { defaultPrevented: false, preventDefault: vi.fn() } as unknown as React.MouseEvent<HTMLAnchorElement>;
+  act(() => { probeRef.api!.signOut!(successClick); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(screen.queryByText(/sign-out did not complete/i)).toBeNull();
+  expect(successClick.preventDefault).not.toHaveBeenCalled();
+  expect(secondPane).toBeTruthy();
+});
+
 it("IT-CONSOLE-SURFACE-403-002 [AC-12]: with nothing presenting the projection is null — an unpresented handle never leaks to the banner", async () => {
   renderHost();
   await waitFor(() => expect(probeRef.api).not.toBeNull());

@@ -2337,7 +2337,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // tears down — a stale sid must never dispatch (AC-12, M-7). A FALSE
       // return means the invalidation's OWN sweep failed after ours
       // succeeded (quota cliff between the two) — block navigation; the
-      // app's auth-error retry surface owns recovery.
+      // presenter's role=alert retry copy below is the visible surface,
+      // and the host's page-level notice mirrors it for a hidden presenter.
       const cleared = lifecycle?.invalidate("signout-started");
       if (cleared === false) {
         event.preventDefault();
@@ -2653,6 +2654,9 @@ export interface PaneOwnerHandle {
    * this pane's sign-out handle for the banner chip —
    * the same sweep + tombstone + boundary semantics the retired chat-header
    * avatar invoked; only the PRESENTED pane's handle reaches the banner.
+   * Failure contract: a preventDefaulted event is consumed by the host as
+   * the failure signal (its page-level notice carries the explanation
+   * when this presenter is hidden).
    */
   signOut: (event: MouseEvent<HTMLAnchorElement>) => void;
 }

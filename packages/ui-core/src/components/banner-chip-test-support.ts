@@ -33,8 +33,10 @@ export function makeChipAuth(): AuthContextValue {
       generation: 1,
       isCurrent: () => current,
       // A vi.fn seam (arg-assertable) that MODELS production: invalidating
-      // fences this tab (isCurrent flips to false); the boolean return is
-      // the cleanup outcome (true — the double's cleanup cannot fail).
+      // fences this tab (isCurrent flips to false). The boolean models the
+      // cleanup outcome: TRUE is the shared fixture's outcome (its cleanup
+      // cannot fail); cells probing the failure arm override the lifecycle
+      // inline with a false-returning double.
       invalidate: vi.fn(() => { current = false; return true; }),
       observeBackendIncarnation: vi.fn(),
     },
