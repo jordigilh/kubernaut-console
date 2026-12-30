@@ -1847,8 +1847,9 @@ export interface ChatHistorySaveInput {
    * The gap marker. `true` persists it, `false` clears it, and
    * `undefined` CARRIES FORWARD the same conversation's stored value (the
    * M-6 rule — the draft/pagehide flushes omit the field and must never
-   * drop the marker). A byte-trim eviction of a COMPLETE pair overrides
-   * the resolved value to `true` inside save() (store-atomic persist).
+   * drop the marker). A byte-trim or count-cap-trim eviction of a
+   * COMPLETE pair overrides the resolved value to `true` inside save()
+   * (store-atomic persist).
    */
   historyIncomplete?: boolean;
   /**
