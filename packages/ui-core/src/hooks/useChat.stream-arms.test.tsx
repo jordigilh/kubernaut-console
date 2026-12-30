@@ -834,17 +834,19 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
 
     expect(lastAgent(result3)?.phase).toBe("remediation");
 
-    // A null data part abstains the whole update — the dereference
-    // must not throw on a placeholder artifact.
+    // A null element in the parts array abstains — the find/filter
+    // dereferences must not throw.
     mockStream(({ onEvent, onComplete }) => {
       onEvent({
         kind: "artifact-update",
         taskId: "t1",
         contextId: "ctx-1",
         artifact: {
-          artifactId: "progress-null",
+          artifactId: "progress-null2",
           parts: [
+            null,
             { kind: "data", data: null, mediaType: "application/json" },
+            null,
           ],
           metadata: { type: "execution_progress" },
         },
@@ -853,11 +855,54 @@ describe("useChat stream-event untrusted-payload sibling casts (#503)", () => {
       });
       onComplete();
     });
-    const { result: result4 } = renderHook(() => useTestChat());
-    await act(async () => { await result4.current.sendMessage("test"); });
+    const { result: result5 } = renderHook(() => useTestChat());
+    await act(async () => { await result5.current.sendMessage("test"); });
 
-    expect(result4.current.error).toBeNull();
-    expect(lastAgent(result4)?.phase).toBeUndefined();
+    expect(result5.current.error).toBeNull();
+    expect(lastAgent(result5)?.phase).toBeUndefined();
+
+    // A non-string counter displays as pending, never a genuine zero
+    // (the #90 unavailable-vs-zero contract).
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({ rca: { severity: "high", confidence: 0.7, target: "x", causal_chain: [], tool_calls_count: "5" } }),
+      ));
+      onComplete();
+    });
+    const { result: result6 } = renderHook(() => useTestChat());
+    await act(async () => { await result6.current.sendMessage("test"); });
+
+    expect(lastAgent(result6)?.rca?.toolCallsCount).toBe(0);
+    expect(lastAgent(result6)?.rca?.metricsPending).toBe(true);
+
+    // An all-rejected options list is wire garbage — prior valid
+    // options survive; only a genuinely empty list clears.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({ options: [null, { workflow_id: { bad: 1 } }] }),
+      ));
+      onComplete();
+    });
+    const { result: result7 } = renderHook(() => useTestChat());
+    await act(async () => { await result7.current.sendMessage("test"); });
+
+    expect(lastAgent(result7)?.workflowOptions).toBeUndefined();
+
+    // Non-string parameter VALUES are filtered at the mapping — an
+    // object value must not reach the `${k}=${v}` interpolation.
+    mockStream(({ onEvent, onComplete }) => {
+      onEvent(statusEvent(
+        { type: "decision" },
+        JSON.stringify({ options: [{ workflow_id: "wf-mixed", parameters: { KEEP: "api", DROP: { toString: null } } }] }),
+      ));
+      onComplete();
+    });
+    const { result: result8 } = renderHook(() => useTestChat());
+    await act(async () => { await result8.current.sendMessage("test"); });
+
+    expect(lastAgent(result8)?.workflowOptions?.[0]?.parameters).toEqual({ KEEP: "api" });
   });
 
   it("UT-CONSOLE-503-003: a truthy object stabilization_window on the execution_progress artifact never throws — the dispatch survives and the window abstains", async () => {

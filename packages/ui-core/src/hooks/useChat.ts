@@ -142,11 +142,13 @@ function toWorkflowOption(o: unknown): WorkflowOption | undefined {
     // a2a-status-client strict-boolean precedent).
     recommended: o.recommended === true,
     ruledOutReason: asNullableString(o.ruled_out_reason) ?? undefined,
-    // Record-shape gate only (arrays excluded, the a2a-status-client
-    // precedent); value typing is unvalidated by design —
-    // render-only consumers.
+    // Record-shape gate (arrays excluded, the a2a-status-client
+    // precedent); only STRING values survive — an object value with a
+    // null toString throws at the `${k}=${v}` render interpolation.
     parameters: isRecord(o.parameters) && !Array.isArray(o.parameters)
-      ? (o.parameters as Record<string, string>)
+      ? (Object.fromEntries(
+          Object.entries(o.parameters).filter(([, v]) => typeof v === "string"),
+        ) as Record<string, string>)
       : undefined,
   };
 }
@@ -525,6 +527,37 @@ const A2A_NOT_DELIVERED_MESSAGE = "The message was not delivered.";
 // shared by the container's dispatch fallback parameter and the hook-level
 // negative pins so the sibling literal cannot drift.
 export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try again.";
+
+// Shared RCA metrics classification for both ingestion paths: a
+// counter that is absent OR malformed (non-number/non-finite) counts
+// as pending — a malformed counter must not display as a genuine
+// zero (the #90 unavailable-vs-zero display contract).
+function rcaMetrics(
+  rca: unknown,
+  earlyRca: boolean,
+  optionsPresent: boolean,
+  observedToolCalls: number,
+): { tokenMetricsPresent: boolean; tokenMetricsAvailable: boolean; metricsPending: boolean } {
+  const r = isRecord(rca) ? rca : {};
+  const counter = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  const has = (v: string): boolean => r[v] !== undefined;
+  const tokenMetricsPresent = has("prompt_tokens") || has("completion_tokens") || has("total_tokens");
+  const tokenMetricsAvailable = has("prompt_tokens") && has("completion_tokens") && has("total_tokens");
+  const zeroSerialized = counter(r.tool_calls_count) === 0 && counter(r.llm_turns) === 0
+    && (!optionsPresent || observedToolCalls > 0);
+  return {
+    tokenMetricsPresent,
+    tokenMetricsAvailable,
+    metricsPending: earlyRca
+      || counter(r.tool_calls_count) === undefined
+      || counter(r.llm_turns) === undefined
+      || (tokenMetricsPresent && !optionsPresent)
+      // Older early-RCA payloads serialized unavailable counters as
+      // zero instead of omitting them.
+      || zeroSerialized,
+  };
+}
 
 // The untrusted text of a parts array: a non-string part text
 // abstains to "" — every text-part join in this file shares this one
@@ -1700,7 +1733,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       streamDelivered = true;
 
       if (event.kind === "artifact-update") {
-        const dataPart = event.artifact.parts.find(
+        // A malformed parts array (non-array or null elements) must not
+        // throw at the find/filter dereferences below — the guarded
+        // spelling feeds every artifact arm.
+        const artifactParts = Array.isArray(event.artifact.parts)
+          ? event.artifact.parts.filter((p) => p != null)
+          : [];
+        const dataPart = artifactParts.find(
           (p): p is DataPart => p.kind === "data"
         );
 
@@ -1757,20 +1796,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               payload.rca.namespace,
             );
 
-            const tokenMetricsPresent = payload.rca.prompt_tokens !== undefined
-              || payload.rca.completion_tokens !== undefined
-              || payload.rca.total_tokens !== undefined;
-            const tokenMetricsAvailable = payload.rca.prompt_tokens !== undefined
-              && payload.rca.completion_tokens !== undefined
-              && payload.rca.total_tokens !== undefined;
-            const metricsPending = event.artifact.metadata?.schema === "early_rca"
-              || payload.rca.tool_calls_count === undefined
-              || payload.rca.llm_turns === undefined
-              || (tokenMetricsPresent && payload.options === undefined)
-              // Older early-RCA payloads serialized unavailable counters as
-              // zero instead of omitting them.
-              || (payload.rca.tool_calls_count === 0 && payload.rca.llm_turns === 0
-                && (payload.options === undefined || observedToolCallsRef.current > 0));
+            const { tokenMetricsAvailable, metricsPending } = rcaMetrics(
+              payload.rca,
+              event.artifact.metadata?.schema === "early_rca",
+              payload.options !== undefined,
+              observedToolCallsRef.current,
+            );
 
             updates.rca = toRcaData(payload.rca, {
               summary: asNullableString(payload.summary) ?? textFallback,
@@ -1803,9 +1834,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           }
 
           if (Array.isArray(payload.options)) {
-            updates.workflowOptions = payload.options
+            const mappedOptions = payload.options
               .map(toWorkflowOption)
               .filter((o): o is WorkflowOption => o !== undefined);
+            // An ALL-rejected non-empty list is wire garbage, not a
+            // no-matches result — prior valid options survive; only a
+            // genuinely empty list clears (the #127 empty contract).
+            if (mappedOptions.length > 0 || payload.options.length === 0) {
+              updates.workflowOptions = mappedOptions;
+            }
           }
 
           if (payload.searched_target && payload.signal_target) {
@@ -2225,18 +2262,12 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
               parsed.namespace,
               parsed.rca.namespace,
             );
-            const tokenMetricsPresent = parsed.rca.prompt_tokens !== undefined
-              || parsed.rca.completion_tokens !== undefined
-              || parsed.rca.total_tokens !== undefined;
-            const tokenMetricsAvailable = parsed.rca.prompt_tokens !== undefined
-              && parsed.rca.completion_tokens !== undefined
-              && parsed.rca.total_tokens !== undefined;
-            const metricsPending = event.metadata?.schema === "early_rca"
-              || parsed.rca.tool_calls_count === undefined
-              || parsed.rca.llm_turns === undefined
-              || (tokenMetricsPresent && parsed.options === undefined)
-              || (parsed.rca.tool_calls_count === 0 && parsed.rca.llm_turns === 0
-                && (parsed.options === undefined || observedToolCallsRef.current > 0));
+            const { tokenMetricsAvailable, metricsPending } = rcaMetrics(
+              parsed.rca,
+              event.metadata?.schema === "early_rca",
+              parsed.options !== undefined,
+              observedToolCallsRef.current,
+            );
 
             const parsedRrId = asNullableString(parsed.rr_id) ?? undefined;
             const parsedSignalName = asNullableString(parsed.signal_name) ?? undefined;
@@ -2269,9 +2300,15 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           }
 
           if (Array.isArray(parsed.options)) {
-            updates.workflowOptions = parsed.options
+            const mappedOptions = parsed.options
               .map(toWorkflowOption)
               .filter((o: WorkflowOption | undefined): o is WorkflowOption => o !== undefined);
+            // An ALL-rejected non-empty list is wire garbage, not a
+            // no-matches result — prior valid options survive; only a
+            // genuinely empty list clears (the #127 empty contract).
+            if (mappedOptions.length > 0 || parsed.options.length === 0) {
+              updates.workflowOptions = mappedOptions;
+            }
           }
 
           artifactRef.current = "";
