@@ -190,6 +190,12 @@ describe("toApprovalRequest (untrusted-payload normalization, #473)", () => {
     const emptySnake = toApprovalRequest({ review_token: "", reviewToken: "tok-camel", decided_by: "", decidedBy: "camel@acme.com" }, "rar-1");
     expect(emptySnake.reviewToken).toBeUndefined();
     expect(emptySnake.decidedBy).toBeUndefined();
+    // The spec-nesting boundary applies to the whole trio (data = spec ??
+    // parsed — the mapper routes every field through it).
+    const specNested = toApprovalRequest({ spec: { review_token: "tok-spec", decided_by: "spec@acme.com", rar_uid: "uid-spec" } }, "rar-1");
+    expect(specNested.reviewToken).toBe("tok-spec");
+    expect(specNested.decidedBy).toBe("spec@acme.com");
+    expect(specNested.rarUid).toBe("uid-spec");
   });
 
   it("UT-CONSOLE-473-009 (sweep, confidence/requiredBy): a non-finite or non-number confidence takes the 0 default; a non-string, empty, or unparseable requiredBy takes the standing deadline default — the countdown never receives a NaN-parse shape", () => {

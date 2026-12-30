@@ -2091,11 +2091,11 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // stamping contract restored, and the re-homed message itself never
       // receives this RAR's resolution, the ref checks below exclude it);
       // the rewrite-plus-mint-plus-stale-response interleave is (b)'s
-      // named blind spot (the pre-slice behavior for it).
-      // name-only). NOTE: the degradation is TWO-SIDED only — undefined ===
-      // undefined passes; a ONE-SIDED undefined (a defined ref against an
-      // undefined dispatchedUid, or vice versa) is a mismatch, by design
-      // (the abstains keep both sides undefined together on consistently
+      // named blind spot (the pre-slice behavior for it). NOTE: the
+      // degradation is TWO-SIDED only — undefined === undefined passes; a
+      // ONE-SIDED undefined (a defined ref against an undefined
+      // dispatchedUid, or vice versa) is a mismatch, by design (the
+      // abstains keep both sides undefined together on consistently
       // uid-less reads; a one-sided gap is the mixed-emission defensive
       // class, where failing closed — no stamp — is the safe direction).
       const dispatched = markerId === undefined ? undefined : msgs.find((m) => m.id === markerId);

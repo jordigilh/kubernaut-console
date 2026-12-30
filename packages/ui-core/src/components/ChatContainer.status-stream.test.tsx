@@ -2336,12 +2336,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     // rendered-content gates, and the harness's held-read fault flag
     // catches a second concurrent hold.
     const readUid = () => options?.fixedUid ?? `uid-${readSeq}`;
-    // fixedUid = the same-round retry shape: the reason must NOT claim a
-    // re-arm (the cell's premise is that this is the SAME round).
-    const readReason = () => {
-      if (options?.fixedUid) return "Re-read round content";
-      return readSeq === 1 ? "Production approval required" : "Re-armed round content";
-    };
+    // fixedUid = the same-round retry shape: the read-2 reason must NOT
+    // claim a re-arm (the cells' premise is SAME-round) but MUST differ
+    // from read 1 (the rendered gate discriminates the landing).
+    const readReason = () => (readSeq === 1
+      ? "Production approval required"
+      : options?.fixedUid ? "Re-read round content" : "Re-armed round content");
     // Read holding: once armed, reads resolve only
     // via resolveHeldRead until one is released (single-shot — the arming
     // clears with it); for the deferred-window interleaving. A
@@ -3334,9 +3334,12 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await waitFor(() => expect(screen.getByText(/Production approval required/i)).toBeInTheDocument());
 
     // From here the refresh's re-read REJECTS (transport failure): the
-    // refresh returns plain false — nothing landed, no writes.
+    // refresh returns plain false — nothing landed, no writes. Scoped to
+    // the READ tool only: an erroneous kubernaut_approve dispatch still
+    // hits the harness's loud diagnostic, pinning zero dispatches.
     mockCallMcpTool.mockImplementation(async (toolName: string) => {
-      throw new Error(`transport failure: ${toolName}`);
+      if (toolName === "kubernaut_get_approval_request") throw new Error(`transport failure: ${toolName}`);
+      throw new Error(`unexpected tool dispatch in the transport-failure cell: ${toolName}`);
     });
 
     await act(async () => {
@@ -3346,6 +3349,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     await act(async () => { await drainMicrotasks(8); });
     await waitFor(() => expect(screen.getByText(/No decision was sent: the reviewed-content binding for this approval request could not be read\. Re-read the request before deciding/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled());
+    expect(mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_approve")).toHaveLength(0);
   });
 
   // DTO-uid acceptance cells (DD docs/tests/495, G1/G2/G4/G7 + G6/G8 below).
