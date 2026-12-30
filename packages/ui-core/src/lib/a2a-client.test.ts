@@ -943,8 +943,8 @@ describe("streamA2A error-detail wire string (#497)", () => {
 
   it("UT-CONSOLE-497-005e: a truthy non-string error message abstains — the fatal Error carries the standing fallback, no fence", async () => {
     // Pre-fix the message object template-coerced into the probe strings;
-    // the abstain spelling surfaces the same fallback the malformed-
-    // envelope path uses, and no fence fires.
+    // the abstain spelling surfaces the wire error fallback (the
+    // malformed-envelope path surfaces its own distinct message).
     const onAuthenticationRequired = vi.fn();
     const onError = vi.fn();
     const fetchFn = vi.fn().mockResolvedValue(createSSEResponse([sseFrame({
