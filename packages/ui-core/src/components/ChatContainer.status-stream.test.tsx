@@ -3343,7 +3343,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-495-010: a stale read returning after an SSE re-arm keeps the newer identity — the delayed response never stamps", async () => {
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-f",
-      dtoUidForRead: () => "uid-a",
+      // Reads 1-2 predate the re-arm (uid-a); the post-re-arm replay read
+      // carries the CURRENT round's uid-b.
+      dtoUidForRead: (seq) => (seq <= 2 ? "uid-a" : "uid-b"),
       holdApproveSuccess: true,
       holdRefreshRead: true,
       artifactsByTurn: { 1: [{ name: "rar-f", rarUid: "uid-a", confidence: 0.9, confidenceLevel: "High", reason: "Round A", requiredBy: new Date(Date.now() + 300_000).toISOString() }] },
@@ -3402,14 +3404,14 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     await waitFor(() => expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved"));
 
-    // Recovery (the latch release): the abstaining landing released the
-    // fetch latch, so a phase replay starts a NEW read (the watchdog can
-    // re-fetch the current round's card).
+    // Recovery (the latch release, SAME-PHASE): the abstaining landing
+    // released the fetch latch, so a REPLAYED AwaitingApproval — a fresh
+    // status event with NO phase exit — starts a NEW read. The phase-exit
+    // effect clears the latch independently, so a phase cycle would prove
+    // nothing; only this shape pins that the ABSTAIN released it. The
+    // replay read carries the CURRENT round's uid (it started after the
+    // re-arm), so it lands cleanly.
     const readsAfterStale = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
-    await act(async () => {
-      h.phase("Executing");
-      await Promise.resolve();
-    });
     await act(async () => {
       h.phase("AwaitingApproval");
       await drainMicrotasks(2);
@@ -3428,7 +3430,9 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   it("UT-CONSOLE-495-011: a first-pickup read starting before the marker abstains when an SSE re-arm lands mid-flight — the minted identity survives and the replay re-fetches", async () => {
     const h = wireWireIdentityApprovalHarness({
       rarName: "rar-g",
-      dtoUidForRead: () => "uid-a",
+      // Read 1 predates the re-arm (uid-a — the held stale read); the
+      // post-re-arm replay read carries the CURRENT round's uid-b.
+      dtoUidForRead: (seq) => (seq === 1 ? "uid-a" : "uid-b"),
       holdRefreshRead: true,
       holdReadFrom: 1,
     });
@@ -3471,12 +3475,11 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     expect(screen.getByTestId("approval-ref-resolution").textContent).toContain("Approved");
 
-    // The latch was released: a phase replay starts a new read.
+    // The latch was released: a SAME-PHASE replay (fresh status event, no
+    // phase exit — the phase-exit effect clears the latch independently, so
+    // a phase cycle would prove nothing) starts a new read. The replay read
+    // carries the CURRENT round's uid (it started after the re-arm).
     const readsAfterStale = mockCallMcpTool.mock.calls.filter((c) => c[0] === "kubernaut_get_approval_request").length;
-    await act(async () => {
-      h.phase("Executing");
-      await Promise.resolve();
-    });
     await act(async () => {
       h.phase("AwaitingApproval");
       await drainMicrotasks(2);
