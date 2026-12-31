@@ -68,9 +68,14 @@ typed RCA fields (`root_cause`/`severity`/`contributing_factors`), and
 `tool_call: {name: "submit_result_with_workflow"}` with no arguments.
 Because `submit_result_with_workflow` is a discovery-tool name
 (`isDiscoveryToolName`, tool_policy.go:79-86), `hasDiscoveryOverride`
-suppresses the verbatim script serve and routes the conversation through
-the three-step planner; the final split submit is rebuilt from the typed
-fields by `respondWithSubmitToolCall` (scripted args are never served).
+suppresses the verbatim script serve on three-step requests and routes the
+conversation through the three-step planner; the final split submit is
+rebuilt from the typed fields by `respondWithSubmitToolCall`. On a
+split-only request (no list tools — a shape the live lane never sends),
+the configured call is served and `buildToolArguments` synthesizes the
+complete `analysisJSON` payload from the typed fields BECAUSE the args
+are nil (response/openai.go:185-186) — the no-arguments choice is
+load-bearing, and copied-in arguments would shadow the synthesis.
 A `phase: workflow_selection` selector would be rejected without
 workflow_id upstream (overrides.go:355-364); `workflow_discovery` is
 also the scope KA's split-tool requests actually infer.

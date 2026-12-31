@@ -241,10 +241,11 @@ for sel_name, sel in by.items():
             # #520: the workflow-selection companion must carry the split
             # name that phase advertises, plus the planner inputs
             # (list_workflows queries by action_type; the rebuilt submit
-            # needs the workflow_id). No arguments: the planner rebuilds
-            # the payload from typed fields; a copied-in RCA argument block
-            # would be served verbatim only on a split-only request shape
-            # the live lane never sends.
+            # needs the workflow_id). No arguments is load-bearing: with a
+            # nil args map the mock synthesizes the complete analysisJSON
+            # payload from the typed fields on split-only requests
+            # (buildToolArguments, response/openai.go:185-186); a copied-in
+            # RCA argument block would shadow that synthesis.
             assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
             assert "arguments" not in sel["tool_call"], sel_name
             assert sel["workflow_id"] and sel["action_type"], sel_name

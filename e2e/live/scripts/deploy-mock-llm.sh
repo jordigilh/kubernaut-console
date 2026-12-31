@@ -349,13 +349,16 @@ emit_signal_selector() {
           - "Fixture condition intentionally induced for the live lane"
           - "Signal ${signal} fired from the fixture's Prometheus rule"
         tool_call:
-          # No arguments: KA's phase-3 toolset advertises the three-step
-          # discovery tools (toolDefinitionsForPhase, DD-KA-019), so
-          # hasDiscoveryOverride (isDiscoveryToolName includes the split
-          # submit) suppresses this script and the planner owns the
-          # conversation. A split-only request WITHOUT the list tools would
-          # serve this verbatim with empty args and fail the parse — that
-          # shape does not occur in the live lane.
+          # Deliberately no arguments. On KA's phase-3 requests (three-step
+          # tools advertised, toolDefinitionsForPhase/DD-KA-019),
+          # hasDiscoveryOverride suppresses this script and the discovery
+          # planner owns the conversation, rebuilding the final submit from
+          # the typed fields. On a split-only request (no list tools — a
+          # shape the live lane never sends), the configured call IS
+          # served, and buildToolArguments then synthesizes the complete
+          # analysisJSON payload from the typed fields BECAUSE the args are
+          # nil (response/openai.go:185-186) — copied-in arguments would
+          # shadow that synthesis.
           name: "submit_result_with_workflow"
 YAML
 }
