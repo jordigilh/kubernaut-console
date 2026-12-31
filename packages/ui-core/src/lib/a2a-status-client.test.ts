@@ -551,7 +551,7 @@ describe("subscribeRRStatus", () => {
     await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), onTerminal, maxRetries: 0 });
 
     // final is a REQUIRED member; a wrong-typed value fails the whole
-    // envelope (the receipted decision) — nothing dispatches, nothing
+    // envelope — nothing dispatches, nothing
     // forges a terminal.
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onTerminal).not.toHaveBeenCalled();
@@ -1256,14 +1256,14 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
   // (complements 048 absent-params, 053 malformed reconnect, 055 required-
   // member loss, 056 string params, 057 null params, 059 empty rr_id).
   // Non-record metadata is NOT here — it abstains to the empty record
-  // (main's #497 discipline, UT-CONSOLE-STATUS-497-005).
+  // (abstention pinned by UT-CONSOLE-STATUS-497-005).
   it.each([
     ["update: wrong-typed final", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", final: "true", metadata: {} } }],
     ["update: absent rr_id", { jsonrpc: "2.0", method: "status/update", params: { phase: "Executing", timestamp: "t1", final: false, metadata: {} } }],
     ["update: non-string rr_id", { jsonrpc: "2.0", method: "status/update", params: { rr_id: 42, phase: "Executing", timestamp: "t1", final: false, metadata: {} } }],
     // Terminal-phase skip pin: a terminal phase losing a
     // required member is skipped WHOLE — the TERMINAL_PHASES backstop
-    // never sees it; the receipted narrowing-over-set outcome.
+    // never sees it; the narrowing-over-set outcome.
     ["update: terminal phase with missing final", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} } }],
     ["closing: missing reconnect", { jsonrpc: "2.0", method: "status/closing", params: { reason: "token_expiry" } }],
     ["closing: non-string reason", { jsonrpc: "2.0", method: "status/closing", params: { reason: 42, reconnect: true } }],

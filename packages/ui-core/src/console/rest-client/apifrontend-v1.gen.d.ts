@@ -19,7 +19,7 @@
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
  *    code reads this header (zero non-generated references).
- * 3. postA2AStatus 200 body (issue #509, pin 51e97aaf; yaml lines
+ * 3. postA2AStatus 200 body (pin 51e97aaf; yaml lines
  *    353-359): the 200 text/event-stream media type is
  *    oneOf[StatusUpdateFrame, StatusClosingFrame] — openapi-typescript
  *    types the response body as a SINGLE frame union, but the wire body is
@@ -33,7 +33,7 @@
  *    (asStatusUpdateParams / asStatusClosingParams — params-only scope;
  *    the envelope's jsonrpc/id members are unchecked, method routing
  *    discriminates the frame and a stray member has no consumer).
- * 4. Request-id precision (issue #509, pin 51e97aaf; StatusSubscribeRequest
+ * 4. Request-id precision (pin 51e97aaf; StatusSubscribeRequest
  *    at yaml lines 2316-2327, pre-existing twins JsonRpcRequest.id at
  *    2259-2262 and JsonRpcResponse.id at 2279-2282): the schemas declare
  *    the request id as oneOf[string, integer] with NO upper bound, and the
@@ -46,7 +46,7 @@
  *    client only WRITES string ids. (The in-stream `parsed.error` branch
  *    is a legacy lane the ratified backend never emits — failures are
  *    HTTP-level; the 400 envelope's rr_not_found is therefore surfaced as
- *    a generic fatal today. Receipted as a #509 plan residual:
+ *    a generic fatal today. Recorded as a plan residual:
  *    400-envelope parsing is follow-up work.)
  *
  * Hand-narrowing the generated types is deliberately NOT done: gen:oas
@@ -68,9 +68,9 @@
  * semantics); no schema, example, or response-shape change, so the records
  * then listed (1-2) still stood at that pin; their line citations were
  * re-anchored once more.
- * Re-audit note (issue #509, pin 51e97aaf, 2026-12-30): the delta vs the
+ * Re-audit note (pin 51e97aaf, 2026-12-30): the delta vs the
  * previous pin adds the six Status* schemas (the ratified /a2a/status SSE
- * frame contract, kubernaut#2974), the SessionEvent-family schemas
+ * frame contract), the SessionEvent-family schemas
  * (SessionEvent, SessionEventPayload, SessionTranscriptPage,
  * TranscriptCursor) and the /api/v1/console/sessions/{sessionID}/events
  * route, fresh-start description prose, and nine new optional follow-up
@@ -87,7 +87,7 @@
  * JsonRpcResponse.id before this pin and is now recorded; their yaml line
  * citations were re-anchored along with the existing records'
  * (3448-3449, 2036-2038).
- * Reassessment of the records is AUTOMATED (issue #317): oas/pin.json
+ * Reassessment of the records is AUTOMATED: oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift
  * (up or down; override OAS_ALLOW_GENERATOR_DRIFT=1 only for the re-audit

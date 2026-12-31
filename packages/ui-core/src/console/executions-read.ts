@@ -38,7 +38,7 @@
 //   is a contract violation, never silently accepted).
 // - No retry, no cache, no fixture fallback inside this adapter.
 //
-// Delivered contract note (kubernaut#2833, delivered at pin 008641737, now at pin 51e97aaf): the audit-sourced
+// Delivered contract note (pin 51e97aaf): the audit-sourced
 // execution-HISTORY family has now landed upstream and ships as its own
 // adapter (execution-history-read.ts, #381). Two contract deltas remain
 // load-bearing:

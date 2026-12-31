@@ -1,6 +1,6 @@
 // Business-level tests for the #381 execution-history read adapter
 // (audit-reconstructed sibling of the #319 live executions family,
-// kubernaut #2833 / PR #2837 delivered at pin 008641737, now at pin 51e97aaf).
+// delivered at pin 008641737, now at pin 51e97aaf).
 //
 // Control objectives (presentation adjuncts; the backend enforces the real
 // boundary): fail-securely on every error and malformed body (OWASP ASVS

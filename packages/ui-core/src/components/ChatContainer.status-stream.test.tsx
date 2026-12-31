@@ -143,7 +143,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #509: PHASE_MAP's new Cancelling entry — the CRD's in-flight
+  // PHASE_MAP's Cancelling entry — the CRD's in-flight
   // cancellation phase maps to the remediation banner (label "Executing"),
   // never a terminal stage. Near-miss pair with Cancelled → complete,
   // pinned by the IT-CONSOLE-BANNER-016 sibling below.
@@ -175,7 +175,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
   });
 
   /**
-   * #509: emits an rr_update chat-stream event WITHOUT a metadata phase, so
+   * Emits an rr_update chat-stream event WITHOUT a metadata phase, so
    * the status lane is the ONLY source of the banner phase (the shared
    * emitRRFromChatStream carries phase "Investigating", which would let
    * both lanes satisfy a banner assertion).
@@ -192,7 +192,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     onComplete?.();
   }
 
-  // #509: the retained Investigating display key stays mapped — the status
+  // The retained Investigating display key stays mapped — the status
   // lane forwards unrecognized-but-string phases (UT-CONSOLE-STATUS-021
   // forward compat), so a dropped key would regress any such name. The
   // phase-less fixture makes the status lane the only phase source.
@@ -223,7 +223,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
-  // #509: the terminal half of the near-miss pair — Cancelled (terminal)
+  // The terminal half of the near-miss pair — Cancelled (terminal)
   // maps to the complete banner on the STATUS lane, complementing
   // IT-CONSOLE-BANNER-014's Cancelling (in-flight) → remediation.
   it("IT-CONSOLE-BANNER-016: a Cancelled phase maps to the complete banner on the status lane", async () => {

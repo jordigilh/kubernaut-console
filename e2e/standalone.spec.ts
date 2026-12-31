@@ -313,7 +313,7 @@ test.describe("Standalone Mode E2E", () => {
 
     // Mock the status stream endpoint to return phase transitions
     await page.route("**/a2a/status", async (route) => {
-      // #509: frames are contract-legal StatusUpdateFrame payloads (the
+      // Frames are contract-legal StatusUpdateFrame payloads (the
       // client's narrowing guard skips non-conforming frames), and the
       // phases are CRD-vocabulary names (Investigating is not).
       const sseFrames = [
