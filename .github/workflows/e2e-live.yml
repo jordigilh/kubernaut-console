@@ -535,40 +535,75 @@ jobs:
 
           # Derive the base references from the same pinned SHA the matrix
           # builds: dependabot re-pins these digests weekly, so a hardcoded
-          # list here would silently desync and drop the protection. The sed
-          # arms capture ARG BUILDER_IMAGE/BASE_IMAGE defaults plus literal
-          # FROM lines (with optional --platform=); `scratch` and stage-alias
-          # FROMs like ${BUILDER_IMAGE} (already covered by the ARG arms) are
-          # dropped. Every surviving candidate must then be a digest-pinned
-          # registry reference — anything else (a quoted ARG default, a
-          # host-less FROM like golang:1.26@sha256:…) fails loudly instead
-          # of silently reverting that base to an in-build registry pull.
-          mapfile -t candidates < <(
-            for dockerfile in aianalysis apifrontend authwebhook data-storage \
-              effectivenessmonitor-controller fleetmetadatacache gateway \
-              kubernautagent notification-controller \
-              remediationorchestrator-controller signalprocessing-controller \
-              workflowexecution-controller db-migrate; do
-              sed -n \
-                -e 's/^ARG BUILDER_IMAGE=\([^[:space:]]\+\).*/\1/p' \
-                -e 's/^ARG BASE_IMAGE=\([^[:space:]]\+\).*/\1/p' \
-                -e 's/^FROM \(--platform=[^[:space:]]\+ \)\?\([^[:space:]]\+\).*/\2/p' \
-                "kubernaut/docker/${dockerfile}.Dockerfile"
-            done | grep -vFx 'scratch' | grep -v "\${" || true
-          )
-          if (( ${#candidates[@]} == 0 )); then
-            echo "::error::no base-image references extracted from the kubernaut Dockerfiles" >&2
-            exit 1
-          fi
+          # list here would silently desync and drop the protection. Every
+          # FROM base in these Dockerfiles must resolve to a digest-pinned
+          # registry reference — `scratch`, a literal, or an ARG default —
+          # and anything else (a missing Dockerfile, an unexpanded ${...},
+          # a host-less FROM like golang:1.26@sha256:…) fails loudly
+          # instead of silently reverting that base to an in-build registry
+          # pull (#527).
+          dockerfiles=(aianalysis apifrontend authwebhook data-storage \
+            effectivenessmonitor-controller fleetmetadatacache gateway \
+            kubernautagent notification-controller \
+            remediationorchestrator-controller signalprocessing-controller \
+            workflowexecution-controller db-migrate)
           refs=()
-          for candidate in "${candidates[@]}"; do
-            if [[ "${candidate}" =~ ^[a-z0-9.-]+(:[0-9]+)?/.+@sha256:[0-9a-f]{64}$ ]]; then
-              refs+=("${candidate}")
-            else
-              echo "::error::base image '${candidate}' is not a digest-pinned registry reference; refusing to silently drop its prefetch" >&2
+          for dockerfile in "${dockerfiles[@]}"; do
+            path="kubernaut/docker/${dockerfile}.Dockerfile"
+            if [[ ! -f "${path}" ]]; then
+              echo "::error::missing Dockerfile ${path} at the pinned kubernaut SHA" >&2
               exit 1
             fi
+            # ARG defaults resolve per-file: a shared map would let one
+            # Dockerfile's ARG silently overwrite another's and resolve
+            # FROMs against a base that file never declares.
+            declare -A arg_defaults=()
+            from_bases=()
+            mapfile -t extracted < <(
+              sed -n \
+                -e 's/^[[:space:]]*ARG \([A-Z_][A-Z0-9_]*\)=\([^[:space:]]*\).*/\1=\2/p' \
+                -e 's/^[[:space:]]*FROM \(--platform=[^[:space:]]\+ \)\?\([^[:space:]]\+\).*/\2/p' \
+                "${path}" || true
+            )
+            for line in "${extracted[@]}"; do
+              if [[ "${line}" =~ ^[A-Z_][A-Z0-9_]*= ]]; then
+                arg_defaults["${line%%=*}"]="${line#*=}"
+              else
+                from_bases+=("${line}")
+              fi
+            done
+            for base in "${from_bases[@]}"; do
+              if [[ "${base}" == "scratch" ]]; then
+                continue
+              fi
+              candidate="${base}"
+              depth=0
+              while [[ "${candidate}" == *"\${"* ]]; do
+                depth=$((depth + 1))
+                if (( depth > 3 )); then
+                  echo "::error::base reference '${base}' in ${path} nests variables more than 3 deep; refusing to guess" >&2
+                  exit 1
+                fi
+                var="${candidate#\$\{}"
+                var="${var%%\}*}"
+                if [[ -z "${arg_defaults[${var}]:-}" ]]; then
+                  echo "::error::FROM variable \${${var}} in ${path} has no ARG default; refusing to guess its base image" >&2
+                  exit 1
+                fi
+                candidate="${arg_defaults[${var}]}"
+              done
+              if [[ "${candidate}" =~ ^[a-z0-9.-]+(:[0-9]+)?/.+@sha256:[0-9a-f]{64}$ ]]; then
+                refs+=("${candidate}")
+              else
+                echo "::error::base image '${candidate}' (from ${base} in ${path}) is not a digest-pinned registry reference; refusing to silently drop its prefetch" >&2
+                exit 1
+              fi
+            done
           done
+          if (( ${#refs[@]} == 0 )); then
+            echo "::error::no base-image references resolved from the kubernaut Dockerfiles" >&2
+            exit 1
+          fi
           mapfile -t refs < <(printf '%s\n' "${refs[@]}" | sort -u)
 
           mkdir -p artifact
