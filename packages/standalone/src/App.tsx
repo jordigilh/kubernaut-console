@@ -92,7 +92,7 @@ const investigationsRead = fenceInvestigationsReadService(createInvestigationsRe
 // generation remount in ConsoleApp.
 const executionsRead = createExecutionsReadService({ getToken: () => authProvider.getToken() });
 
-// (delivered at pin 008641737, now at pin 51e97aaf): the audit-reconstructed
+// Delivered at pin 008641737, now at pin 51e97aaf: the audit-reconstructed
 // execution-history family reads through the same console REST seam and
 // auth boundary (GET /api/v1/console/execution-history and its detail read).
 // Gated by the DISTINCT kubernaut_list/get_workflow_execution_history
