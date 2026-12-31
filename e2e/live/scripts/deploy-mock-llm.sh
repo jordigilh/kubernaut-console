@@ -90,6 +90,7 @@ done
 # analysisJSON emits confidence 0 and the AA marks "Low confidence
 # workflow, requires human review".
 for selector in console_e2e_signal_statefulset console_e2e_signal_memory console_e2e_signal_crashloop \
+  console_e2e_signal_statefulset_wf_select console_e2e_signal_memory_wf_select console_e2e_signal_crashloop_wf_select \
   console_e2e_approval console_e2e_approval_decline console_e2e_approvals_review \
   console_e2e_approvals_review_2 console_e2e_full_remediation console_e2e_lifecycle \
   console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q console_e2e_339_r console_e2e_339_s; do
@@ -282,6 +283,18 @@ YAML
 # payload parsed clean with no review gate.
 # force_text is deliberately NOT set: run 46420471770 showed it breaks the
 # discovery turns, which need tool calls for the three-step protocol.
+#
+# #520: emits TWO phase-scoped blocks per signal. #514 scoped the RCA block
+# so it stops stealing KA's discovery-phase requests, but left that
+# conversation without a selector (it fell to the default registry, which
+# serves a foreign RCA — no workflow card, approval-gate journeys time
+# out). The wf_select block completes the split: it matches the
+# workflow-selection conversation (inferred ka/workflow_discovery from the
+# advertised #760 split submits) and carries the split name, a
+# discovery-tool name, so the mock's discoveryOverride routes the
+# conversation through the three-step planner and the final submit is
+# rebuilt from the typed fields (mirrors upstream
+# phaseIsolationScenarios2498, scenario_history_selection_2496.go:57-79).
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" severity="$5" ns="$6" kind="$7" name="$8" api_version="$9"
   local uuid
@@ -323,6 +336,23 @@ emit_signal_selector() {
             confidence: 0.95
             investigation_outcome: "actionable"
             actionable: true
+      - name: "${sel_name}_wf_select"
+        caller: "ka"
+        phase: "workflow_discovery"
+        signal_patterns: ["${signal}"]
+        match_last_only: false
+        workflow_id: "${uuid}"
+        action_type: "${action_type}"
+        root_cause: "Scripted console live-E2E root cause for ${kind}/${name} in ${ns} (${signal})."
+        severity: "${severity}"
+        contributing_factors:
+          - "Fixture condition intentionally induced for the live lane"
+          - "Signal ${signal} fired from the fixture's Prometheus rule"
+        tool_call:
+          # No arguments: live-lane phase-3 requests always advertise the
+          # three-step tools, so discoveryOverride suppresses this script
+          # and the planner owns the conversation (#520 review note 2).
+          name: "submit_result_with_workflow"
 YAML
 }
 

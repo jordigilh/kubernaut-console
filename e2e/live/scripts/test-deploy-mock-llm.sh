@@ -62,7 +62,7 @@ docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 assert [d["kind"] for d in docs] == ["ConfigMap", "Deployment", "Service"], "manifest docs"
 cfg = yaml.safe_load(docs[0]["data"]["scenarios.yaml"])
 sels = cfg["scenario_selectors"]
-assert len(sels) == 24, f"expected 24 selectors, got {len(sels)}"
+assert len(sels) == 27, f"expected 27 selectors, got {len(sels)}"
 
 by = {s["name"]: s for s in sels}
 assert len(by) == len(sels), "duplicate selector names"
@@ -218,9 +218,14 @@ assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 # interactive discovery requests and serves a phase-illegal submit_result (#514).
 # Every signal-driven selector is scoped to the autonomous RCA moment and every
 # keyword-driven selector af-gated — either losing its gate can steal KA requests.
-# The sweep is property-keyed on signal_patterns/keywords, the discriminator
-# fields the current emitters set; a selector carrying NEITHER property is a
-# loud failure below (it would fall outside the caller/phase sweep).
+# #520 splits the signal-driven pair per phase: the rca block keeps the
+# phase-legal submit_result, and each signal gains a workflow_discovery
+# companion carrying the split name that phase advertises (#760) — without
+# it the workflow-selection conversation fell to the default registry after
+# #514 and no workflow card ever rendered. The sweep is property-keyed on
+# signal_patterns/keywords, the discriminator fields the current emitters
+# set; a selector carrying NEITHER property is a loud failure below (it
+# would fall outside the caller/phase sweep).
 # The call-site-specific fields stay name-pinned: sig/mem for pattern,
 # action_type, tool_call; cl for pattern, action_type, tool_call — the
 # shared emitter's payload shape is pinned via sig.
@@ -230,14 +235,38 @@ for sel_name, sel in by.items():
         "outside the caller/phase sweep (#514)"
     )
     if "signal_patterns" in sel:
-        assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
+        assert sel["caller"] == "ka", sel_name
         assert "keywords" not in sel, sel_name
+        if sel["phase"] == "workflow_discovery":
+            # #520: the workflow-selection companion must carry the split
+            # name that phase advertises, plus the planner inputs
+            # (list_workflows queries by action_type; the rebuilt submit
+            # needs the workflow_id).
+            assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
+            assert sel["workflow_id"] and sel["action_type"], sel_name
+            assert sel["root_cause"] and sel["severity"] and sel["contributing_factors"], sel_name
+        else:
+            assert sel["phase"] == "rca", sel_name
+            assert sel["tool_call"]["name"] == "submit_result", sel_name
     if "keywords" in sel:
         assert sel["caller"] == "af", sel_name
         assert "phase" not in sel, sel_name
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
+# #520: each workflow_discovery companion must share its signal's catalog
+# workflow and pattern — a companion pointing at another fixture's UUID
+# would pass every structural check and still submit the wrong workflow.
+for rca_name, pattern, uuid in (
+    ("console_e2e_signal_statefulset", "kubestatefulsetreplicasmismatch", "aaaaaaaa-0000-0000-0000-000000000003"),
+    ("console_e2e_signal_memory", "containermemoryexhaustionpredicted", "aaaaaaaa-0000-0000-0000-000000000001"),
+    ("console_e2e_signal_crashloop", "kubepodcrashlooping", "aaaaaaaa-0000-0000-0000-000000000002"),
+):
+    wf = by[rca_name + "_wf_select"]
+    assert wf["signal_patterns"] == [pattern], wf["name"]
+    assert wf["workflow_id"] == uuid == by[rca_name]["workflow_id"], (
+        wf["name"], "the companion must share its signal's registered catalog workflow"
+    )
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
@@ -276,10 +305,12 @@ assert sorted(cfg["scenarios"]) == [
     "console_e2e_approvals_review", "console_e2e_approvals_review_2",
     "console_e2e_audit_lifecycle", "console_e2e_full_remediation",
     "console_e2e_lifecycle", "console_e2e_signal_crashloop",
-    "console_e2e_signal_memory", "console_e2e_signal_statefulset",
+    "console_e2e_signal_crashloop_wf_select", "console_e2e_signal_memory",
+    "console_e2e_signal_memory_wf_select", "console_e2e_signal_statefulset",
+    "console_e2e_signal_statefulset_wf_select",
     "crashloop", "oomkilled",
 ], "scenario overrides"
-for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s"):
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_signal_statefulset_wf_select", "console_e2e_signal_memory_wf_select", "console_e2e_signal_crashloop_wf_select", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s"):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "confidence override required (respondWithSubmitToolCall rebuilds signal submits from typed fields; interactive chat selectors need it for the AF-conversation match)"
 print("fleet manifest OK")
 PY
