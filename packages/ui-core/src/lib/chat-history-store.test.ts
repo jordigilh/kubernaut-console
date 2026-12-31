@@ -4212,9 +4212,10 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
 
   it("UT-CONSOLE-510-006: BOTH OR arms at once — a stored marker over an over-cap keyed-loss trim stays true while the trim still runs", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    // 001's trim-loss shape PLUS 003's stored marker: this input fails XOR
-    // and AND combinations of the two arms (the marker reads false where
-    // the honest OR reads true). Variants that keep true on
+    // 001's trim-loss shape PLUS 003's stored marker: this input fails the
+    // XOR combination (false where the honest OR reads true). The AND
+    // combination coincides with OR here — 001 and 003's single-arm
+    // shapes are what catch it. Variants that keep true on
     // (stored=true, trim=true) — e.g. stored-suppresses-trim — are
     // equivalent mutants AT THIS SURFACE (the projection's only observable
     // is the boolean); the trim-ran assertions below pin that the trim
