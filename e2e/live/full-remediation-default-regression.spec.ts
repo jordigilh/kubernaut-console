@@ -8,6 +8,7 @@ import {
   CRASHLOOP_WORKFLOW,
   fixtureNamespace,
   startPeriodicScreenshots,
+  revealDecisionControlsOnPanel,
 } from "./helpers";
 
 /**
@@ -119,6 +120,12 @@ test.describe("Full-remediation default — workflow auto-discovery regressions"
 
     await test.step("assert workflow options were auto-discovered and presented without a separate 'fix it' follow-up", async () => {
       const firstWorkflowCard = page.getByTestId(/^workflow-card-/).first();
+      // Decision controls render only on the investigation panel; the
+      // detached popover suppresses them behind its "Open panel →" CTA.
+      await expect(async () => {
+        await revealDecisionControlsOnPanel(page);
+        expect(await firstWorkflowCard.count()).toBeGreaterThan(0);
+      }).toPass({ timeout: 30_000, intervals: [1_000] });
       await expect(
         firstWorkflowCard,
         `a matching workflow (${CRASHLOOP_WORKFLOW}) should render automatically after RCA ` +

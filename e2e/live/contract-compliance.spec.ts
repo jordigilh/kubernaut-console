@@ -12,6 +12,7 @@ import {
   CRASHLOOP_ALTERNATIVE_WORKFLOWS,
   fixtureNamespace,
   startPeriodicScreenshots,
+  revealDecisionControlsOnPanel,
 } from "./helpers";
 
 /**
@@ -99,6 +100,9 @@ test.describe("Contract compliance — integration-guide.md checklist", () => {
       await expect(async () => {
         const phase = (await page.locator(".kn-phase-label").textContent().catch(() => null))?.trim();
         if (phase && /^(Complete|Failed|Timed Out)$/.test(phase)) return;
+        // Decision controls render only on the investigation panel; the
+        // detached popover suppresses them behind its "Open panel →" CTA.
+        await revealDecisionControlsOnPanel(page);
         expect(await noActionButton.count()).toBeGreaterThan(0);
       }).toPass({ timeout: 30_000, intervals: [1_000] });
       if (await noActionButton.isVisible().catch(() => false)) {
@@ -190,6 +194,12 @@ test.describe("Contract compliance — integration-guide.md checklist", () => {
     // RCA renders first, discovery completes after it) — Playwright's
     // default 5s expect timeout races that hop and failed 1.5s early.
     // Real-backend budget, same convention as approval-gate.spec.ts.
+    // Decision controls render only on the investigation panel; the
+    // detached popover suppresses them behind its "Open panel →" CTA.
+    await expect(async () => {
+      await revealDecisionControlsOnPanel(page);
+      expect(await workflowCards.count()).toBeGreaterThan(0);
+    }).toPass({ timeout: WORKFLOW_CARDS_TIMEOUT_MS, intervals: [1_000] });
     await expect(workflowCards.first()).toBeVisible({ timeout: WORKFLOW_CARDS_TIMEOUT_MS });
     await expect(workflowCards.first().getByText(CRASHLOOP_WORKFLOW)).toBeVisible({ timeout: WORKFLOW_CARDS_TIMEOUT_MS });
     await expect(

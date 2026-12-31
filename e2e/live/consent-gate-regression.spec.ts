@@ -9,6 +9,7 @@ import {
   fixtureNamespace,
   startPeriodicScreenshots,
   waitForNoActionButton,
+  assertNoDecisionSurface,
 } from "./helpers";
 
 /**
@@ -116,10 +117,16 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
       page.locator(".kn-phase-label"),
       "PhaseIndicator only renders once an investigation is engaged — it must stay unmounted here",
     ).not.toBeVisible();
-    await expect(
+    // Decision controls render only on the investigation panel, and the
+    // detached popover suppresses them behind its "Open panel →" CTA. The
+    // reveal runs on every poll of the window so a wrongly-rendered card
+    // cannot hide behind an unopened popover while the assertion watches.
+    await assertNoDecisionSurface(
+      page,
       page.getByTestId(/^workflow-card-/).first(),
+      5_000,
       "no workflow options should render without a real decision from a real investigation",
-    ).not.toBeVisible();
+    );
   });
 
   test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {

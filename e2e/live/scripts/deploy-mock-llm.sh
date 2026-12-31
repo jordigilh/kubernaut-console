@@ -297,8 +297,19 @@ YAML
 # phaseIsolationScenarios2498, scenario_history_selection_2496.go:57-79).
 emit_signal_selector() {
   local sel_name="$1" signal="$2" workflow_name="$3" action_type="$4" severity="$5" ns="$6" kind="$7" name="$8" api_version="$9"
-  local uuid
-  uuid="$(workflow_uuid "$workflow_name")" || exit 1
+  # ${10} (optional): "no_workflow" switches the discovery companion to the
+  # no-workflow shape for DELIBERATELY INERT fixtures (#525) — see the
+  # companion block below.
+  local companion_mode="${10:-}" uuid rca_identity_lines=""
+  # The no-workflow pair must not depend on a catalog workflow the inert
+  # fixture is designed never to match — resolve the uuid (a live
+  # fail-closed kubectl lookup) and emit the identity lines only for the
+  # workflow-bearing shapes. rca_identity_lines is assigned (never
+  # declare-only) so the heredoc's expansion stays safe under `set -u`.
+  if [ "$companion_mode" != "no_workflow" ]; then
+    uuid="$(workflow_uuid "$workflow_name")" || exit 1
+    rca_identity_lines=$(printf '        workflow_id: "%s"\n        action_type: "%s"' "$uuid" "$action_type")
+  fi
   cat <<YAML
       - name: "${sel_name}"
         # Scoped to the autonomous RCA submission: signal_patterns alone match
@@ -311,8 +322,7 @@ emit_signal_selector() {
         phase: "rca"
         signal_patterns: ["${signal}"]
         match_last_only: false
-        workflow_id: "${uuid}"
-        action_type: "${action_type}"
+${rca_identity_lines}
         root_cause: "Scripted console live-E2E root cause for ${kind}/${name} in ${ns} (${signal})."
         severity: "${severity}"
         contributing_factors:
@@ -336,6 +346,54 @@ emit_signal_selector() {
             confidence: 0.95
             investigation_outcome: "actionable"
             actionable: true
+YAML
+  if [ "$companion_mode" = "no_workflow" ]; then
+    # #525: the memory fixtures are DELIBERATELY inert (setup-fixtures.sh's
+    # inert-fixture contract: namespace environment=development and the alert
+    # fires at severity warning, while every memory catalog workflow carries
+    # [critical, high] over [production, staging]) — zero candidates at any
+    # severity, and the specs that use these fixtures (approval-gate dismiss,
+    # cancel, consent-gate, contract) drive the no_matching_workflows path
+    # through the "No action needed" escape hatch. The workflow-bearing
+    # companion shape is WRONG here: it routes KA's discovery conversation
+    # into the mock's three-step planner, which can never establish
+    # membership against the inert fixture (mock receipt: "workflow discovery
+    # unresolved: workflow target was not returned by list_workflows" ×3) and
+    # KA dies in the parse-level retry/self-correction loop
+    # (workflow_discovery_failed:llm_parsing_error) before the interactive
+    # chain reaches present_decision. This companion scripts the
+    # submit_result_no_workflow name with NO workflow_id: because
+    # submit_result_no_workflow is not a discovery-tool name
+    # (mock-llm tool_policy.go isDiscoveryToolName), hasDiscoveryOverride
+    # stays false and the configured call is served on the discovery
+    # conversation's FIRST turn — KA's sentinel classifies it as a clean
+    # no_matching_workflows (kubernaut investigator_workflow_selection.go
+    # classifyWorkflowSubmitToolCall) and the discovery completes without
+    # touching the planner or the empty catalog. With nil arguments the mock
+    # synthesizes the no-workflow payload from the typed RootCause/Severity/
+    # SignalName fields only (kubernaut, test/services/mock-llm/response/
+    # openai.go, buildToolArguments's ToolSubmitResultNoWorkflow case —
+    # contributing_factors/confidence are not part of that payload shape),
+    # hence signal_name below. The mock's selector validator requires a
+    # tool_call name on every selector (config/overrides.go
+    # validateScenarioSelector), hence the explicit script.
+    cat <<YAML
+      - name: "${sel_name}_wf_select"
+        caller: "ka"
+        phase: "workflow_discovery"
+        signal_patterns: ["${signal}"]
+        match_last_only: false
+        signal_name: "${signal}"
+        root_cause: "Scripted console live-E2E root cause for ${kind}/${name} in ${ns} (${signal})."
+        severity: "${severity}"
+        contributing_factors:
+          - "Fixture condition intentionally induced for the live lane"
+          - "Signal ${signal} fired from the fixture's Prometheus rule"
+        tool_call:
+          name: "submit_result_no_workflow"
+YAML
+  else
+    cat <<YAML
       - name: "${sel_name}_wf_select"
         caller: "ka"
         phase: "workflow_discovery"
@@ -362,6 +420,7 @@ emit_signal_selector() {
           # — copied-in arguments would shadow that synthesis.
           name: "submit_result_with_workflow"
 YAML
+  fi
 }
 
 selectors_yaml="scenario_selectors:"
@@ -447,7 +506,11 @@ selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_statefulset \
   "$(fixture_ns console-e2e-autonomous-fix-3)" StatefulSet kv-store apps/v1)" || exit 1
 selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_memory \
   containermemoryexhaustionpredicted increase-memory-limits-v1 IncreaseMemoryLimits warning \
-  "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1)" || exit 1
+  "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1 no_workflow)" || exit 1
+# The no_workflow mode above ignores the workflow/action_type positional
+# args (no workflow_uuid lookup, no identity emission) — they are kept here
+# only for the shared emitter's arity; the inert pair must not depend on a
+# catalog workflow it can never match.
 # The default registry's crashloop scenario carries crashloop-config-fix /
 # RestartDeployment (upstream test fixtures), which no demo-scenarios
 # catalog workflow matches — KA's discovery query would return
@@ -616,11 +679,27 @@ spec:
 EOF
 kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" apply -f "$manifest" >/dev/null
 
+# The ConfigMap is volume-mounted and read at process start, but `apply`
+# alone never restarts a pod whose Deployment spec is unchanged — a
+# redeploy with only selector changes silently keeps serving the previous
+# scenario set from memory. Restart unconditionally so the mounted config
+# is always the one this script just rendered. Fail-closed like the sibling
+# call sites: a silently-failed restart would leave `rollout status` below
+# reporting success against the still-stable old revision — the exact
+# stale-config failure this block exists to prevent, masked.
+kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" \
+  rollout restart deployment/mock-llm -n "$NAMESPACE" >/dev/null || exit 1
+
 echo "==> Waiting for mock-llm readiness"
+# `rollout status`, NOT `wait --for=condition=Available`: during a rolling
+# update (replicas=1, maxUnavailable=0) the OLD pod stays Available and
+# Ready while the new revision starts, so the condition wait returns
+# immediately and the Service still routes to the old pod with the old
+# config. `rollout status` blocks until the new revision is live.
 if ! run_bounded "$KIND_KUBECTL_WAIT_PROCESS_TIMEOUT_SECONDS" \
   kubectl --request-timeout="${KIND_KUBECTL_REQUEST_TIMEOUT}" --kubeconfig "$KUBECONFIG_PATH" \
-  wait --namespace "$NAMESPACE" deployment/mock-llm --for=condition=Available --timeout=180s; then
-  echo "error: mock-llm did not become Available within 180s; the Playwright suite cannot run against it" >&2
+  rollout status deployment/mock-llm -n "$NAMESPACE" --timeout=180s; then
+  echo "error: mock-llm's rolling update to the new revision did not complete within 180s; the Playwright suite cannot run against it" >&2
   # Surface the pod state and recent events directly in the step log: the
   # diagnostics artifact upload is gated on the credential scan and must
   # not be the only evidence source.

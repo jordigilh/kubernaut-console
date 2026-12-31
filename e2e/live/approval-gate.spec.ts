@@ -182,7 +182,15 @@ test.describe("Approval gate — real MCP calls", () => {
     ).toBe(true);
 
     await page.getByRole("button", { name: "Decline" }).click();
-    await expect(page.getByText(/Declined by|Rejected/i)).toBeVisible({ timeout: 15_000 });
+    // Pinned to the side card's resolved row — the one CURRENT-RAR-scoped
+    // resolution surface (the transcript marker keeps resolution lines for
+    // earlier rounds, so a page-wide or transcript-inclusive match can pin a
+    // stale row) — with the REJECTION pinned by text: the row renders the
+    // decision vocabulary verbatim (Approved/Rejected/Expired/Cancelled), so
+    // a testid-only assertion would pass on a misrecorded approval.
+    await expect(page.getByTestId("approval-card-resolution").first()).toContainText(/Rejected/, {
+      timeout: 15_000,
+    });
 
     // The UI rejection is only an intermediate signal. Wait for the real RR
     // to settle in the backend before checking that execution never started.

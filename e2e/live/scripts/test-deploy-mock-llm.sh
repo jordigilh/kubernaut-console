@@ -77,6 +77,7 @@ for k in kws:
         assert k == k2 or k not in k2, f"keyword collision: {k} in {k2}"
 
 # Interactive chain shape (ADR-009 §13).
+NO_WORKFLOW_COMPANIONS = {"console_e2e_signal_memory_wf_select"}
 i = by["console_e2e_approval"]
 assert i["match_last_only"] is False
 assert i["caller"] == "af", "chat selectors must be scoped to the AF agent (KA's loop must not be hijacked)"
@@ -244,24 +245,54 @@ for sel_name, sel in by.items():
             f"{sel_name}: signal-driven selector lost its phase gate (the #514 regression); got {phase!r}"
         )
         if phase == "workflow_discovery":
-            # #520: the workflow-selection companion must carry the split
-            # name that phase advertises, plus the planner inputs
-            # (list_workflows queries by action_type; the rebuilt submit
-            # needs the workflow_id). No arguments is load-bearing: with a
-            # nil args map the mock synthesizes the complete analysisJSON
-            # payload from the typed fields on split-only requests
-            # (kubernaut@5208c1e28dda, buildToolArguments); a copied-in
-            # RCA argument block would shadow that synthesis.
-            assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
-            assert "arguments" not in sel["tool_call"], sel_name
-            assert "next_tool_call" not in sel, (
-                sel_name, "a chained call would alter the planner-owned conversation the companion exists to serve"
-            )
-            assert "force_text" not in sel, (
-                sel_name, "force_text breaks the discovery turns (run 46420471770): the companion is the discovery-turn selector"
-            )
-            assert sel["workflow_id"] and sel["action_type"], sel_name
-            assert sel["root_cause"] and sel["severity"] and sel["contributing_factors"], sel_name
+            # #525: the deliberately inert memory fixture's companion scripts
+            # the CLEAN no-match instead of driving the planner into an
+            # unresolvable membership search. Pinned by name
+            # (NO_WORKFLOW_COMPANIONS above) so a future inert fixture must
+            # extend this set consciously.
+            if sel_name in NO_WORKFLOW_COMPANIONS:
+                # submit_result_no_workflow is not a discovery-tool name
+                # (mock-llm tool_policy.go isDiscoveryToolName), so
+                # hasDiscoveryOverride stays false and the configured call
+                # serves on the discovery conversation's FIRST turn; KA
+                # classifies it as a clean no_matching_workflows. No
+                # workflow_id/action_type by design (the fixture must not
+                # depend on a catalog workflow it can never match). No
+                # arguments is load-bearing: with nil args the mock
+                # synthesizes the payload from the typed RootCause/Severity/
+                # SignalName fields (buildToolArguments's
+                # ToolSubmitResultNoWorkflow case).
+                assert sel["tool_call"]["name"] == "submit_result_no_workflow", sel_name
+                assert "arguments" not in sel["tool_call"], sel_name
+                assert "workflow_id" not in sel and "action_type" not in sel, (
+                    f"{sel_name}: the inert-fixture companion must not depend on a catalog workflow"
+                )
+                assert "next_tool_call" not in sel, (
+                    sel_name, "a chained call would serve the planner-owned conversation the companion must end"
+                )
+                assert "force_text" not in sel, (
+                    sel_name, "force_text breaks the discovery turns (run 46420471770): the companion is the discovery-turn selector"
+                )
+                assert sel["root_cause"] and sel["severity"] and sel["contributing_factors"] and sel["signal_name"], sel_name
+            else:
+                # #520: the workflow-selection companion must carry the split
+                # name that phase advertises, plus the planner inputs
+                # (list_workflows queries by action_type; the rebuilt submit
+                # needs the workflow_id). No arguments is load-bearing: with a
+                # nil args map the mock synthesizes the complete analysisJSON
+                # payload from the typed fields on split-only requests
+                # (kubernaut@5208c1e28dda, buildToolArguments); a copied-in
+                # RCA argument block would shadow that synthesis.
+                assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
+                assert "arguments" not in sel["tool_call"], sel_name
+                assert "next_tool_call" not in sel, (
+                    sel_name, "a chained call would alter the planner-owned conversation the companion exists to serve"
+                )
+                assert "force_text" not in sel, (
+                    sel_name, "force_text breaks the discovery turns (run 46420471770): the companion is the discovery-turn selector"
+                )
+                assert sel["workflow_id"] and sel["action_type"], sel_name
+                assert sel["root_cause"] and sel["severity"] and sel["contributing_factors"], sel_name
         else:
             assert sel["tool_call"]["name"] == "submit_result", sel_name
     if "keywords" in sel:
@@ -269,7 +300,11 @@ for sel_name, sel in by.items():
         assert "phase" not in sel, sel_name
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
-assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
+assert mem["tool_call"]["name"] == "submit_result", mem
+# The inert-fixture RCA block carries no catalog identity (#525): the
+# fixture is designed to match nothing, and the mock's selector validator
+# rejects an explicit-empty workflow_id.
+assert "workflow_id" not in mem and "action_type" not in mem, mem
 # #520: the companion pairing loop — fully derived from the emitted set,
 # both directions. Forward: every rca-phase signal selector must have a
 # _wf_select companion (else the workflow-selection conversation falls
@@ -278,9 +313,11 @@ assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"]
 # (an orphan serves a signal whose RCA block is gone). Drifted UUID or
 # action_type still serves but submits the wrong workflow — caught by
 # the field-equality asserts against the RCA sibling.
+# Stub UUIDs registered per workflow-bearing signal pattern. The inert
+# memory pair deliberately registers no catalog workflow (#525), so its
+# pattern has no entry here.
 EXPECTED_SIGNAL_UUIDS = {
     "kubestatefulsetreplicasmismatch": "aaaaaaaa-0000-0000-0000-000000000003",
-    "containermemoryexhaustionpredicted": "aaaaaaaa-0000-0000-0000-000000000001",
     "kubepodcrashlooping": "aaaaaaaa-0000-0000-0000-000000000002",
 }
 for sel_name, sel in by.items():
@@ -303,15 +340,24 @@ for sel_name, sel in by.items():
         assert sel["signal_patterns"] == rca_sel["signal_patterns"], (
             f"{sel_name}: companion must share its signal's pattern"
         )
-        pattern = sel["signal_patterns"][0]
-        assert pattern in EXPECTED_SIGNAL_UUIDS, (
-            f"{sel_name}: signal pattern {pattern!r} has no pinned stub UUID — extend EXPECTED_SIGNAL_UUIDS"
-        )
-        assert sel["workflow_id"] == rca_sel["workflow_id"] == EXPECTED_SIGNAL_UUIDS[pattern], (
-            f"{sel_name}: the pair must share the signal's registered catalog workflow"
-        )
-        for field in ("action_type", "severity", "root_cause", "contributing_factors"):
-            assert sel[field] == rca_sel[field], (f"{sel_name}: drifted {field}")
+        if sel_name in NO_WORKFLOW_COMPANIONS:
+            # The inert-fixture companion shares its sibling's payload inputs
+            # but must not carry the catalog workflow identity the fixture
+            # can never match (signal_patterns equality is asserted above).
+            # The UUID-membership gate below does not apply: this pair
+            # deliberately registers no workflow_id.
+            for field in ("severity", "root_cause", "contributing_factors"):
+                assert sel[field] == rca_sel[field], (f"{sel_name}: drifted {field}")
+        else:
+            pattern = sel["signal_patterns"][0]
+            assert pattern in EXPECTED_SIGNAL_UUIDS, (
+                f"{sel_name}: signal pattern {pattern!r} has no pinned stub UUID — extend EXPECTED_SIGNAL_UUIDS"
+            )
+            assert sel["workflow_id"] == rca_sel["workflow_id"] == EXPECTED_SIGNAL_UUIDS[pattern], (
+                f"{sel_name}: the pair must share the signal's registered catalog workflow"
+            )
+            for field in ("action_type", "severity", "root_cause", "contributing_factors"):
+                assert sel[field] == rca_sel[field], (f"{sel_name}: drifted {field}")
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
