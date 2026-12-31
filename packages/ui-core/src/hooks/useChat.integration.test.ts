@@ -293,7 +293,7 @@ describe("IT: Status event metadata extracts RR context for early banner populat
     expect(agentMsg.text).toBe("");
   });
 
-  it("IT-CONSOLE-STATUS-META-003: phase mapping covers all CRD phases", async () => {
+  it("IT-CONSOLE-STATUS-META-003: phase mapping covers all CRD phases and falls back for unrecognized names", async () => {
     vi.useRealTimers();
     const { streamA2A: streamFn } = await import("../lib/a2a-client");
     const mockedStream = vi.mocked(streamFn);
@@ -302,16 +302,26 @@ describe("IT: Status event metadata extracts RR context for early banner populat
       ["Pending", "investigation"],
       ["Processing", "investigation"],
       ["Analyzing", "investigation"],
-      ["Investigating", "investigation"],
       ["AwaitingApproval", "decision"],
       ["Executing", "remediation"],
       ["Verifying", "verifying"],
       ["Blocked", "failed"],
+      // Near-miss pair: Cancelling (in-flight) is remediation;
+      // Cancelled (terminal) below is complete.
+      ["Cancelling", "remediation"],
       ["Completed", "complete"],
       ["Failed", "failed"],
       ["TimedOut", "timed_out"],
       ["Skipped", "complete"],
       ["Cancelled", "complete"],
+      // Not a CRD phase: the row pins the ?? "investigation" FALLBACK
+      // mapping for the backend-never-emitted name (the key is
+      // deliberately absent from the map), alongside the unrecognized-
+      // name row below (UT-CONSOLE-STATUS-021 parity).
+      ["Investigating", "investigation"],
+      // Not a CRD phase: pins the ?? "investigation" fallback for
+      // unrecognized-but-string phases (UT-CONSOLE-STATUS-021 parity).
+      ["SomeFuturePhase", "investigation"],
     ];
 
     for (const [crdPhase, expectedPhase] of phaseExpectations) {

@@ -2,12 +2,17 @@ import { readSSEStream, postForSSE, type SSEFetchError } from "./sse-reader";
 import { isValidBackendIncarnation } from "./backend-contract";
 import { isRecord } from "./type-guards";
 import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } from "../providers/auth";
-import { asNullableString, WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
+import type { components } from "../console/rest-client/apifrontend-v1.gen";
+import { WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
 
+// Display vocabulary mirroring the CRD RemediationPhase enum (the OAS
+// leaves phase deliberately unenumerated; the generated
+// StatusUpdateParams.phase is plain string and unrecognized-but-string
+// values still flow through — UT-CONSOLE-STATUS-021/027 forward compat).
 export type RRPhase =
-  | "Pending" | "Processing" | "Analyzing" | "Investigating"
+  | "Pending" | "Processing" | "Analyzing"
   | "AwaitingApproval" | "Executing" | "Verifying"
-  | "Blocked" | "Completed" | "Failed" | "TimedOut" | "Cancelled" | "Skipped";
+  | "Blocked" | "Cancelling" | "Completed" | "Failed" | "TimedOut" | "Cancelled" | "Skipped";
 
 const TERMINAL_PHASES: Set<RRPhase> = new Set(["Completed", "Failed", "TimedOut", "Cancelled", "Skipped"]);
 
@@ -47,12 +52,9 @@ export interface StatusSubscribeOptions {
   onBackendIncarnation?: (incarnation: string | null) => void;
 }
 
-export interface StatusSubscribeRequest {
-  jsonrpc: "2.0";
-  id: string;
-  method: "status/subscribe";
-  params: { rr_id: string };
-}
+// Ratified wire envelope: the generated schema is the source of truth;
+// hand-written shapes are retired by contract.
+export type StatusSubscribeRequest = components["schemas"]["StatusSubscribeRequest"];
 
 let requestCounter = 0;
 
@@ -63,6 +65,34 @@ export function buildStatusSubscribeRequest(rrId: string): StatusSubscribeReques
     method: "status/subscribe",
     params: { rr_id: rrId },
   };
+}
+
+// Narrowing guards replace the blind `parsed.params as {…}` casts — the
+// params member of an SSE payload is unvalidated JSON until it satisfies
+// the ratified generated schema (params-only scope: the envelope's
+// jsonrpc/id members are not checked — method routing already discriminates
+// the frame, and a stray member has no consumer). A frame failing narrowing
+// is skipped (never dispatched, never a trusted reconnect/terminal signal);
+// a present, non-null, non-record params or a NON-STRING phase stays the
+// malformed-params fatal, checked at the call site before the guard; absent
+// or null params abstains, symmetric with the closing lane.
+function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpdateParams"] | null {
+  if (!isRecord(value)) return null;
+  const { rr_id, phase, timestamp, final, metadata } = value;
+  if (typeof rr_id !== "string" || rr_id.length === 0 || typeof phase !== "string" || typeof timestamp !== "string" || typeof final !== "boolean") return null;
+  // Non-record metadata (null included; the shared isRecord is
+  // array-tolerant, hence the Array.isArray term) ABSTAINS to absent — the
+  // dispatch site's ?? {} yields the empty record, so an optional member's
+  // malformation never strands a terminal frame.
+  const metadataRecord = isRecord(metadata) && !Array.isArray(metadata) ? metadata : undefined;
+  return { rr_id, phase, timestamp, final, ...(metadataRecord !== undefined ? { metadata: metadataRecord } : {}) };
+}
+
+function asStatusClosingParams(value: unknown): components["schemas"]["StatusClosingParams"] | null {
+  if (!isRecord(value)) return null;
+  const { reason, reconnect } = value;
+  if (typeof reason !== "string" || typeof reconnect !== "boolean") return null;
+  return { reason, reconnect };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -126,6 +156,14 @@ async function attemptSubscription(
   }
   if (incarnation && isValidBackendIncarnation(incarnation)) options.onBackendIncarnation?.(incarnation);
   if (!(options.isCurrent?.() ?? true)) return "stale";
+  // A recognized frame this attempt REFUSED to act on (narrowing skip,
+  // empty phase, foreign rr_id). A clean EOF afterwards must not read as
+  // successful completion — nothing authorized ending the stream — so the
+  // attempt retries within the existing budget WITHOUT trusting the
+  // refused frame. An accepted closing frame or a terminal update
+  // authorizes the ending and is tracked separately below.
+  let sawUnresolvedSkip = false;
+  let authorizedEnd = false;
   const streamResult = await readSSEStream(
     response.body!,
     (parsed) => {
@@ -154,38 +192,63 @@ async function attemptSubscription(
         return "fatal";
       }
 
-      if (parsed.method === "status/closing" && parsed.params) {
-        // Contract: closing params are untrusted — reason abstains to ""
-        // (the callback's string contract), a non-boolean reconnect
-        // abstains to false (complete, never a bogus retry).
-        const params = parsed.params as { reason: unknown; reconnect: unknown };
-        options.onClosing?.(asNullableString(params.reason) ?? "");
-        if (params.reconnect === true) return "retryable";
+      if (parsed.method === "status/closing") {
+        const params = asStatusClosingParams(parsed.params);
+        if (!params) {
+          console.warn("[a2a] status/closing frame failed contract narrowing; skipped", parsed.params);
+          sawUnresolvedSkip = true;
+          return "continue";
+        }
+        options.onClosing?.(params.reason);
+        authorizedEnd = true;
+        if (params.reconnect) return "retryable";
         return "complete";
       }
 
-      if (parsed.method === "status/update" && parsed.params) {
-        const params = parsed.params as { phase: unknown; final?: unknown; metadata: unknown };
-        // kubernaut-console#90 (F-12): `phase` was cast straight to RRPhase
-        // with no runtime check -- a missing/non-string phase (e.g. server
-        // sends `phase: null`) would propagate to onPhaseChange unchecked.
-        // Deliberately permissive on *unrecognized-but-string* values
-        // (UT-CONSOLE-STATUS-021 relies on forward-compat: a new phase name
-        // the client doesn't know about yet must still flow through), so
-        // this only rejects the genuinely malformed case: not a string.
-        if (typeof params.phase !== "string" || params.phase.length === 0) {
+      if (parsed.method === "status/update" && parsed.params !== undefined && parsed.params !== null) {
+        // A present, non-null, non-record params (string, number, array) or
+        // a non-string phase is genuinely malformed server output and stays
+        // fatal. Absent-or-null params skips — the same abstention as the
+        // closing lane, and the previous behavior for null. Any STRING
+        // phase avoids the fatal path; only NON-EMPTY phases are
+        // dispatched — unrecognized names flow (UT-CONSOLE-STATUS-021
+        // forward compat), while the EMPTY string is the legitimate unset
+        // overallPhase (the backend passes it through with no omitempty on
+        // the SSE wire type, pre-first-reconcile) and is skipped below —
+        // never a false-fatal on a brand-new RR.
+        if (!isRecord(parsed.params) || typeof parsed.params.phase !== "string") {
           console.error("[a2a] status/update payload has a missing/invalid phase field", parsed.params);
           options.onError(new Error("Received a malformed status update from the server."));
           return "fatal";
         }
+        const params = asStatusUpdateParams(parsed.params);
+        if (!params) {
+          console.warn("[a2a] status/update frame failed contract narrowing; skipped", parsed.params);
+          sawUnresolvedSkip = true;
+          return "continue";
+        }
+        // Ordering pin: the empty-phase skip runs BEFORE the
+        // final/terminal check — phase:"" with final:true is contradictory
+        // server output and is skipped whole.
+        if (params.phase.length === 0) {
+          sawUnresolvedSkip = true;
+          return "continue";
+        }
+        // The OAS calls rr_id "The subscribed RemediationRequest id" — a
+        // well-formed frame for a DIFFERENT RR is skipped, never applied
+        // to this subscription.
+        if (params.rr_id !== rrId) {
+          console.warn("[a2a] status/update frame carries a foreign rr_id; skipped", params.rr_id);
+          sawUnresolvedSkip = true;
+          return "continue";
+        }
         const phase = params.phase as RRPhase;
-        // Contract: metadata is untrusted — a non-object (arrays
-        // included; the shared isRecord accepts them) abstains to the
-        // empty record consumers expect.
-        options.onPhaseChange(phase, isRecord(params.metadata) && !Array.isArray(params.metadata) ? params.metadata : {});
+        // metadata is guard-normalized to a record or absent.
+        options.onPhaseChange(phase, params.metadata ?? {});
 
-        if (params.final === true || TERMINAL_PHASES.has(phase)) {
+        if (params.final || TERMINAL_PHASES.has(phase)) {
           options.onTerminal?.(phase);
+          authorizedEnd = true;
           return "terminal";
         }
       }
@@ -195,6 +258,14 @@ async function attemptSubscription(
     { signal: options.signal, idleTimeoutMs: options.idleTimeoutMs ?? STATUS_STREAM_IDLE_TIMEOUT_MS, maxBufferBytes: options.maxBufferBytes },
   );
 
+  // EOF-recovery: a clean EOF is successful completion ONLY when no
+  // recognized frame was refused mid-stream — an unresolved skip means
+  // nothing authorized ending the subscription, so the attempt retries
+  // within the budget (the refused frame is never trusted: its
+  // reconnect/terminal do not participate). Ordinary EOF (no refused
+  // frames) still completes; an accepted closing frame or terminal update
+  // authorized the ending and completes/terminates as before.
+  if (streamResult === "complete" && sawUnresolvedSkip && !authorizedEnd) return "retryable";
   return streamResult as StreamResult;
 }
 

@@ -1,5 +1,5 @@
 // Reassessment-gate unit tests for the #317 GENERATOR-LIMITATIONS records:
-// the pinned-generator drift logic is the control that keeps the two
+// the pinned-generator drift logic is the control that keeps the
 // documented openapi-typescript over-statements trustworthy (a record is only
 // valid while the generator stays the audited version — issue #317's
 // reassessment trigger). Business behavior, contract-integrity control
@@ -31,8 +31,8 @@ const repoRoot = join(here, "../../../../../");
 const CURRENT_PIN = {
   repo: "jordigilh/kubernaut",
   path: "api/apifrontend/openapi/apifrontend-v1.yaml",
-  commit: "44c62c8133cda105f92f476aa8fc0e8eb91a6df7",
-  spec_sha256: "1010643ef01139c8af043b231484e08b6510c4b5f33c232985302e4e00afb4a5",
+  commit: "51e97aafed751ac48f76a1c5a9f0a6172e9f64f9",
+  spec_sha256: "a600e37da1019019a134920ca0c36766152840c40a106af019475a7719389dd6",
   "openapi-typescript": "7.13.0",
 };
 
@@ -72,9 +72,10 @@ describe("checkInstalledGenerator (the verify:oas/gen:oas gate)", () => {
     expect(check.diagnostic).toContain("7.13.0");
     expect(check.diagnostic).toContain("GENERATOR-LIMITATIONS");
     expect(check.diagnostic).toContain("317");
-    // The gate guards the AC-6 runtime enforcement: a rush to delete it is
-    // checked by the diagnostic itself.
-    expect(check.diagnostic).toContain("investigations-read.ts STAYS");
+    // The gate guards the runtime-enforcement lanes (AC-6 record 1, the
+    // narrowing-guard record 3): a rush to delete them is checked by the
+    // diagnostic itself.
+    expect(check.diagnostic).toContain("investigations-read.ts (record 1) or a2a-status-client.ts's narrowing guards (record 3) STAYS");
   });
 
   it("fails a downgrade and a patch-level drift too — the records name an exact version", () => {
@@ -116,6 +117,13 @@ describe("parsePin (fail-closed pin handling)", () => {
     const parsed = parsePin(readFileSync(join(repoRoot, "packages/ui-core/oas/pin.json"), "utf8"));
     expect(parsed.ok).toBe(true);
     expect(parsed.pin["openapi-typescript"]).toBe("7.13.0");
+  });
+
+  it("keeps the CURRENT_PIN fixture in sync with the real pin.json (the whole fixture, not two fields)", () => {
+    const parsed = parsePin(readFileSync(join(repoRoot, "packages/ui-core/oas/pin.json"), "utf8"));
+    expect(parsed.ok).toBe(true);
+    // A pin bump that leaves any fixture field stale fails here.
+    expect(parsed.pin).toMatchObject(CURRENT_PIN);
   });
 
   it("refuses syntax-broken JSON with the diagnostic voice, not a stack trace", () => {

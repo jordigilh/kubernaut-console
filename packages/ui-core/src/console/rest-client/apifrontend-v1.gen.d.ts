@@ -3,22 +3,51 @@
  * This file is GENERATED (pnpm --filter @kubernaut/ui-core run gen:oas) from
  * the vendored, pinned contract packages/ui-core/oas/apifrontend-v1.yaml.
  * The vendored YAML — together with packages/ui-core/oas/pin.json — is the
- * contract source of truth (DD-API-001), NOT these generated types. Two
+ * contract source of truth (DD-API-001), NOT these generated types. Four
  * known type-safety over-statements of openapi-typescript 7.13 are documented
  * here so no consumer trusts the generated type where the schema is looser:
  *
- * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 2871-2872): the
+ * 1. ConsoleRemediationCaseWorkspaceWithheld (yaml lines 3448-3449): the
  *    schema's `not: { required: [workspace] }` forbids a workspace record on
  *    withheld (unverified/missing) outcomes; openapi-typescript does not
  *    support the JSON-Schema `not` keyword, so the generated type still
  *    permits the combination. Runtime enforcement lives in
  *    investigations-read.ts: a withheld outcome carrying workspace data
  *    fails closed as unavailable (AC-6).
- * 2. BackendIncarnationConditional429 (yaml lines 1777-1779): the schema
+ * 2. BackendIncarnationConditional429 (yaml lines 2036-2038): the schema
  *    marks X-Kubernaut-Backend-Incarnation `required: false` (a
  *    pre-authentication 429 omits it); openapi-typescript emits the header
  *    key as required-typed in the generated 429 declarations. No console
  *    code reads this header (zero non-generated references).
+ * 3. postA2AStatus 200 body (pin 51e97aaf; yaml lines
+ *    353-359): the 200 text/event-stream media type is
+ *    oneOf[StatusUpdateFrame, StatusClosingFrame] — openapi-typescript
+ *    types the response body as a SINGLE frame union, but the wire body is
+ *    a SEQUENCE of frames (status/update frames, a status/closing frame,
+ *    interleaved `: heartbeat` comment frames per DD-AF-008). The generated
+ *    type over-states the body by a frame-count of one-to-many. No console
+ *    code consumes the 200 body type (zero non-generated references);
+ *    sse-reader.ts is the frame TRANSPORT (it splits frames and JSON-parses
+ *    each data line, checking nothing against the frame schemas), and the
+ *    runtime enforcement is a2a-status-client.ts's narrowing guards
+ *    (asStatusUpdateParams / asStatusClosingParams — params-only scope;
+ *    the envelope's jsonrpc/id members are unchecked, method routing
+ *    discriminates the frame and a stray member has no consumer).
+ * 4. Request-id precision (pin 51e97aaf; StatusSubscribeRequest.id at
+ *    yaml lines 2316-2327, pre-existing twins JsonRpcRequest.id at
+ *    2259-2262 and JsonRpcResponse.id at 2279-2282): the schemas declare
+ *    the request id as oneOf[string, integer] with NO upper bound, and the
+ *    backend echoes it byte-for-byte as raw bytes (an ABSENT id is echoed
+ *    as null); the generated `id?: string | number` over-states a TS
+ *    number's reach — JSON numbers parsed as IEEE doubles lose precision
+ *    above 2^53. No console code PARSES the echoed id: the echo rides the
+ *    HTTP 400 error envelope (JsonRpcResponse), and postForSSE never reads
+ *    a non-OK body (it returns only {kind, status, statusText}); the
+ *    client only WRITES string ids. (The in-stream `parsed.error` branch
+ *    is a legacy lane the ratified backend never emits — failures are
+ *    HTTP-level; the 400 envelope's rr_not_found is therefore surfaced as
+ *    a generic fatal today. Recorded as a plan residual:
+ *    400-envelope parsing is follow-up work.)
  *
  * Hand-narrowing the generated types is deliberately NOT done: gen:oas
  * overwrites this file wholesale, so any hand override would be silently
@@ -29,15 +58,36 @@
  * 7.13 and introduce NO new over-statement — they use only constructs the
  * existing contract already exercises (enum, const — emitted as literal
  * types, e.g. source: "workflow-execution-history" — additionalProperties:
- * false, format, pattern, length bounds). The two records above remain the
- * complete list; their yaml line citations were re-anchored to the new spec.
+ * false, format, pattern, length bounds). The records listed then (1-2)
+ * were the audit's complete list at that pin (record 4 was later found to
+ * have been carried unrecorded); their yaml line citations were
+ * re-anchored to the new spec.
  * Re-audit note (issue #386, pin 44c62c813, 2026-12-19): the delta vs the
  * previous pin is DESCRIPTION-ONLY (77 lines inside description blocks —
  * observed_at envelope wording and the #2842 row-qualified effectiveness
- * semantics); no schema, example, or response-shape change, so the two
- * records above remain the complete list; their line citations were
+ * semantics); no schema, example, or response-shape change, so the records
+ * then listed (1-2) still stood at that pin; their line citations were
  * re-anchored once more.
- * Reassessment of both records is AUTOMATED (issue #317): oas/pin.json
+ * Re-audit note (pin 51e97aaf, 2026-12-30): the delta vs the
+ * previous pin adds the six Status* schemas (the ratified /a2a/status SSE
+ * frame contract), the SessionEvent-family schemas
+ * (SessionEvent, SessionEventPayload, SessionTranscriptPage,
+ * TranscriptCursor) and the /api/v1/console/sessions/{sessionID}/events
+ * route, fresh-start description prose, and nine new optional follow-up
+ * string fields on AuditLifecycleEvent (question, answer, context_as_of,
+ * mcp_session_id, terminal_phase, bound_principal, requested_rr_id,
+ * refusal_correlation, followup_exchange_id — plain optional strings,
+ * audited: no new over-statement). The constructs are ones the existing
+ * contract already exercises (const — emitted as literal types; oneOf —
+ * emitted as unions, e.g. the 200 media type's StatusUpdateFrame |
+ * StatusClosingFrame; additionalProperties open records; format). ONE
+ * over-statement is minted by this very delta and recorded above: record
+ * 3 (the postA2AStatus SSE body sequence). Record 4 (request-id
+ * precision) was carried UNRECORDED by JsonRpcRequest.id /
+ * JsonRpcResponse.id before this pin and is now recorded; their yaml line
+ * citations were re-anchored along with the existing records'
+ * (3448-3449, 2036-2038).
+ * Reassessment of the records is AUTOMATED: oas/pin.json
  * records the generator version these records were audited against;
  * verify:oas fails and gen:oas refuses to regenerate on ANY version drift
  * (up or down; override OAS_ALLOW_GENERATOR_DRIFT=1 only for the re-audit
@@ -281,6 +331,20 @@ export interface paths {
          *     stream Server-Sent Events. Parse and body-limit failures remain HTTP
          *     400 JSON-RPC invalid_request responses; authenticated responses include
          *     the backend-incarnation lifecycle header.
+         *
+         *     Stream lifecycle (DD-AF-008): the current phase is sent as the first
+         *     status/update on subscribe; a terminal phase closes the stream after a
+         *     final status/update (final=true); a status/closing frame pre-warns
+         *     ~5s before the token deadline; 15s heartbeat keep-alives are SSE
+         *     comment frames (`: heartbeat`) carrying no data payload; watch
+         *     reconnection is transparent to the client. Each data frame is a
+         *     JSON-RPC 2.0 notification envelope (no id) whose method names the
+         *     frame type. Failures are HTTP-level, never in-stream frames: parse
+         *     and body-limit rejections return invalid_request, a wrong method
+         *     returns method_not_found, an empty rr_id returns invalid_params,
+         *     and an unknown RemediationRequest returns rr_not_found, all via
+         *     the documented 400 JSON-RPC response (error-code table in
+         *     DD-AF-008).
          */
         post: operations["postA2AStatus"];
         delete?: never;
@@ -1086,6 +1150,58 @@ export interface components {
                 message?: string;
                 data?: unknown;
             };
+        };
+        StatusSubscribeParams: {
+            /** @description RemediationRequest id to subscribe to */
+            rr_id: string;
+        };
+        StatusSubscribeRequest: {
+            /** @constant */
+            jsonrpc: "2.0";
+            /** @description Client request id, string or integer (null-tolerant JSON-RPC ids are deliberately excluded, matching JsonRpcRequest). The error envelope echoes this id byte-for-byte on the wire (PR #2887); an absent id is echoed as null. The backend keeps it as raw bytes, so large integers survive the round-trip intact. Clients that parse JSON numbers as IEEE doubles must read the echoed id as raw text to preserve values above 2^53. */
+            id?: string | number;
+            /** @constant */
+            method: "status/subscribe";
+            params: components["schemas"]["StatusSubscribeParams"];
+        };
+        StatusUpdateParams: {
+            /** @description The subscribed RemediationRequest id (never empty — the subscribe request rejects an empty rr_id) */
+            rr_id: string;
+            /** @description The RemediationRequest status.overallPhase value (RemediationPhase vocabulary, per DD-AF-008). Deliberately not enumerated: the vocabulary lives on the CRD and evolves independently of this spec. */
+            phase: string;
+            /**
+             * Format: date-time
+             * @description RFC3339 UTC emission time
+             */
+            timestamp: string;
+            /** @description true on the terminal update; the stream closes after it */
+            final: boolean;
+            /** @description Per-phase context (open record): members and value types vary by phase and are documented per-phase in DD-AF-008; all values are server-sourced, never client-supplied. */
+            metadata?: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description SSE payload of `event: status/update` — a JSON-RPC 2.0 notification envelope with no id. */
+        StatusUpdateFrame: {
+            /** @constant */
+            jsonrpc: "2.0";
+            /** @constant */
+            method: "status/update";
+            params: components["schemas"]["StatusUpdateParams"];
+        };
+        StatusClosingParams: {
+            /** @description Why the stream is closing. Free-form; the only current emission value is token_expiry (the deadline pre-warning, DD-AF-008). */
+            reason: string;
+            /** @description true when the client should reconnect. Always true today: the only emission is the token-deadline pre-warning (reason token_expiry); false is reserved for future non-reconnectable closes. */
+            reconnect: boolean;
+        };
+        /** @description SSE payload of `event: status/closing` — a JSON-RPC 2.0 notification envelope with no id. */
+        StatusClosingFrame: {
+            /** @constant */
+            jsonrpc: "2.0";
+            /** @constant */
+            method: "status/closing";
+            params: components["schemas"]["StatusClosingParams"];
         };
         /**
          * @description Server-emitted projection state. `loading` is a Console client state
@@ -2672,7 +2788,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["JsonRpcRequest"];
+                "application/json": components["schemas"]["StatusSubscribeRequest"];
             };
         };
         responses: {
@@ -2683,10 +2799,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "text/event-stream": string;
+                    "text/event-stream": components["schemas"]["StatusUpdateFrame"] | components["schemas"]["StatusClosingFrame"];
                 };
             };
-            /** @description Invalid JSON-RPC request, including the status body-limit response; message is invalid_request. */
+            /** @description JSON-RPC error envelope (message names the failure): invalid_request for parse and body-limit failures, method_not_found, invalid_params for an empty rr_id, and rr_not_found for an unknown RemediationRequest. Error-code table in DD-AF-008. */
             400: {
                 headers: {
                     "X-Kubernaut-Backend-Incarnation": components["headers"]["BackendIncarnation"];

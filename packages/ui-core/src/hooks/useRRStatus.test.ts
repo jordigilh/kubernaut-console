@@ -72,7 +72,7 @@ describe("useRRStatus — Integration Tests", () => {
   // observed-progression signal callers need to tell the two apart.
   it("IT-CONSOLE-STATUS-021: sawExecutionPhase stays false when the RR goes terminal without an execution phase", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       opts.onPhaseChange("Completed", {});
       opts.onTerminal?.("Completed");
     });
@@ -88,7 +88,7 @@ describe("useRRStatus — Integration Tests", () => {
 
   it("IT-CONSOLE-STATUS-022: sawExecutionPhase becomes true on AwaitingApproval/Executing/Verifying", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       opts.onPhaseChange("AwaitingApproval", {});
       opts.onPhaseChange("Executing", {});
       opts.onPhaseChange("Verifying", {});
@@ -175,7 +175,7 @@ describe("useRRStatus — Integration Tests", () => {
 
   it("IT-CONSOLE-STATUS-008: onReconnecting sets statusConnection to 'reconnecting' after prior phase", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       opts.onReconnecting?.(1);
     });
 
@@ -201,7 +201,7 @@ describe("useRRStatus — Integration Tests", () => {
 
   it("IT-CONSOLE-STATUS-009: onError sets statusConnection to 'error' after prior connection", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       opts.onError(new Error("connection failed"));
     });
 
@@ -214,7 +214,7 @@ describe("useRRStatus — Integration Tests", () => {
 
   it("IT-CONSOLE-STATUS-010: statusConnection is 'connected' after successful phase event", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     const { result } = renderHook(() => useRRStatus("rr-1"));
@@ -280,7 +280,7 @@ describe("useRRStatus — Integration Tests", () => {
 
   it("IT-CONSOLE-STATUS-014: onNotFound after a delivered phase marks not_found and terminal", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       opts.onNotFound?.();
     });
 
@@ -309,13 +309,13 @@ describe("useRRStatus — Integration Tests", () => {
 
   it("IT-CONSOLE-STATUS-017: clearing rrId resets all status state to idle", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     const { result, rerender } = renderHook(({ rrId }) => useRRStatus(rrId), {
       initialProps: { rrId: "rr-1" as string | undefined },
     });
-    await waitFor(() => expect(result.current.statusPhase).toBe("Investigating"));
+    await waitFor(() => expect(result.current.statusPhase).toBe("Analyzing"));
 
     rerender({ rrId: undefined });
     expect(result.current.statusPhase).toBeUndefined();
@@ -348,7 +348,7 @@ describe("useRRStatus — Integration Tests", () => {
     let captured: Record<string, unknown> | undefined;
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
       captured = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       opts.onBackendIncarnation?.("af-abc123");
       opts.onAuthenticationRequired?.();
     });
@@ -361,7 +361,7 @@ describe("useRRStatus — Integration Tests", () => {
 
     const { result } = renderHook(() => useRRStatus("rr-fenced"), { wrapper });
 
-    await waitFor(() => expect(result.current.statusPhase).toBe("Investigating"));
+    await waitFor(() => expect(result.current.statusPhase).toBe("Analyzing"));
     expect(captured?.token).toBe("token");
     expect(captured?.isCurrent).toBeInstanceOf(Function);
     expect((captured?.isCurrent as () => boolean)()).toBe(true);
@@ -386,7 +386,7 @@ describe("useRRStatus — Integration Tests", () => {
 
   it("IT-CONSOLE-STATUS-016: a failing auth token fetch does not block the subscription", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     const provider = { getToken: vi.fn(() => Promise.reject(new Error("token endpoint down"))) };
@@ -397,7 +397,7 @@ describe("useRRStatus — Integration Tests", () => {
     const { result } = renderHook(() => useRRStatus("rr-auth-fail"), { wrapper });
 
     await waitFor(() => {
-      expect(result.current.statusPhase).toBe("Investigating");
+      expect(result.current.statusPhase).toBe("Analyzing");
       expect(result.current.statusConnection).toBe("connected");
     });
     expect(mockSubscribe).toHaveBeenCalledWith("rr-auth-fail", expect.objectContaining({ token: undefined }));
@@ -493,7 +493,7 @@ describe("useRRStatus — Integration Tests", () => {
 
   it("IT-CONSOLE-STATUS-028: a connected not_found keeps resync() a no-op (#286 terminal semantics)", async () => {
     mockSubscribe.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       opts.onNotFound?.();
     });
 
@@ -549,7 +549,7 @@ describe("useRRStatus — Integration Tests", () => {
     let captured: RRStatusOpts | undefined;
     mockSubscribe.mockImplementationOnce(async (_rrId, opts) => {
       captured = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       await new Promise(() => {});
     });
     const { result } = renderHook(() => useRRStatus("rr-live"), { wrapper });
@@ -566,7 +566,7 @@ describe("useRRStatus — Integration Tests", () => {
     });
 
     // Every late event was fenced: no successor-session state mutated.
-    expect(result.current.statusPhase).toBe("Investigating");
+    expect(result.current.statusPhase).toBe("Analyzing");
     expect(result.current.isTerminal).toBe(false);
     expect(result.current.statusConnection).toBe("connected");
     expect(result.current.neverConnectedNotFound).toBe(false);
