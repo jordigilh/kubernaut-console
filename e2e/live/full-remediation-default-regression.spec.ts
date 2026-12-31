@@ -9,6 +9,7 @@ import {
   fixtureNamespace,
   startPeriodicScreenshots,
   revealDecisionControlsOnPanel,
+  WORKFLOW_CARDS_TIMEOUT_MS,
 } from "./helpers";
 
 /**
@@ -122,13 +123,10 @@ test.describe("Full-remediation default — workflow auto-discovery regressions"
       const firstWorkflowCard = page.getByTestId(/^workflow-card-/).first();
       // Decision controls render only on the investigation panel; the
       // detached popover suppresses them behind its "Open panel →" CTA.
-      // 60s budget: the card lands one discover_workflows + present_decision
-      // hop after the summary; contract-compliance.spec.ts budgets the same
-      // hop at WORKFLOW_CARDS_TIMEOUT_MS = 60_000.
       await expect(async () => {
         await revealDecisionControlsOnPanel(page);
         expect(await firstWorkflowCard.count()).toBeGreaterThan(0);
-      }).toPass({ timeout: 60_000, intervals: [1_000] });
+      }).toPass({ timeout: WORKFLOW_CARDS_TIMEOUT_MS, intervals: [1_000] });
       await expect(
         firstWorkflowCard,
         `a matching workflow (${CRASHLOOP_WORKFLOW}) should render automatically after RCA ` +

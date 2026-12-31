@@ -13,6 +13,7 @@ import {
   fixtureNamespace,
   startPeriodicScreenshots,
   revealDecisionControlsOnPanel,
+  WORKFLOW_CARDS_TIMEOUT_MS,
 } from "./helpers";
 
 /**
@@ -58,7 +59,7 @@ const TARGETS = {
 // fleet lane, 2026-12-08) and race Playwright's default 5s expect timeout.
 // Generous on purpose — under fleet load the hop can take longer than the
 // observed minimum.
-const WORKFLOW_CARDS_TIMEOUT_MS = 60_000;
+
 
 test.describe("Contract compliance — integration-guide.md checklist", () => {
   // See startPeriodicScreenshots' doc comment (helpers.ts) — this suite's own

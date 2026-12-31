@@ -36,6 +36,10 @@ async function openInvestigationPane(page: import("@playwright/test").Page) {
  * full-remediation test budget.
  */
 export const REAL_INVESTIGATION_TIMEOUT_MS = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 300_000;
+// Budget for the workflow-card poll: the card lands one discover_workflows
+// + present_decision hop after the investigation_summary (~6.6s observed on
+// the fleet lane), so shorter budgets race the hop.
+export const WORKFLOW_CARDS_TIMEOUT_MS = 60_000;
 export const REAL_EXECUTION_TIMEOUT_MS = 60_000;
 // 60s was too tight for a real cluster: the post-approve path is
 // kubernaut_approve -> WorkflowExecution (Executing, ~10s) -> Verifying

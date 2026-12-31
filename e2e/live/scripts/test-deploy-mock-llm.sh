@@ -78,6 +78,11 @@ for k in kws:
 
 # Interactive chain shape (ADR-009 §13).
 NO_WORKFLOW_COMPANIONS = {"console_e2e_signal_memory_wf_select"}
+# An entry whose selector no longer exists (a fixture rename in the
+# emitter) would silently pin nothing.
+assert NO_WORKFLOW_COMPANIONS <= set(by), (
+    f"NO_WORKFLOW_COMPANIONS names missing from the emitted set: {NO_WORKFLOW_COMPANIONS - set(by)}"
+)
 i = by["console_e2e_approval"]
 assert i["match_last_only"] is False
 assert i["caller"] == "af", "chat selectors must be scoped to the AF agent (KA's loop must not be hijacked)"
@@ -313,9 +318,10 @@ assert "workflow_id" not in mem and "action_type" not in mem, mem
 # (an orphan serves a signal whose RCA block is gone). Drifted UUID or
 # action_type still serves but submits the wrong workflow — caught by
 # the field-equality asserts against the RCA sibling.
+# Workflow-bearing signal patterns only; the inert memory pair registers no
+# catalog workflow.
 EXPECTED_SIGNAL_UUIDS = {
     "kubestatefulsetreplicasmismatch": "aaaaaaaa-0000-0000-0000-000000000003",
-    "containermemoryexhaustionpredicted": "aaaaaaaa-0000-0000-0000-000000000001",
     "kubepodcrashlooping": "aaaaaaaa-0000-0000-0000-000000000002",
 }
 for sel_name, sel in by.items():
