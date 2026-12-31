@@ -1,6 +1,6 @@
 # Implementation Plan: #510 — read-side count-cap trims mark keyed drops on the restored view
 
-**Status: PLANNED — awaiting owner ratification on the issue.**
+**Status: IMPLEMENTED — delivered as the branch's pull request (`fix/510-read-side-incomplete-history`).**
 
 ## 0. Contract of record
 
