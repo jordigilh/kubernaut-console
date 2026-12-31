@@ -349,9 +349,13 @@ emit_signal_selector() {
           - "Fixture condition intentionally induced for the live lane"
           - "Signal ${signal} fired from the fixture's Prometheus rule"
         tool_call:
-          # No arguments: live-lane phase-3 requests always advertise the
-          # three-step tools, so discoveryOverride suppresses this script
-          # and the planner owns the conversation (#520 review note 2).
+          # No arguments: KA's phase-3 toolset advertises the three-step
+          # discovery tools (toolDefinitionsForPhase, DD-KA-019), so
+          # hasDiscoveryOverride (isDiscoveryToolName includes the split
+          # submit) suppresses this script and the planner owns the
+          # conversation. A split-only request WITHOUT the list tools would
+          # serve this verbatim with empty args and fail the parse — that
+          # shape does not occur in the live lane.
           name: "submit_result_with_workflow"
 YAML
 }

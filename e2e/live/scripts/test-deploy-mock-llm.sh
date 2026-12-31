@@ -241,8 +241,12 @@ for sel_name, sel in by.items():
             # #520: the workflow-selection companion must carry the split
             # name that phase advertises, plus the planner inputs
             # (list_workflows queries by action_type; the rebuilt submit
-            # needs the workflow_id).
+            # needs the workflow_id). No arguments: the planner rebuilds
+            # the payload from typed fields; a copied-in RCA argument block
+            # would be served verbatim only on a split-only request shape
+            # the live lane never sends.
             assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
+            assert "arguments" not in sel["tool_call"], sel_name
             assert sel["workflow_id"] and sel["action_type"], sel_name
             assert sel["root_cause"] and sel["severity"] and sel["contributing_factors"], sel_name
         else:
@@ -254,19 +258,30 @@ for sel_name, sel in by.items():
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
-# #520: each workflow_discovery companion must share its signal's catalog
-# workflow and pattern — a companion pointing at another fixture's UUID
-# would pass every structural check and still submit the wrong workflow.
+# #520: each workflow_discovery companion must mirror its signal's RCA
+# sibling — same pattern, catalog workflow, action_type and typed RCA —
+# and split exactly on phase + tool name. A companion drifting to another
+# fixture's UUID or action_type (or a duplicated rca block) would pass
+# every structural check above, leave the workflow-selection conversation
+# unserved — the #514 regression this change exists to prevent — and
+# submit the wrong workflow on the one that does serve.
 for rca_name, pattern, uuid in (
     ("console_e2e_signal_statefulset", "kubestatefulsetreplicasmismatch", "aaaaaaaa-0000-0000-0000-000000000003"),
     ("console_e2e_signal_memory", "containermemoryexhaustionpredicted", "aaaaaaaa-0000-0000-0000-000000000001"),
     ("console_e2e_signal_crashloop", "kubepodcrashlooping", "aaaaaaaa-0000-0000-0000-000000000002"),
 ):
+    rca = by[rca_name]
     wf = by[rca_name + "_wf_select"]
-    assert wf["signal_patterns"] == [pattern], wf["name"]
-    assert wf["workflow_id"] == uuid == by[rca_name]["workflow_id"], (
+    assert wf["phase"] == "workflow_discovery" and rca["phase"] == "rca", (
+        rca_name, "the pair must split the signal across the rca and workflow_discovery phases"
+    )
+    assert wf["match_last_only"] is False, wf["name"]
+    assert wf["signal_patterns"] == [pattern] == rca["signal_patterns"], wf["name"]
+    assert wf["workflow_id"] == uuid == rca["workflow_id"], (
         wf["name"], "the companion must share its signal's registered catalog workflow"
     )
+    for field in ("action_type", "severity", "root_cause", "contributing_factors"):
+        assert wf[field] == rca[field], (wf["name"], field)
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
