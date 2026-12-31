@@ -121,9 +121,12 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     // Extractor self-tests: adjacent duplicates resolve to the LAST value;
     // a trailing declaration without its semicolon still parses.
     expect(lastRuleOf("a { padding: 0.5rem 1rem; padding: 9px }", "a").get("padding")).toBe("9px");
-    // The parity pin itself.
+    // The parity pin itself — existence asserted explicitly on both sides
+    // (a missing rule yields undefined, never a silent pass).
     const chatPadding = lastDeclaring(chatCss, ".kn-chat .kn-restored-notice", "padding");
     expect(chatPadding).toBeDefined();
-    expect(lastDeclaring(css, ".kn-inv-terminal-history > .kn-restored-notice", "padding")).toBe(chatPadding);
+    const panePadding = lastDeclaring(css, ".kn-inv-terminal-history > .kn-restored-notice", "padding");
+    expect(panePadding).toBeDefined();
+    expect(panePadding).toBe(chatPadding);
   });
 });

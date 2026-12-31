@@ -503,6 +503,9 @@ it("IT-CONSOLE-402-022: partial/stale never-emitted pages render the incomplete 
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   await settleResync();
   expect(screen.getByText("Recorded progress incomplete")).toBeInTheDocument();
+  // #510: the CHAT variant's body — the resync facts the live surface
+  // states (the pane variant states the static-transcript fact instead).
+  expect(screen.getByText(/Some earlier progress since this conversation was last viewed is not shown/)).toBeInTheDocument();
   // Nothing merged: the snapshot content alone renders.
   expect(screen.queryByText("Recorded tail turn")).not.toBeInTheDocument();
   expect(screen.queryByText(/Recorded progress since/i)).not.toBeInTheDocument();
