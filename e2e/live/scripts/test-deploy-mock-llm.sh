@@ -371,18 +371,10 @@ assert set(cfg["scenarios"]) - {"crashloop", "oomkilled"} <= set(by), (
     sorted(set(cfg["scenarios"]) - {"crashloop", "oomkilled"} - set(by))
 )
 for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s"):
-    assert cfg["scenarios"][sel]["confidence"] == 0.95, "confidence override required (respondWithSubmitToolCall rebuilds signal submits from typed fields; interactive chat selectors need it for the AF-conversation match)"
-# The discovery lane's override coverage is property-keyed below (no
-# hand-listed names) — that loop also documents the KNOWN pre-existing
-# asymmetry: the interactive twins approval_dismiss and lifecycle_oom
-# predate this diff WITHOUT the override their discovery twins carry
-# (as do cancel, contract_*, consent_gate). The loop message above
-# describes the override's purpose where present, not a census; the
-# asymmetry is the #519 live-validation watch-item (e), recorded in the
-# plan, deliberately not negatively pinned.
-# Discovery-lane override coverage is property-keyed: a ninth discovery
-# selector added without its deploy-side override would ship at confidence 0
-# ("Low confidence workflow, requires human review").
+    assert cfg["scenarios"][sel]["confidence"] == 0.95, "confidence override required on the rebuild-consuming paths (respondWithSubmitToolCall rebuilds submits from typed fields; the AF-conversation match reads cfg.Confidence); the interactive selectors WITHOUT an override are the pre-existing #519 watch-item (e)"
+# Discovery-lane override coverage is property-keyed (not hand-listed): a
+# ninth discovery selector added without its deploy-side override would
+# ship at confidence 0 ("Low confidence workflow, requires human review").
 for name, sel in by.items():
     if sel.get("phase") == "workflow_discovery":
         assert cfg["scenarios"].get(name, {}).get("confidence") == 0.95, (

@@ -48,7 +48,9 @@ done
 # The selector keywords are the fixture namespaces, and their no-collision
 # guarantee requires the run suffix: without it, "console-e2e-approval" is a
 # boundary-match for conversations about "console-e2e-approval-2" (both
-# fixtures coexist), and the first-registered selector wins ties.
+# fixtures coexist). A namespace's af and ka selectors now SHARE the
+# keyword (#519) — the upstream caller/phase gate disambiguates the lanes,
+# so the first-registered tie rule applies within a lane, never across.
 [[ -n "$NS_SUFFIX" ]] || { echo "error: --ns-suffix is required (the live lane always runs with r\${GITHUB_RUN_ID})" >&2; exit 2; }
 
 # Default mock-llm scenarios -> demo-scenarios catalog workflow names. Only
@@ -112,9 +114,11 @@ done
 # kubernaut_present_decision) so the console renders a real RCA card and
 # real catalog workflow options; the autonomous flow scripts
 # kubernaut_remediate -> kubernaut_watch (prompt.txt's autonomous mode).
-# Keywords are the fixture namespaces: unique per target (the numeric
-# infixes prevent substring collisions between related namespaces) and
-# present in every spec chat message. match_last_only is false so the
+# Keywords are the fixture namespaces: unique per (namespace, caller,
+# phase) lane — a fixture's af and ka selectors share the namespace
+# keyword and are disambiguated by the upstream caller/phase gate (#519);
+# the numeric infixes prevent substring collisions between related
+# namespaces, and match_last_only is false so the
 # chain keeps matching after tool results join the conversation.
 # ---------------------------------------------------------------------------
 
