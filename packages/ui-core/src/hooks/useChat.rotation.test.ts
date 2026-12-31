@@ -1075,7 +1075,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     return { storage, keys, store, restored: restored! };
   }
 
-  it("UT-CONSOLE-CHAT-070 (#510): a read-side count-trim keyed loss persists through the first save after mount — the seed reads the load-time stored marker, not the projected view", async () => {
+  it("UT-CONSOLE-510-070 (#510): a read-side count-trim keyed loss persists through the first save after mount — the seed reads the load-time stored marker, not the projected view", async () => {
     const { storage, keys, store, restored } = await seedLegacyLossSnapshot("rd");
     const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
     const { result } = renderHook(() => useScopedChat(integration));
@@ -1096,7 +1096,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect((raw.messages as Array<{ id: string }>).some((m) => m.id === "rd-oldest")).toBe(false);
   });
 
-  it("UT-CONSOLE-CHAT-071 (#510): an AUTOMATIC rotation's successor save carries the read-side marker — the dirty branch of automaticGapInputs, never the carry", async () => {
+  it("UT-CONSOLE-510-071 (#510): an AUTOMATIC rotation's successor save carries the read-side marker — the dirty branch of automaticGapInputs, never the carry", async () => {
     // Same legacy-loss shape as 070: the restored view carries the marker
     // while the raw bytes do not, so the seed (the load-time stored value)
     // is dirty against the ref. AU-2/AU-3: pre-fix the rotation's
@@ -1135,7 +1135,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect((successorRaw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
 
-  it("UT-CONSOLE-CHAT-072 (#510 race closure): a peer marker written between load and mount survives this tab's first save — the seed reads the load-time bytes, never a fresh read", async () => {
+  it("UT-CONSOLE-510-072 (#510 race closure): a peer marker written between load and mount survives this tab's first save — the seed reads the load-time bytes, never a fresh read", async () => {
     const storage = new MemoryStorage();
     const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
     if (!keysA) throw new Error("key derivation unavailable in test environment");
@@ -1179,7 +1179,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect(raw.historyIncomplete).toBe(true); // the peer's marker survived
   });
 
-  it("UT-CONSOLE-CHAT-073 (#510): the EXPLICIT clear resets the mount-dirty marker — the fresh successor inherits no read-side loss", async () => {
+  it("UT-CONSOLE-510-073 (#510): the EXPLICIT clear resets the mount-dirty marker — the fresh successor inherits no read-side loss", async () => {
     // The new mount state (ref true, seed false — a read-side projection
     // loss) through the explicit clear: the REF reset is pinned HERE (this
     // fixture's seed is already false, so the seed re-base itself is a

@@ -4134,7 +4134,7 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
     // Presentation-only: load() wrote nothing — the legacy bytes keep their
     // (absent) marker AND their full window; persistence is the hook seed's
-    // job (UT-CONSOLE-CHAT-070).
+    // job (UT-CONSOLE-510-070).
     const raw001 = readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!);
     expect(raw001.historyIncomplete).toBeUndefined();
     expect(raw001.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES + 1);
