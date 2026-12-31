@@ -270,38 +270,48 @@ for sel_name, sel in by.items():
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
-# #520: the companion pairing loop. Two distinct failure modes, each
-# pinned by its own assertion: a MISSING or renamed companion leaves the
-# workflow-selection conversation unserved — caught by the presence
-# guard, which is derived from every emitted rca-phase signal selector
-# (plus the selector-count assert above); a DRIFTED UUID or action_type
-# still serves but submits the wrong workflow — caught by the
-# field-equality asserts against the RCA sibling.
+# #520: the companion pairing loop — fully derived from the emitted set,
+# both directions. Forward: every rca-phase signal selector must have a
+# _wf_select companion (else the workflow-selection conversation falls
+# back to the default registry — the #520 defect this split exists to
+# fix). Reverse: every workflow_discovery selector must be a companion
+# (an orphan serves a signal whose RCA block is gone). Drifted UUID or
+# action_type still serves but submits the wrong workflow — caught by
+# the field-equality asserts against the RCA sibling.
+EXPECTED_SIGNAL_UUIDS = {
+    "kubestatefulsetreplicasmismatch": "aaaaaaaa-0000-0000-0000-000000000003",
+    "containermemoryexhaustionpredicted": "aaaaaaaa-0000-0000-0000-000000000001",
+    "kubepodcrashlooping": "aaaaaaaa-0000-0000-0000-000000000002",
+}
 for sel_name, sel in by.items():
     if sel.get("phase") == "rca" and "signal_patterns" in sel:
-        assert sel_name + "_wf_select" in by, (
-            f"{sel_name}: missing its {sel_name}_wf_select companion — the "
+        companion_name = sel_name + "_wf_select"
+        assert companion_name in by, (
+            f"{sel_name}: missing its {companion_name} companion — the "
             "workflow-selection conversation falls back to the default "
             "registry (the #520 defect this split exists to fix)"
         )
-for rca_name, pattern, uuid in (
-    ("console_e2e_signal_statefulset", "kubestatefulsetreplicasmismatch", "aaaaaaaa-0000-0000-0000-000000000003"),
-    ("console_e2e_signal_memory", "containermemoryexhaustionpredicted", "aaaaaaaa-0000-0000-0000-000000000001"),
-    ("console_e2e_signal_crashloop", "kubepodcrashlooping", "aaaaaaaa-0000-0000-0000-000000000002"),
-):
-    companion_name = rca_name + "_wf_select"
-    rca_sel = by[rca_name]
-    wf = by[companion_name]
-    assert wf["phase"] == "workflow_discovery" and rca_sel["phase"] == "rca", (
-        rca_name, "the pair must split the signal across the rca and workflow_discovery phases"
-    )
-    assert wf["match_last_only"] is False, wf["name"]
-    assert wf["signal_patterns"] == [pattern] == rca_sel["signal_patterns"], wf["name"]
-    assert wf["workflow_id"] == uuid == rca_sel["workflow_id"], (
-        wf["name"], "the companion must share its signal's registered catalog workflow"
-    )
-    for field in ("action_type", "severity", "root_cause", "contributing_factors"):
-        assert wf[field] == rca_sel[field], (wf["name"], field)
+    if sel.get("phase") == "workflow_discovery":
+        rca_name = sel_name.removesuffix("_wf_select")
+        assert sel_name.endswith("_wf_select") and rca_name in by and by[rca_name].get("phase") == "rca", (
+            f"{sel_name}: orphaned companion — no rca-phase signal selector backs it"
+        )
+        rca_sel = by[rca_name]
+        assert sel["match_last_only"] is False and rca_sel["match_last_only"] is False, (
+            f"{sel_name}: the pair must keep matching after tool results join the conversation"
+        )
+        assert sel["signal_patterns"] == rca_sel["signal_patterns"], (
+            f"{sel_name}: companion must share its signal's pattern"
+        )
+        pattern = sel["signal_patterns"][0]
+        assert pattern in EXPECTED_SIGNAL_UUIDS, (
+            f"{sel_name}: signal pattern {pattern!r} has no pinned stub UUID — extend EXPECTED_SIGNAL_UUIDS"
+        )
+        assert sel["workflow_id"] == rca_sel["workflow_id"] == EXPECTED_SIGNAL_UUIDS[pattern], (
+            f"{sel_name}: the pair must share the signal's registered catalog workflow"
+        )
+        for field in ("action_type", "severity", "root_cause", "contributing_factors"):
+            assert sel[field] == rca_sel[field], (f"{sel_name}: drifted {field}")
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
