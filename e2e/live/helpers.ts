@@ -314,9 +314,8 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * alone never confirms denial.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
-  const marker = page.getByTestId("approval-ref-marker");
-  const reveal = () => revealDecisionControlsOnPanel(page);
-  if (!(await pollUntilPresent(marker, timeout, reveal))) return false;
+  if (!(await pollUntilPresent(page.getByTestId("approval-ref-marker"), timeout, () => revealDecisionControlsOnPanel(page))))
+    return false;
   // Point-in-time check at marker convergence (the doc's "absent once the
   // marker has converged"): count() on the SAME enabled-Approve locator the
   // caller's re-probe polls — role selectors exclude hidden elements and
@@ -482,51 +481,8 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
 export async function revealDecisionControlsOnPanel(page: Page): Promise<void> {
   const openPanelButton = page.getByRole("button", { name: /open panel/i }).first();
   if (await openPanelButton.isVisible().catch(() => false)) {
-    // Bounded: this runs inside poll loops, and a visible-but-non-actionable
-    // CTA (overlay-covered, disabled mid-probe, recreated under SSE re-render
-    // churn) must never stall the caller's whole budget on one attempt — the
-    // default action timeout is unlimited and a never-settling click never
-    // reaches the catch.
-    await openPanelButton.click({ timeout: 2_000 }).catch(() => {});
+    await openPanelButton.click().catch(() => {});
   }
-}
-
-/**
- * Negative-assertion window for decision surfaces: the locator must stay
- * ABSENT for the whole window while the reveal runs on every poll — a
- * single point-in-time reveal cannot close this window because the wrong
- * decision this assertion exists to catch can land after the first check
- * (the "Open panel →" CTA mounts only once a pending decision exists, and
- * a card that renders while the popover is still mounted hides behind it).
- * Fails as soon as the locator appears; a count of 0 at the deadline
- * passes. Point-in-time .count() probes; the backoff between checks is
- * clamped to the window's remaining budget (mirroring pollUntilPresent) so
- * the final check lands at the deadline with no unobserved gap.
- */
-export async function assertNoDecisionSurface(
-  page: Page,
-  locator: import("@playwright/test").Locator,
-  windowMs: number,
-  message: string,
-): Promise<void> {
-  const deadline = Date.now() + windowMs;
-  let count = 0;
-  try {
-    while (count === 0) {
-      await revealDecisionControlsOnPanel(page);
-      count = await locator.count();
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(500, remaining)));
-    }
-  } catch (err) {
-    // Same abstention contract as pollUntilPresent: a thrown count/reveal
-    // (e.g. the page closed mid-window) must not surface as a raw harness
-    // error that masks the caller's diagnostic message — the caller's
-    // message rides the failure instead.
-    throw new Error(message, { cause: err });
-  }
-  expect(count, message).toBe(0);
 }
 
 /**

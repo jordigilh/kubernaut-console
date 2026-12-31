@@ -9,7 +9,7 @@ import {
   fixtureNamespace,
   startPeriodicScreenshots,
   waitForNoActionButton,
-  assertNoDecisionSurface,
+  revealDecisionControlsOnPanel,
 } from "./helpers";
 
 /**
@@ -121,14 +121,19 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
     // detached popover suppresses them behind its "Open panel →" CTA. The
     // reveal runs on every poll of the window so a wrongly-rendered card
     // cannot hide behind an unopened popover while the assertion watches.
-    await assertNoDecisionSurface(
-      page,
-      page.getByTestId(/^workflow-card-/).first(),
-      5_000,
+    const noWorkflowCard = page.getByTestId(/^workflow-card-/).first();
+    const noWorkflowDeadline = Date.now() + 5_000;
+    let noWorkflowCount = 0;
+    while (noWorkflowCount === 0 && Date.now() < noWorkflowDeadline) {
+      await revealDecisionControlsOnPanel(page);
+      noWorkflowCount = await noWorkflowCard.count();
+      if (noWorkflowCount === 0) await page.waitForTimeout(500);
+    }
+    expect(
+      noWorkflowCount,
       "no workflow options should render without a real decision from a real investigation",
-    );
+    ).toBe(0);
   });
-
   test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {
     // Real investigation + dismiss + a second full NO_ESCALATION_WATCH_MS
     // window must scale with the configured provider budget.

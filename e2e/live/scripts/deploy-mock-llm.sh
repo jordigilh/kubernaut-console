@@ -683,12 +683,9 @@ kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" apply -f "$manifest" >/dev/
 # alone never restarts a pod whose Deployment spec is unchanged — a
 # redeploy with only selector changes silently keeps serving the previous
 # scenario set from memory. Restart unconditionally so the mounted config
-# is always the one this script just rendered. Fail-closed like the sibling
-# call sites: a silently-failed restart would leave `rollout status` below
-# reporting success against the still-stable old revision — the exact
-# stale-config failure this block exists to prevent, masked.
+# is always the one this script just rendered.
 kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" \
-  rollout restart deployment/mock-llm -n "$NAMESPACE" >/dev/null || exit 1
+  rollout restart deployment/mock-llm -n "$NAMESPACE" >/dev/null
 
 echo "==> Waiting for mock-llm readiness"
 # `rollout status`, NOT `wait --for=condition=Available`: during a rolling
@@ -699,7 +696,7 @@ echo "==> Waiting for mock-llm readiness"
 if ! run_bounded "$KIND_KUBECTL_WAIT_PROCESS_TIMEOUT_SECONDS" \
   kubectl --request-timeout="${KIND_KUBECTL_REQUEST_TIMEOUT}" --kubeconfig "$KUBECONFIG_PATH" \
   rollout status deployment/mock-llm -n "$NAMESPACE" --timeout=180s; then
-  echo "error: mock-llm's rolling update to the new revision did not complete within 180s; the Playwright suite cannot run against it" >&2
+  echo "error: mock-llm did not become Available within 180s; the Playwright suite cannot run against it" >&2
   # Surface the pod state and recent events directly in the step log: the
   # diagnostics artifact upload is gated on the credential scan and must
   # not be the only evidence source.

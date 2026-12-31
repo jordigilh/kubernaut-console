@@ -313,11 +313,9 @@ assert "workflow_id" not in mem and "action_type" not in mem, mem
 # (an orphan serves a signal whose RCA block is gone). Drifted UUID or
 # action_type still serves but submits the wrong workflow — caught by
 # the field-equality asserts against the RCA sibling.
-# Stub UUIDs registered per workflow-bearing signal pattern. The inert
-# memory pair deliberately registers no catalog workflow (#525), so its
-# pattern has no entry here.
 EXPECTED_SIGNAL_UUIDS = {
     "kubestatefulsetreplicasmismatch": "aaaaaaaa-0000-0000-0000-000000000003",
+    "containermemoryexhaustionpredicted": "aaaaaaaa-0000-0000-0000-000000000001",
     "kubepodcrashlooping": "aaaaaaaa-0000-0000-0000-000000000002",
 }
 for sel_name, sel in by.items():

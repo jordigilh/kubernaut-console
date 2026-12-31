@@ -11,7 +11,7 @@ import {
   statefulsetPvcFailureTarget,
   statefulsetPvcFailureFixMessage,
   fixtureNamespace,
-  assertNoDecisionSurface,
+  revealDecisionControlsOnPanel,
   assertStatefulSetPvcFailureWasRemediated,
   getRemediationRequestForTarget,
   hasInvestigationSessionForRR,
@@ -120,14 +120,20 @@ async function runAutonomousFix(page: Page): Promise<void> {
     // the phase label, not on investigation_summary), and a single
     // point-in-time reveal before the window would let a wrongly-rendered
     // card hide behind an unopened popover for the rest of it.
-    await assertNoDecisionSurface(
-      page,
-      page.getByTestId(/^workflow-card-/).first(),
-      3_000,
+    const noCard = page.getByTestId(/^workflow-card-/).first();
+    const noCardDeadline = Date.now() + 3_000;
+    let noCardCount = 0;
+    while (noCardCount === 0 && Date.now() < noCardDeadline) {
+      await revealDecisionControlsOnPanel(page);
+      noCardCount = await noCard.count();
+      if (noCardCount === 0) await page.waitForTimeout(500);
+    }
+    expect(
+      noCardCount,
       "a workflow-selection card rendered for a kubernaut_remediate-triggered fix — the backend " +
         "appears to have routed this to the interactive full_remediation path instead of the " +
         "autonomous one, or the console rendered a stray card from an unrelated session.",
-    );
+    ).toBe(0);
   });
 
   await test.step("approval gate — sensitive StatefulSet always requires it, regardless of confidence", async () => {
