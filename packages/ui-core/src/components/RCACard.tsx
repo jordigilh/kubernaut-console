@@ -131,7 +131,7 @@ export function RCACard({ rca }: Props) {
         <hr className="kn-divider" />
 
         <small data-testid="rca-metadata">
-          Target: {rca.target} | Confidence: {confidence} | Tool calls: {toolCalls} | LLM Turns: {llmTurns}{tokenUsage}
+          {rca.target ? <>Target: {rca.target} | </> : null}Confidence: {confidence} | Tool calls: {toolCalls} | LLM Turns: {llmTurns}{tokenUsage}
         </small>
       </div>
     </div>

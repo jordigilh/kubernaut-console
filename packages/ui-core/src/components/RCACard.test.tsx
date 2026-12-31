@@ -177,4 +177,12 @@ describe("RCACard", () => {
     render(<RCACard rca={{ ...rca, severity: "unheard-of" }} />);
     expect(screen.getByText("unheard-of")).toBeInTheDocument();
   });
+
+  it("UT-CONSOLE-503-001: an abstained target omits the Target segment — the metadata starts at Confidence", () => {
+    render(<RCACard rca={{ ...rca, target: undefined }} />);
+    const meta = screen.getByTestId("rca-metadata");
+    expect(meta).toHaveTextContent(/^Confidence:/);
+    expect(meta).not.toHaveTextContent(/Target:/);
+    expect(meta.textContent).not.toContain("undefined");
+  });
 });

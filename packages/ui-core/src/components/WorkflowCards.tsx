@@ -102,7 +102,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       setCountdown((c) => {
         if (c === null) return null;
         if (c <= 1) {
-          if (!selectBlockedRef.current && recommended) onExecuteRef.current?.(recommended.workflowId);
+          // The recommended option vanished mid-countdown — no
+          // dispatch, no latch (the ruled-out arm's twin guard).
+          if (!recommended) return null;
+          if (!selectBlockedRef.current) onExecuteRef.current?.(recommended.workflowId);
           setExecuted(true);
           return null;
         }
@@ -118,7 +121,10 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
       setRuledOutCountdown((c) => {
         if (c === null) return null;
         if (c <= 1) {
-          if (!selectBlockedRef.current && confirmingId) onExecuteRef.current?.(confirmingId);
+          // The confirm state vanished mid-countdown — no dispatch, no
+          // latch; the countdown collapses without executing.
+          if (!confirmingId) return null;
+          if (!selectBlockedRef.current) onExecuteRef.current?.(confirmingId);
           setConfirmingId(null);
           setExecuted(true);
           return null;
@@ -276,7 +282,7 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                   className="kn-btn kn-btn--primary kn-btn--block"
                   onClick={handleExecute}
                   disabled={executed || selectBlocked || selectionPending}
-                  aria-label={executed ? "Workflow executed" : `Execute ${recommended.name}`}
+                  aria-label={executed ? "Workflow executed" : `Execute ${recommended.name ?? ""}`}
                 >
                   {executed ? "Executed" : "Execute"}
                 </button>
@@ -286,10 +292,13 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                     type="button"
                     className="kn-btn kn-btn--primary kn-btn--block"
                     onClick={() => {
-                      if (selectBlockedRef.current) return;
+                      // The vanish guard mirrors the countdown updater: a recommended
+                      // option that vanished mid-countdown never dispatches and never
+                      // latches.
+                      if (selectBlockedRef.current || !recommended) return;
                       setCountdown(null);
                       setExecuted(true);
-                      if (recommended) onExecuteRef.current?.(recommended.workflowId);
+                      onExecuteRef.current?.(recommended.workflowId);
                     }}
                     disabled={selectBlocked}
                     aria-label={`Execute now (${countdown}s remaining)`}
@@ -323,14 +332,14 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
               className="kn-card-toggle kn-grow"
               onClick={() => handleRuledOutClick(opt.workflowId)}
               aria-expanded={confirmingId === opt.workflowId}
-              aria-label={`${opt.name} Ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`}
+              aria-label={`${opt.name ?? ""} Ruled out${opt.ruledOutReason ? `: ${opt.ruledOutReason}` : ""}`}
             >
               <KnTimesCircleIcon className="kn-icon--danger" data-testid="ruled-out-icon" />
               {/* #271 a11y: the accessible name must carry the visible text
                   verbatim (WCAG 2.5.3 / axe label-content-name-mismatch), so
                   the two spans keep a real space between them instead of
                   relying on the flex gap. */}
-              <span className="kn-card-name">{`${opt.name} `}</span>
+              <span className="kn-card-name">{`${opt.name ?? ""} `}</span>
               <span className="kn-badge kn-badge--red">Ruled out</span>
             </button>
             <span className="kn-push-end">
@@ -366,10 +375,13 @@ export function WorkflowCards({ options, onExecute, onDismiss, onEscalate, recov
                           type="button"
                           className="kn-btn kn-btn--warning kn-btn--block"
                           onClick={() => {
-                            if (selectBlockedRef.current) return;
+                            // Confirm-state invariant: the button renders only while the
+                            // confirm state matches this card — the guard keeps the narrowing
+                            // explicit for the dispatch below.
+                            if (selectBlockedRef.current || !confirmingId) return;
                             setRuledOutCountdown(null);
                             setExecuted(true);
-                            if (confirmingId) onExecuteRef.current?.(confirmingId);
+                            onExecuteRef.current?.(confirmingId);
                             setConfirmingId(null);
                           }}
                           disabled={selectBlocked}
