@@ -547,6 +547,22 @@ jobs:
             kubernautagent notification-controller \
             remediationorchestrator-controller signalprocessing-controller \
             workflowexecution-controller db-migrate)
+          # Parity guard: the build matrix and this list must move together.
+          # A drift would silently drop a service's bases from the prefetch
+          # (matrix gains a Dockerfile this list never sees), so any drift
+          # fails loudly.
+          mapfile -t present < <(
+            for f in kubernaut/docker/*.Dockerfile; do
+              case "${f}" in *.runtime.Dockerfile) continue ;; esac
+              basename="${f##*/}"
+              printf '%s\n' "${basename%.Dockerfile}"
+            done | sort
+          )
+          if ! diff <(printf '%s\n' "${dockerfiles[@]}" | sort) <(printf '%s\n' "${present[@]}") > /dev/null; then
+            echo "::error::prefetch Dockerfile list drifted from kubernaut/docker/ (non-runtime); update the build matrix and this list together" >&2
+            diff <(printf '%s\n' "${dockerfiles[@]}" | sort) <(printf '%s\n' "${present[@]}") >&2 || true
+            exit 1
+          fi
           refs=()
           for dockerfile in "${dockerfiles[@]}"; do
             path="kubernaut/docker/${dockerfile}.Dockerfile"
@@ -554,23 +570,37 @@ jobs:
               echo "::error::missing Dockerfile ${path} at the pinned kubernaut SHA" >&2
               exit 1
             fi
-            # ARG defaults resolve per-file: a shared map would let one
-            # Dockerfile's ARG silently overwrite another's and resolve
-            # FROMs against a base that file never declares.
+            # ARG defaults and stage names resolve per-file: a shared map
+            # would let one Dockerfile's ARG silently overwrite another's
+            # and resolve FROMs against a base that file never declares.
             declare -A arg_defaults=()
+            declare -A stages=()
             from_bases=()
-            mapfile -t extracted < <(
-              sed -n \
-                -e 's/^[[:space:]]*ARG \([A-Z_][A-Z0-9_]*\)=\([^[:space:]]*\).*/\1=\2/p' \
-                -e 's/^[[:space:]]*FROM \(--platform=[^[:space:]]\+ \)\?\([^[:space:]]\+\).*/\2/p' \
-                "${path}" || true
-            )
+            extraction="$(mktemp)"
+            sed -n \
+              -e 's/^[[:space:]]*ARG \([A-Z_][A-Z0-9_]*\)=\([^[:space:]]*\).*/\1=\2/p' \
+              -e 's/^[[:space:]]*FROM \(--platform=[^[:space:]]\+ \)\?\([^[:space:]]\+\)\([[:space:]]\+AS[[:space:]]\+\([A-Za-z0-9][A-Za-z0-9_.-]*\)\)\?.*/\2\t\4/p' \
+              "${path}" > "${extraction}" || {
+                echo "::error::failed to extract base references from ${path}" >&2
+                rm -f "${extraction}"
+                exit 1
+              }
+            mapfile -t extracted < "${extraction}"
+            rm -f "${extraction}"
             for line in "${extracted[@]}"; do
               if [[ "${line}" =~ ^[A-Z_][A-Z0-9_]*= ]]; then
                 arg_defaults["${line%%=*}"]="${line#*=}"
-              else
-                from_bases+=("${line}")
+                continue
               fi
+              base="${line%%$'\t'*}"
+              stage="${line#*$'\t'}"
+              if [[ -n "${stage}" ]]; then
+                stages["${stage,,}"]=1
+              fi
+              if [[ "${base}" == "scratch" ]] || [[ -n "${stages["${base,,}"]:-}" ]]; then
+                continue
+              fi
+              from_bases+=("${base}")
             done
             for base in "${from_bases[@]}"; do
               if [[ "${base}" == "scratch" ]]; then
@@ -702,8 +732,13 @@ jobs:
           path: base-images
 
       - name: Load pre-pulled base images
-        # #527: with the bases loaded locally, the --pull=false builds below
-        # never touch the Red Hat registries for their FROM stages.
+        # #527: preloading moves the heavy base layers into the local
+        # content store, so builds skip the CDN blob downloads (the 5/7
+        # flake class). BuildKit still HEADs the registry manifest even
+        # with the layers local (dind offline probe: build fails at the
+        # metadata HEAD with the registry blocked) — that small
+        # token/manifest request is the exposure the 3x build retry
+        # below soaks.
         shell: bash
         run: |
           set -euo pipefail
@@ -737,8 +772,9 @@ jobs:
           # retrying every non-zero exit, since the flake classes are
           # indistinguishable from the log tail alone; the artifact
           # verification below still proves the archive's integrity.
-          # #527: base images are preloaded above, so the network classes
-          # this loop soaks are the builder-stage dnf/module fetches.
+          # #527: base layers are preloaded above, so the network classes
+          # this loop soaks are the manifest/token HEADs for those bases
+          # and the builder-stage dnf/module fetches.
           attempt=0
           until docker build --pull=false --platform linux/amd64 \
             --build-arg GOFLAGS=-cover \

@@ -71,6 +71,14 @@ the build retry loop stops being the thing that absorbs registry flakes.
 - Known residual, inherent to kubernaut's Dockerfiles (not ours to change):
   all 13 builder stages run `dnf update -y`, which still hits the Red Hat CDN
   inside builds; the 3× build retry remains its soak, unchanged.
+- Known residual (dind offline probes P1/P2, clean-room dockerd 27): BuildKit
+  with `--pull=false` still HEADs the registry manifest for a digest-pinned
+  FROM even when every layer is preloaded locally — a blocked-registry build
+  fails at the metadata HEAD. Preloading therefore removes the heavy
+  blob-download exposure (5/7 evidenced failures) but NOT the small
+  manifest/token request (the 401 class, 1/7), which the untouched 3× retry
+  now soaks cheaply. Layers themselves demonstrably come from the local
+  content store (preloaded 369 MB go-toolset built in ~0.1 s).
 
 ## 4. Design
 
@@ -91,6 +99,12 @@ the build retry loop stops being the thing that absorbs registry flakes.
      retention). The name deliberately avoids the `live-e2e-*` prefix:
      `publish-provenance` and `live-kind-e2e` download that pattern
      wholesale, and build inputs are not deployed artifacts.
+   - Fail-closed extraction guards: the 13-Dockerfile list is parity-checked
+     against `kubernaut/docker/*.Dockerfile` (non-runtime) so matrix drift
+     fails loudly; extraction runs through a status-checked temp file; every
+     FROM resolves per-file through ARG defaults and stage aliases —
+     `scratch`, stage references, and renamed ARGs pass; host-less,
+     unresolvable, or non-digest-pinned shapes abort the job.
 2. `build-kubernaut-images`:
    - Add the prefetch job to `needs:`.
    - New step after the kubernaut checkout: download the
