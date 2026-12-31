@@ -11,6 +11,9 @@ import {
   statefulsetPvcFailureTarget,
   statefulsetPvcFailureFixMessage,
   fixtureNamespace,
+  pollUntilPresent,
+  revealDecisionControlsOnPanel,
+  WORKFLOW_CARDS_TIMEOUT_MS,
   assertStatefulSetPvcFailureWasRemediated,
   getRemediationRequestForTarget,
   hasInvestigationSessionForRR,
@@ -112,12 +115,27 @@ async function runAutonomousFix(page: Page): Promise<void> {
     // genuinely fail (not swallow) if a workflow card renders, since that
     // would mean the backend incorrectly treated this as an interactive
     // session.
-    await expect(
-      page.getByTestId(/^workflow-card-/).first(),
+    // The reveal runs on every poll; the post-window CTA-absence check
+    // catches a persistently-failing reveal click, and the liveness witness
+    // separates a genuine absence from pollUntilPresent's abstention on a
+    // dead page.
+    expect(
+      await pollUntilPresent(
+        page.getByTestId(/^workflow-card-/).first(),
+        WORKFLOW_CARDS_TIMEOUT_MS,
+        () => revealDecisionControlsOnPanel(page),
+      ),
       "a workflow-selection card rendered for a kubernaut_remediate-triggered fix — the backend " +
         "appears to have routed this to the interactive full_remediation path instead of the " +
         "autonomous one, or the console rendered a stray card from an unrelated session.",
-    ).not.toBeVisible({ timeout: 3_000 });
+    ).toBe(false);
+    expect(await page.locator("body").count()).toBeGreaterThan(0);
+    // Point-in-time, per the lane's probe idiom: toBeVisible/not.toBeVisible
+    // auto-retry and can hang on the churny live surface.
+    expect(
+      await page.getByRole("button", { name: /open panel/i }).count(),
+      "the Open panel CTA stayed mounted — the reveal click failed and any card was suppressed behind it",
+    ).toBe(0);
   });
 
   await test.step("approval gate — sensitive StatefulSet always requires it, regardless of confidence", async () => {

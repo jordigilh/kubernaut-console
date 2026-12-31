@@ -9,6 +9,9 @@ import {
   fixtureNamespace,
   startPeriodicScreenshots,
   waitForNoActionButton,
+  pollUntilPresent,
+  revealDecisionControlsOnPanel,
+  WORKFLOW_CARDS_TIMEOUT_MS,
 } from "./helpers";
 
 /**
@@ -116,10 +119,25 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
       page.locator(".kn-phase-label"),
       "PhaseIndicator only renders once an investigation is engaged — it must stay unmounted here",
     ).not.toBeVisible();
-    await expect(
-      page.getByTestId(/^workflow-card-/).first(),
+    // The reveal runs on every poll; the post-window CTA-absence check
+    // catches a persistently-failing reveal click, and the liveness witness
+    // separates a genuine absence from pollUntilPresent's abstention on a
+    // dead page.
+    expect(
+      await pollUntilPresent(
+        page.getByTestId(/^workflow-card-/).first(),
+        WORKFLOW_CARDS_TIMEOUT_MS,
+        () => revealDecisionControlsOnPanel(page),
+      ),
       "no workflow options should render without a real decision from a real investigation",
-    ).not.toBeVisible();
+    ).toBe(false);
+    expect(await page.locator("body").count()).toBeGreaterThan(0);
+    // Point-in-time, per the lane's probe idiom: toBeVisible/not.toBeVisible
+    // auto-retry and can hang on the churny live surface.
+    expect(
+      await page.getByRole("button", { name: /open panel/i }).count(),
+      "the Open panel CTA stayed mounted — the reveal click failed and any card was suppressed behind it",
+    ).toBe(0);
   });
 
   test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {
