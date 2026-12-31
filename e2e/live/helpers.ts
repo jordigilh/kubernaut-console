@@ -236,9 +236,10 @@ export async function waitForPhaseLabel(
  * multiplicity throw into the caller's catch. Presence is DOM presence, not
  * visibility: a hidden-but-present element counts (raw CSS locators match
  * hidden elements; role selectors exclude them — each probe's doc states its
- * locator's side). Abstains (`false`) on timeout or a thrown count (e.g. the
- * page closed), so a present-but-never-resolved element converges instead of
- * misclassifying.
+ * locator's side). Abstains (`false`) on timeout or any thrown probe — the
+ * count itself or the onIterate hook (e.g. the page closed mid-poll), so a
+ * present-but-never-resolved element converges instead of misclassifying.
+ * Negative-assertion callers must distinguish absence from abstention.
  */
 export async function pollUntilPresent(
   locator: import("@playwright/test").Locator,
@@ -617,7 +618,10 @@ export async function clickExecuteWorkflow(page: Page, expectedWorkflowName: str
 
   if (timedOutWaitingForCard) {
     await revealDecisionControlsOnPanel(page);
-    const noActionVisible = await noMatchingWorkflowsEscapeHatch.isVisible().catch(() => false);
+    // A short budget, not an instant probe: the reveal's navigation and the
+    // panel's decision-surface mount are asynchronous, so the hatch node may
+    // not exist at the instant the click resolves.
+    const noActionVisible = await pollUntilPresent(noMatchingWorkflowsEscapeHatch, 5_000);
     if (noActionVisible) {
       throw new Error(
         `Investigation concluded no_matching_workflows, but the documented expectation for this fixture ` +
