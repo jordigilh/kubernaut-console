@@ -86,7 +86,7 @@ done
 # respondWithSubmitToolCall rebuilds the final submit from typed cfg fields
 # (ToolCallArgs are nilled); the AA's human-review routing keys on
 # cfg.Confidence, which the scenarios: override map CAN set on
-# selector-registered scenarios (registry_default.go:199-201). Without this,
+# selector-registered scenarios (registry_default.go:199-201, kubernaut@a17fc63a). Without this,
 # analysisJSON emits confidence 0 and the AA marks "Low confidence
 # workflow, requires human review". Both entries of each #520 signal split
 # need it: the _wf entry's rebuilt split submit keys on the same field.

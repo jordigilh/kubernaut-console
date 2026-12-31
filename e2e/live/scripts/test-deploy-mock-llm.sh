@@ -232,37 +232,81 @@ for sel_name, sel in by.items():
         "outside the caller/phase sweep (#514)"
     )
     if "signal_patterns" in sel:
-        assert sel["caller"] == "ka" and sel["phase"] in ("rca", "workflow_discovery"), sel_name
+        assert sel.get("caller") == "ka" and sel.get("phase") in ("rca", "workflow_discovery"), sel_name
         assert "keywords" not in sel, sel_name
     if "keywords" in sel:
         assert sel["caller"] == "af", sel_name
         assert "phase" not in sel, sel_name
 # #520 split invariant: per signal pattern exactly one rca entry and one _wf
 # entry, phase-correct tool names, and never the cross-phase name (the
-# run 52682390733 mismatch class this issue exists to remove).
+# run 52682390733 mismatch class this issue exists to remove). The phase
+# multiset is asserted per pattern, not as a global count: a broken pair
+# keeps 6 entries over 3 patterns and passes the per-entry loop.
 signal_entries = [s for s in by.values() if "signal_patterns" in s]
 patterns = sorted(tuple(s["signal_patterns"]) for s in signal_entries)
 assert len(patterns) == 6 and len(set(patterns)) == 3, patterns
+by_pattern = {}
 for s in signal_entries:
-    if s["phase"] == "rca":
+    by_pattern.setdefault(tuple(s["signal_patterns"]), []).append(s)
+for pat, group in by_pattern.items():
+    assert sorted(e.get("phase") for e in group) == ["rca", "workflow_discovery"], (
+        f"{pat}: per signal pattern exactly one rca entry and one _wf entry"
+    )
+for s in signal_entries:
+    assert s.get("match_last_only") is False, s["name"]
+    if s.get("phase") == "rca":
         assert s["tool_call"]["name"] == "submit_result", s["name"]
         assert "signal_name" not in s, s["name"]
-    else:
-        assert s["name"].endswith("_wf"), s["name"]
-        assert s["tool_call"]["name"] == "submit_result_with_workflow", s["name"]
-        assert "arguments" not in s["tool_call"], (
-            f"{s['name']}: the wf submit is rebuilt from typed fields; scripted "
-            "args would leak stale payloads into the split submit (IT-MOCK-2732-009)"
+        # Per-pair payload tie: the scripted args and the typed fields must
+        # carry the same content for EACH entry — a per-family-conditional
+        # args drift evades any single-entry pin.
+        rca_args = s["tool_call"]["arguments"]["root_cause_analysis"]
+        assert (rca_args["summary"] == s["root_cause"]
+                and rca_args["severity"] == s["severity"]
+                and rca_args["signal_name"] == s["signal_patterns"][0]
+                and rca_args["contributing_factors"] == s["contributing_factors"]
+                and s["tool_call"]["arguments"]["severity"] == s["severity"]
+                and s["tool_call"]["arguments"]["confidence"] == 0.95), (
+            f"{s['name']}: the scripted args and the typed fields must carry "
+            "the same payload — the rca entry serves the args verbatim on "
+            "every matched turn while its _wf sibling's submit is rebuilt "
+            "from the typed fields via analysisJSON; drift desynchronizes "
+            "the split pair (a drifted args-level confidence or severity "
+            "routes rca-phase submits to human review while wf stays auto)"
         )
-        assert s["signal_name"] and s["root_cause"] and s["severity"] and s["contributing_factors"], (
-            f"{s['name']}: analysisJSON rebuilds the wf submit from these typed fields (kubernaut#2732)"
-        )
-        assert s["workflow_id"] and s["action_type"], (
-            f"{s['name']}: the discovery planner keys on workflow_id/action_type"
-        )
+        continue
+    # From here the checks are wf-entry-only: an rca entry's own
+    # removesuffix lookup returns the entry itself, so a loop-level peer
+    # mirror would compare it to itself.
+    assert s["name"].endswith("_wf"), s["name"]
+    assert s["tool_call"]["name"] == "submit_result_with_workflow", s["name"]
+    assert "arguments" not in s["tool_call"], (
+        f"{s['name']}: the wf submit is rebuilt from typed fields; scripted "
+        "args would leak stale payloads into the split submit (IT-MOCK-2732-009)"
+    )
+    assert s["signal_name"] and s["root_cause"] and s["severity"] and s["contributing_factors"], (
+        f"{s['name']}: analysisJSON rebuilds the wf submit from these typed fields (kubernaut#2732)"
+    )
+    assert s["workflow_id"] and s["action_type"], (
+        f"{s['name']}: the discovery planner keys on workflow_id/action_type"
+    )
     rca_peer = by.get(s["name"].removesuffix("_wf"))
-    assert rca_peer and rca_peer["signal_patterns"] == s["signal_patterns"] and rca_peer["workflow_id"] == s["workflow_id"], (
-        f"{s['name']}: every wf entry must mirror its rca peer's pattern and catalog workflow"
+    assert rca_peer and (
+        rca_peer["signal_patterns"] == s["signal_patterns"]
+        and rca_peer["workflow_id"] == s["workflow_id"]
+        and rca_peer["action_type"] == s["action_type"]
+        and rca_peer["root_cause"] == s["root_cause"]
+        and rca_peer["severity"] == s["severity"]
+        and rca_peer["contributing_factors"] == s["contributing_factors"]
+    ), (
+        f"{s['name']}: every _wf entry must mirror its rca peer's pattern, catalog "
+        "workflow, action_type and typed RCA fields — a drifted wf block makes "
+        "the planner query the wrong action type ('workflow target was not "
+        "returned by list_workflows')"
+    )
+    assert [s["signal_name"]] == s["signal_patterns"], (
+        f"{s['name']}: the wf entry's signal_name must equal its own signal "
+        "pattern (kubernaut#2732: analysisJSON reads cfg.SignalName)"
     )
 wf = by["console_e2e_signal_statefulset_wf"]
 assert wf["signal_name"] == "kubestatefulsetreplicasmismatch", wf
@@ -291,7 +335,7 @@ assert "description" not in ap["tool_call"]["arguments"], (
 )
 args = sig["tool_call"]["arguments"]
 rca = args["root_cause_analysis"]
-assert rca["summary"] and rca["severity"] and rca["causal_chain"], "the scripted submit's arguments must carry a complete RCA (the DAG serves them verbatim on first/correction turns)"
+assert rca["summary"] and rca["severity"] and rca["causal_chain"], "the scripted submit's arguments must carry a complete RCA (served verbatim on every matched turn)"
 assert "remediation_target" not in rca, "a hardcoded target fails the apiVersionValidationGate for RRs from other fixture namespaces"
 assert "selected_workflow" not in args, "a workflow binding in the RCA-phase submit fails selection validation before discovery populates the session allowlist (runs 46251962141, 46477198690)"
 assert "force_text" not in sig, "force_text breaks discovery turns: the three-step protocol needs tool calls (run 46420471770)"

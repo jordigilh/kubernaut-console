@@ -196,6 +196,95 @@ RED-first: the new assertions fail against the unmodified generator.
   it is `registry_default.go:199-201`. Corrected in the same diff (the comment
   sits inside the loop this slice extends).
 
+## OCR gate round 1 (2026-12-30, ocr-gate-run.sh; run JSON .opencodereview/rounds/round-1798677561.json)
+
+3 findings, all classified NEW (first recorded round; every flagged line was
+added by this slice; no standing dispositions). All three fixed in the
+regression test — the generator's emitted YAML is byte-identical (test-only
+batch plus one comment pin):
+
+- [low] test:263-266 — the split invariant was weaker than its comment and
+  cell 1: the count check passed a broken pair (a _wf slot reshaped into a
+  second rca entry keeps 6 entries over 3 patterns), and the rca-side peer
+  mirror was vacuous (removesuffix returns the entry itself). Fixed: the
+  per-pattern phase multiset (`sorted(phases) == ["rca", "workflow_discovery"]`),
+  and the peer mirror runs wf-side only.
+- [medium] test:260-262 — _wf typed-field checks were truthiness-only; no
+  tie to the rca peer's concrete pins (FixStatefulSetPVC /
+  IncreaseMemoryLimits / RollbackDeployment) or the entry's own pattern.
+  Fixed: the wf-side mirror extends to action_type, root_cause, severity,
+  contributing_factors (wf action_type concretely pinned via parity), and
+  `[signal_name] == signal_patterns` for every _wf entry.
+- [low] deploy:306-307 — the rca entry's scripted args carried a hand-typed
+  contributing_factors copy beside the shared `contributing` local; drift
+  between the verbatim-served args and the typed-field rebuild was
+  invisible. Fixed per the finding's second remedy: a per-pair payload tie
+  in the rca branch of the signal loop (summary, severity, signal_name,
+  contributing_factors, plus the args-level twins outside
+  root_cause_analysis: arguments.severity and arguments.confidence — a
+  drifted args confidence routes rca-phase submits to human review while
+  wf submits stay auto). Per-pair, not sig-pinned: a receipted
+  counterexample (M11) showed a per-family-conditional args drift evades
+  any single-entry pin. The args copy's 16-space literal stays (the
+  extraction was reverted as not-behavior-identical, implementation record
+  above); the tie makes drift loud instead.
+
+Findings-claim corrections (both adversarial reviewers and the probes agree):
+F1's statefulset repro and F3's signal_name repro are caught TODAY by the
+statefulset_wf name-pins — their "every assertion still passes" holds only
+scoped to the per-entry loop. The open gaps were the fully-unpinned
+memory/crashloop _wf fields and action_type/args drift, which this batch
+closes; the M2 mutation post-fix fails at the first _wf entry in
+by.values() order.
+
+Mutation receipts (copy-based harness; pre-fix holes PASS, post-fix FAIL
+at the named catcher; every run quoted against tree content identical to
+the frozen commit — log paths are temp-dir provenance):
+
+| mutant | pre-fix | post-fix catcher |
+|---|---|---|
+| M1 memory pair broken, count-preserving (dup rca under a new name) | PASS | per-pattern multiset |
+| M2 wf action_type := severity | PASS | peer parity (action_type term, statefulset_wf named) |
+| M3 wf signal_name := kind, statefulset kept correct | PASS | signal_name list equality (memory_wf named) |
+| M4 args contributing_factors wording | PASS | rca-branch per-pair payload tie |
+| M5 memory rca peer renamed | FAIL (existing mirror) | same peer lookup, message preserved — regression anchor |
+| M6 memory root_cause emptied on both entries | FAIL (wf truthiness) | wf truthiness (parity alone passes empty==empty — truthiness stays) |
+| M7 wf match_last_only := true | PASS | match_last_only is-False pin (all signal entries; a both-true flip escapes parity, hence the value pin) |
+| M8 args summary := divergent literal | PASS (manual pre-fix run) | rca-branch per-pair payload tie |
+| M9 args-level confidence := 0.5 | PASS | rca-branch per-pair payload tie |
+| M10 args-level severity := divergent literal | PASS | rca-branch per-pair payload tie |
+| M11 per-family-conditional args signal_name drift (statefulset kept correct) | PASS at the sig-only-tie state (own run + adv520-81Bb7U/m3run.log corroboration) | rca-branch per-pair payload tie (memory named) |
+
+Harness integrity notes: three mutants needed construction corrections —
+each first single-line anchor matched the wrong surface (M3's 8-space
+pattern substring-matched the 14-space args line; M9's bare confidence
+line matched an earlier emitter's options block; the ORIGINAL M3 bug
+accidentally built the M11 counterexample above). The corrected mutants
+anchor on unique 2-line adjacencies. A first post-fix M2 run was killed
+mid-flight by a concurrent process (not a receipt); the receipt is the
+isolated re-run. The malformed first M4 attempt (mutation text outside
+the quotes, YAML parse failure) is not a receipt either; the in-quotes
+construction is. GREEN: unmutated generator, strengthened suite, all four
+legs; shellcheck clean both scripts. Examined and cleared:
+investigation_outcome/actionable are literal-valued single-source args
+fields (no two-path drift hazard; the wf-side absence is the receipted
+residual above); the two-level severity (root_cause_analysis.severity +
+arguments.severity) is the payload's intended shape, both levels pinned
+by the tie's two severity terms.
+
+Absorbed, receipted to the escalated sibling branch
+(fix/520-signal-scenario-phase-split @ 8ec89d0b, rounds 3-4, frozen pending
+owner ack): sel.get() + named-message diagnostics on phase accesses; the
+upstream pin kubernaut@a17fc63a on the registry_default.go:199-201 citation
+(deploy-mock-llm.sh) — one dissent received (an undemanded addition under
+the addition budget; kept on the escalated branch's round-4 demand, the
+disagreement surfaced to the owner). Its round-3 property-keyed companion
+suggestion is satisfied by the multiset design (name tables kept only for
+the concrete UUID/pattern pins). Also absorbed: the args-level
+severity/confidence twins and the per-pair placement (a sibling
+incarnation's adversarial reviewer, M9-M11 receipts). Probes P1-P6 above
+are unaffected (byte-identical YAML).
+
 ## Residuals
 
 - **Cross-fixture wf-phase matches** (a conversation carrying another fixture's
