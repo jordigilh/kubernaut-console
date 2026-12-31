@@ -677,8 +677,8 @@ function rekeyStoreAfterRotation(
     /** Round 8 (review 943ce0f0): the MOUNT SEEDS of the gap state — the
      * automatic rotation's dirty-tracking pair (a ref still equal to its
      * seed carries the predecessor drawer's persisted value; a deliberate
-     * set/clear passes the ref), mirroring the same-conversation saves'
-     * rule. */
+     * set/clear — or a read-side projection loss at mount — passes
+     * the ref), mirroring the same-conversation saves' rule. */
     historyIncompleteSeedRef: { current: boolean };
     cappedGapFloorSeedRef: { current: string | null };
     /** Syncs the marker ref AND state after the successor save's trim signal — the rotation's plain-function context has no setter access. */
@@ -758,7 +758,8 @@ function rekeyStoreAfterRotation(
             // successor drawer has nothing to carry, so a ref still equal
             // to its MOUNT SEED passes the PREDECESSOR drawer's persisted
             // value (preserving a peer's protection) and a deliberate
-            // set/clear passes the ref. The EXPLICIT clear keeps the rule
+            // set/clear — or a read-side projection loss at mount —
+            // passes the ref. The EXPLICIT clear keeps the rule
             // below verbatim: its refs were reset by the clear, and a
             // skipped-peer predecessor must never bleed its gap state into
             // the fresh successor.
@@ -1009,15 +1010,33 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
   // honest input — an explicit false/null would clear a PEER tab's
   // persisted protection for the same drawer (saves are not excluded by
   // the drawer lease). A deliberate set or clear changes the ref from its
-  // seed and passes explicitly. The AUTOMATIC rotation's successor save
-  // follows the same rule with the PREDECESSOR drawer's persisted value
-  // where a same-conversation save omits (a fresh successor drawer has
-  // nothing to carry); the EXPLICIT clear RE-BASES both seeds to the reset
-  // state alongside the refs, so the successor's ordinary saves and
+  // seed and passes explicitly. The MARKER's ref and seed have one exception:
+  // intentionally differ at mount when a read-side trim loss occurred (see
+  // the D6 note below) — the difference is a real burial the store's bytes
+  // do not carry, not a deliberate set. The AUTOMATIC rotation's successor
+  // save follows the same rule with the PREDECESSOR drawer's persisted
+  // value where a same-conversation save omits (a fresh successor drawer
+  // has nothing to carry); the EXPLICIT clear RE-BASES both seeds to the
+  // reset state alongside the refs, so the successor's ordinary saves and
   // flushes carry the successor drawer's state — while the rekey's
   // successor initialization save still passes the reset values
   // explicitly: the successor never inherits predecessor protection.
-  const historyIncompleteSeedRef = useRef<boolean>(restored?.historyIncomplete === true);
+  // The marker seed reads the restored view's OWN load-time
+  // stored marker (RestoredChatHistory.storedHistoryIncomplete — the
+  // carry's source bytes at load time), not a fresh storage read: a
+  // read-side count-trim keyed loss (projected true over stored false) is
+  // dirty at mount and the first save persists it, mirroring the
+  // fresh-owner rule; when stored and restored agree the seed equals the
+  // old value and the omit-carry semantics are unchanged. Race-free by
+  // construction — a peer write between load and mount cannot make the
+  // seed disagree with the restored view's source (the carry at save time
+  // still reads the fresh bytes and preserves the peer's protection).
+  const historyIncompleteSeedRef = useRef<boolean>(restored?.storedHistoryIncomplete === true);
+  // The checkpoint seed deliberately keeps the PROJECTED view —
+  // the read trim never touches the checkpoint, and the projection and the
+  // carry reader apply the SAME validity rule (RFC3339-or-sentinel), so a
+  // valid stored value cannot diverge between them and an invalid one
+  // drops at both.
   const cappedGapFloorSeedRef = useRef<string | null>(restored?.cappedGapFloor ?? null);
   // The recoverable-gap checkpoint: the earliest time among the tail events
   // the eviction guard's cap withheld. The ref is the synchronous authority
@@ -1158,8 +1177,9 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           // Dirty-tracked gap inputs: a value still equal to its MOUNT SEED
           // is OMITTED (the store's carry preserves any PEER tab's
           // persisted protection for the same drawer — saves are not
-          // excluded by the drawer lease); a deliberate set or clear
-          // changed the ref from its seed and passes explicitly. The
+          // excluded by the drawer lease); a deliberate set or clear — or
+          // a read-side projection loss at mount — changed the ref
+          // from its seed and passes explicitly. The
           // store-atomic trim persist is unaffected (it overrides inside
           // save()). The tick dep persists a checkpoint write that changed
           // no message (the zero-budget mount's merge returned prev).
@@ -3329,7 +3349,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
     cappedGapFloorRef,
     /** The MOUNT SEEDS of the gap state — the flush's dirty-tracking pair:
      * an unchanged value omits (the carry preserves a peer tab's persisted
-     * protection); a deliberate set/clear passes explicitly. */
+     * protection); a deliberate set/clear — or a read-side projection
+     * loss at mount — passes explicitly. */
     historyIncompleteSeedRef,
     cappedGapFloorSeedRef,
     /** Syncs the marker ref AND state after a trim-signalled save (the

@@ -24,6 +24,10 @@ import {
   type ChatHistoryScope,
   type RestoredChatHistory,
 } from "../lib/chat-history-store";
+// The shared honest-note surface lives in the LEAF
+// ResyncNote module so the console layer (the read-only investigations
+// pane's HistoryIncompleteNote) shares it without importing the presenter.
+import { HistoryIncompleteNote, ResyncNote } from "./ResyncNote";
 import { isInvestigationEngaged } from "../lib/query-intent";
 import { useChatSurfaceMode } from "./chat-surface-mode";
 import { createAbandonmentCancelSender, ABANDONMENT_CANCEL_PREWARM_INTERVAL_MS, type AbandonmentCancelSender } from "../lib/abandonment-cancel";
@@ -487,9 +491,10 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // unchanged value is OMITTED (the store's carry preserves a PEER
       // tab's persisted marker/checkpoint for the same drawer — a
       // pagehide flush passing explicit false/null would clear it); a
-      // deliberate set or clear (this mount changed the ref from its
-      // seed) passes explicitly. The store-atomic trim persist is
-      // unaffected (it overrides inside save()).
+      // deliberate set/clear, or a read-side projection loss at mount,
+      // changed the ref from its seed and passes explicitly. The
+      // store-atomic trim persist is unaffected (it overrides inside
+      // save()).
       historyIncomplete: historyIncompleteRef.current !== historyIncompleteSeedRef.current ? historyIncompleteRef.current : undefined,
       cappedGapFloor: cappedGapFloorRef.current !== cappedGapFloorSeedRef.current ? cappedGapFloorRef.current : undefined,
     });
@@ -2966,24 +2971,6 @@ export function PaneChatOwnerHost({ paneId, history, active, onHandle, children,
   );
 }
 
-/** #402 (D7): one resync honest note — the shared surface for the
- * unavailable/failed, truncated, recorded AND the pre-#402
- * history-storage-degraded, draft-restored and peer-kept notices (gate
- * rounds: those hand-rolled the identical DOM and were folded in). The
- * .kn-chat .kn-restored-notice CSS rule is the single padding source.
- * role=status, announced text per WCAG 1.3.1/4.1.2; the composer stays
- * usable in every state. */
-function ResyncNote({ title, text }: { title: string; text: string }) {
-  return (
-    <div className="kn-restored-notice" role="status">
-      <div className="kn-approval-denied-card">
-        <strong>{title}</strong>
-        <p>{text}</p>
-      </div>
-    </div>
-  );
-}
-
 /** The owner-delivery seam (ADR-014 §1). The dock keeps N owners mounted in
  * the shared frame while exactly ONE presenter renders at a time — the
  * presenter may unmount while its owning provider stays mounted (hide/show
@@ -3302,7 +3289,7 @@ export function ChatPresenter() {
        * marker — the latest read's completeness never clears an
        * unrecovered gap. */}
       {(resyncOutcome?.kind === "truncated" || historyIncomplete) && (
-        <ResyncNote title="Recorded progress incomplete" text="Some earlier progress since this conversation was last viewed is not shown. Content may repeat what is already shown." />
+        <HistoryIncompleteNote variant="chat" />
       )}
       {resyncOutcome?.kind === "recorded" && (
         <ResyncNote title="Recorded progress added" text="Progress recorded on the server was added to this conversation. It predates exact merge keys, so content may repeat what is already shown." />

@@ -326,11 +326,24 @@ export interface RestoredChatHistory {
    * Set when recorded progress was permanently lost: a truncated resync
    * that left a gap the floor can no longer reach, a save-time eviction of
    * a COMPLETE bridge pair (byte-trim or count-cap trim — store-atomic
-   * persist), or a capped gap a later floor passed (the checkpoint
-   * convert). The incomplete-history note renders from this across
-   * remounts, independent of the latest read's completeness.
+   * persist), a read-side count-cap trim of a legacy/foreign/tampered
+   * snapshot that evicted a COMPLETE pair (projection-derived — the stored
+   * bytes keep their own marker state; persistence rides the hook's
+   * seed-diff into the next save), or a capped gap a later floor passed
+   * (the checkpoint convert). The incomplete-history note renders from
+   * this across remounts, independent of the latest read's completeness.
    */
   historyIncomplete?: true;
+  /**
+   * The STORED marker at load time — the pre-OR value the
+   * projection read from the snapshot's own bytes. The hook's dirty-omit
+   * seed uses this instead of a second storage read: the seed is then
+   * race-free by construction (a peer write between load and mount cannot
+   * make the seed disagree with the restored view's own source bytes —
+   * the omit-carry path reads the fresh bytes at save time and preserves
+   * the peer's protection) and costs no render-phase I/O.
+   */
+  storedHistoryIncomplete: boolean;
   /**
    * The recoverable-gap checkpoint: the earliest time among the tail events
    * the eviction guard's cap WITHHELD (they stay re-fetchable while the
@@ -503,11 +516,22 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
 
 /**
  * The COMPLETE-pair count of a message window — one shared counter for the
- * save-side count-trim detection and the byte-trim loop's eviction
- * accounting (both count the same predicate).
+ * save-side count-trim detection, the byte-trim loop's eviction accounting,
+ * and the read-side projection's keyed-loss detection (all three
+ * count the same predicate).
  */
 function completePairCount<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
   return messages.filter(isCompleteBridgePair).length;
+}
+
+/**
+ * True when a count-cap trim evicted a COMPLETE bridge pair —
+ * the ONE shared keyed-loss predicate for the save-side trim (store-atomic
+ * marker persist) and the read-side projection (restored-view marker), so
+ * the two detections cannot drift apart.
+ */
+function countTrimDroppedKeyedPair<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(before: T[], after: T[]): boolean {
+  return completePairCount(after) < completePairCount(before);
 }
 
 /**
@@ -1663,12 +1687,17 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     if (!projectRestoredMessage(message)) return null;
   }
   let restoredMessages = snapshot.messages;
+  let capTrimKeyedLoss = false;
   if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
-    // Same replayability preference as the save-side count trim. Read-side
-    // trims are marker-exempt BY INVARIANT — save() never writes
-    // >CHAT_HISTORY_MAX_MESSAGES, so this fires only on legacy/foreign/
-    // tampered snapshots.
-    restoredMessages = trimToCountCap(restoredMessages);
+    // Reachable only on legacy/foreign/tampered snapshots — save() never
+    // writes over the cap. A keyed drop here is the same permanent
+    // burial the save-side count trim marks — pair-count the trim
+    // and OR the loss into the projected marker below.
+    const countTrimmed = trimToCountCap(restoredMessages);
+    // The over-cap guard above makes the trim's `<= cap` early return
+    // unreachable here, so unlike the save side no `!==` check is needed.
+    capTrimKeyedLoss = countTrimDroppedKeyedPair(restoredMessages, countTrimmed);
+    restoredMessages = countTrimmed;
   }
   const projected: HistorySnapshotMessage[] = [];
   for (const message of restoredMessages) {
@@ -1685,6 +1714,10 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
   const abandonmentCancelledRrIds = Array.isArray(cancelledWire)
     ? cancelledWire.filter((id): id is string => typeof id === "string")
     : [];
+  // The pre-OR stored marker, computed once — the projected marker's
+  // first arm and the hook's race-free seed (storedHistoryIncomplete) share
+  // it.
+  const storedMarker = snapshot.historyIncomplete === true;
   return {
     conversationId: snapshot.conversationId,
     savedAt: snapshot.savedAt,
@@ -1704,8 +1737,12 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
     // Presentation-only — a wrong-typed stored value drops the field
     // rather than rejecting the snapshot (unlike the stitching stamp, it
-    // decides no mode).
-    historyIncomplete: snapshot.historyIncomplete === true ? true : undefined,
+    // decides no mode). ORs the read-side count-trim keyed loss
+    // (capTrimKeyedLoss above) with the stored marker — the restored view
+    // never claims completeness the trim removed. The pre-OR stored value
+    // rides alongside for the hook's race-free seed (D6).
+    storedHistoryIncomplete: storedMarker,
+    historyIncomplete: (storedMarker || capTrimKeyedLoss) ? true : undefined,
     cappedGapFloor: typeof snapshot.cappedGapFloor === "string" && (isValidRFC3339Timestamp(snapshot.cappedGapFloor) || snapshot.cappedGapFloor === CAPPED_GAP_FLOOR_UNBOUNDED) ? snapshot.cappedGapFloor : undefined,
   };
 }
@@ -2368,7 +2405,7 @@ export function createChatHistoryStore(options: {
     // as the byte-trim evictions below — pair-count the trim so the signal
     // and the marker fire identically (store-atomic).
     const countTrimmed = trimToCountCap(input.messages);
-    const capTrimKeyedLoss = countTrimmed !== input.messages && completePairCount(countTrimmed) < completePairCount(input.messages);
+    const capTrimKeyedLoss = countTrimmed !== input.messages && countTrimDroppedKeyedPair(input.messages, countTrimmed);
     let messages = countTrimmed.map(toSnapshotMessage);
     let draft = input.draft;
     // #340 M-6 (CodeRabbit final pass): the #167 automatic saves
