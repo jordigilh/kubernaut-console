@@ -2030,15 +2030,18 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           );
         }
         if (event.metadata.phase) {
+          // CRD-vocabulary map; unknown names (and the dropped
+          // Investigating display name, which the backend never emits)
+          // fall through to the ?? "investigation" below.
           const phaseMap: Record<string, ChatMessage["phase"]> = {
             Pending: "investigation",
             Processing: "investigation",
             Analyzing: "investigation",
-            Investigating: "investigation",
             AwaitingApproval: "decision",
             Executing: "remediation",
             Verifying: "verifying",
             Blocked: "failed",
+            Cancelling: "remediation",
             Completed: "complete",
             Failed: "failed",
             TimedOut: "timed_out",

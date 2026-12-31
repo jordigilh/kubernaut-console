@@ -47,10 +47,19 @@ import { InvestigationContext } from "./InvestigationContext";
 import { PhaseIndicator } from "./PhaseIndicator";
 import { WelcomeState } from "./WelcomeState";
 
+// Investigating (not a CRD phase; the backend never emits it) stays mapped
+// because the status lane forwards ANY non-empty string phase
+// (UT-CONSOLE-STATUS-021 forward compat): a forwarded "Investigating" must
+// map explicitly — without the key it resolves to undefined and the banner
+// falls back to the chat-phase composition instead of the investigation
+// banner. Other unknown names fall through by the same composition.
+// IT-CONSOLE-BANNER-015
+// pins this key. Chat-stream metadata.phase does NOT pass through this map
+// (useChat.ts has its own phaseMap with a ?? "investigation" fallback).
 const PHASE_MAP: Record<string, ChatMessage["phase"]> = {
   Pending: "investigation", Processing: "investigation", Analyzing: "investigation", Investigating: "investigation",
   AwaitingApproval: "decision", Executing: "remediation", Verifying: "verifying",
-  Blocked: "failed", Completed: "complete", Failed: "failed", TimedOut: "timed_out", Skipped: "complete", Cancelled: "complete",
+  Blocked: "failed", Cancelling: "remediation", Completed: "complete", Failed: "failed", TimedOut: "timed_out", Skipped: "complete", Cancelled: "complete",
 };
 
 // The read-landing owner-branch uid stamp, shared verbatim by the status

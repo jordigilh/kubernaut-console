@@ -200,7 +200,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -277,7 +277,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       if (rrId === "rr-fences-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 
@@ -346,7 +346,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -495,7 +495,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     const { toggle } = renderRemountableChat();
@@ -599,7 +599,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -655,7 +655,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       if (rrId === "rr-fences-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 
@@ -725,7 +725,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -863,7 +863,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     const { toggle } = renderRemountableChat();
@@ -942,7 +942,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -1022,7 +1022,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -1376,7 +1376,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       if (rrId === "rr-fences-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 
@@ -1447,7 +1447,7 @@ describe("ChatContainer owner fences — #360 round 18 (#358-D / #371)", () => {
       if (rrId === "rr-fences-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-fences" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 

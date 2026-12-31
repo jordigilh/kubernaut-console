@@ -143,6 +143,114 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
   });
 
+  // PHASE_MAP's Cancelling entry — the CRD's in-flight
+  // cancellation phase maps to the remediation banner (label "Executing"),
+  // never a terminal stage. Near-miss pair with Cancelled → complete,
+  // pinned by the IT-CONSOLE-BANNER-016 sibling below.
+  it("IT-CONSOLE-BANNER-014: a Cancelling phase maps to the remediation banner, never a terminal one", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRFromChatStream(opts);
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Cancelling", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("phase-indicator")).toHaveTextContent("Executing");
+    });
+    expect(screen.getByTestId("phase-indicator")).not.toHaveTextContent("Complete");
+    expect(screen.getByTestId("phase-indicator")).not.toHaveTextContent("Timed Out");
+  });
+
+  /**
+   * Emits an rr_update chat-stream event WITHOUT a metadata phase, so
+   * the status lane is the ONLY source of the banner phase (the shared
+   * emitRRFromChatStream carries phase "Investigating", which would let
+   * both lanes satisfy a banner assertion).
+   */
+  function emitRRWithoutPhaseFromChatStream(opts: { onEvent?: (event: unknown) => void; onComplete?: () => void }) {
+    const { onEvent, onComplete } = opts;
+    onEvent?.({
+      kind: "status-update",
+      taskId: "t1",
+      contextId: "ctx-1",
+      status: { state: "working", message: { role: "agent", parts: [] } },
+      metadata: { type: "rr_update", rr_id: "rr-test-001", alert_name: "KubePodCrashLooping", namespace: "demo" },
+    });
+    onComplete?.();
+  }
+
+  // The retained Investigating display key stays mapped — the status
+  // lane forwards unrecognized-but-string phases (UT-CONSOLE-STATUS-021
+  // forward compat), so a dropped key would regress any such name. The
+  // phase-less fixture makes the status lane the only phase source.
+  it("IT-CONSOLE-BANNER-015: the retained Investigating display key still maps to the investigation banner", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRWithoutPhaseFromChatStream(opts);
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      // Out-of-vocabulary by design: the retained display key must map the
+      // backend-never-emitted name; the cast documents that intent.
+      opts.onPhaseChange("Investigating" as Parameters<typeof opts.onPhaseChange>[0], {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("phase-indicator")).toHaveTextContent("Investigating");
+    });
+  });
+
+  // The terminal half of the near-miss pair — Cancelled (terminal)
+  // maps to the complete banner on the STATUS lane, complementing
+  // IT-CONSOLE-BANNER-014's Cancelling (in-flight) → remediation.
+  it("IT-CONSOLE-BANNER-016: a Cancelled phase maps to the complete banner on the status lane", async () => {
+    mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
+      onEvent?: (event: unknown) => void;
+      onComplete?: () => void;
+    }) => {
+      emitRRWithoutPhaseFromChatStream(opts);
+    });
+
+    mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
+      opts.onPhaseChange("Cancelled", {});
+    });
+
+    renderChat();
+    const input = screen.getByRole("textbox", { name: /type your message/i });
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "test" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      vi.advanceTimersByTime(100);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("phase-indicator")).toHaveTextContent("Complete");
+    });
+  });
+
   it("IT-CONSOLE-CANCEL-001: explicit cancellation releases the active investigation through MCP", async () => {
     mockCallMcpTool.mockResolvedValue({ result: { status: "cancelled" } });
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
@@ -152,7 +260,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       emitRRFromChatStream(opts);
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -184,7 +292,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       emitRRFromChatStream(opts);
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -224,7 +332,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -292,7 +400,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -361,7 +469,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -441,7 +549,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -565,7 +673,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       return new Promise(() => {});
     });
     mockSubscribeStatus.mockImplementation(async (rrId: string, opts: { onPhaseChange: (phase: string, metadata: unknown) => void }) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -684,7 +792,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -764,7 +872,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -874,7 +982,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       statusOpts = opts;
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -962,7 +1070,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       opts.onComplete?.();
     });
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -1072,7 +1180,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     expect(screen.queryByText(/Investigating/)).not.toBeInTheDocument();
   });
 
-  it("IT-CONSOLE-BANNER-005: stale Investigating status does not regress banner after workflow execution", async () => {
+  it("IT-CONSOLE-BANNER-005: stale status does not regress banner after workflow execution", async () => {
     mockStreamA2A.mockImplementation(async (_req: unknown, opts: {
       onEvent?: (event: unknown) => void;
       onComplete?: () => void;
@@ -1082,7 +1190,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -1108,7 +1216,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
     });
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
       opts.onPhaseChange("Verifying", { ea_phase: "Stabilizing" });
     });
 
@@ -1756,7 +1864,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (rrId === "rr-test-001" || rrId === "rr-test-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 
@@ -1844,7 +1952,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (rrId === "rr-test-001" || rrId === "rr-test-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-binding" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 
@@ -1924,7 +2032,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
       if (rrId === "rr-test-001" || rrId === "rr-test-1") {
         opts.onPhaseChange("AwaitingApproval", { approval_request_name: "kubernaut-system/rar-late" });
       } else {
-        opts.onPhaseChange("Investigating", {});
+        opts.onPhaseChange("Analyzing", {});
       }
     });
 
@@ -5142,7 +5250,7 @@ describe("Chat presentation — Banner Status Stream Separation", () => {
 
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
       // A healthy interactive session: subscription live mid-investigation.
-      opts.onPhaseChange("Investigating", {});
+      opts.onPhaseChange("Analyzing", {});
     });
 
     renderChat();
@@ -6845,7 +6953,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
   it("UT-CONSOLE-497-001: truthy non-string statusMetadata fields abstain from the investigation-context bar", async () => {
     wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {
+      opts.onPhaseChange("Analyzing", {
         alert_name: { bad: 1 }, namespace: { bad: 1 },
         target: { bad: 1 }, cluster_id: { bad: 1 },
       });
@@ -6875,7 +6983,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
     // fallback spelling, which renders. Only the real convention passes.
     wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {
+      opts.onPhaseChange("Analyzing", {
         alert_name: "", signal_name: "HighMemoryUsage",
         namespace: "", target_namespace: "staging",
         target: "", resource: "Deployment/api",
@@ -6898,7 +7006,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
   it("UT-CONSOLE-497-007: valid statusMetadata strings render the investigation-context bar fields verbatim", async () => {
     wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {
+      opts.onPhaseChange("Analyzing", {
         alert_name: "KubePodCrashLooping", namespace: "demo",
         target: "Pod/my-pod", cluster_id: "cluster-1",
       });
@@ -6918,7 +7026,7 @@ describe("Chat presentation — statusMetadata wire strings (#497)", () => {
   it("UT-CONSOLE-497-007b: the secondary fallback branches render when only the alternate spellings are present", async () => {
     wireBareRRViaChatStream();
     mockSubscribeStatus.mockImplementation(async (_rrId, opts) => {
-      opts.onPhaseChange("Investigating", {
+      opts.onPhaseChange("Analyzing", {
         signal_name: "HighMemoryUsage", target_namespace: "staging", resource: "Deployment/api",
       });
     });
