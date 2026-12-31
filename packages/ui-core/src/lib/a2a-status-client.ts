@@ -5,8 +5,8 @@ import { isAuthenticationRejectionMessage, isAuthenticationRejectionStatus } fro
 import type { components } from "../console/rest-client/apifrontend-v1.gen";
 import { WIRE_ERROR_FALLBACK, normalizeWireError } from "./wire-string";
 
-// Display vocabulary mirroring the CRD RemediationPhase enum (kubernaut#2974
-// leaves the OAS phase deliberately unenumerated; the generated
+// Display vocabulary mirroring the CRD RemediationPhase enum (the OAS
+// leaves phase deliberately unenumerated; the generated
 // StatusUpdateParams.phase is plain string and unrecognized-but-string
 // values still flow through — UT-CONSOLE-STATUS-021/027 forward compat).
 export type RRPhase =
@@ -52,8 +52,8 @@ export interface StatusSubscribeOptions {
   onBackendIncarnation?: (incarnation: string | null) => void;
 }
 
-// Ratified wire envelope (kubernaut#2974): the generated schema is the
-// source of truth; the hand-written shape is retired (#509 work item 1).
+// Ratified wire envelope: the generated schema is the source of truth;
+// hand-written shapes are retired by contract.
 export type StatusSubscribeRequest = components["schemas"]["StatusSubscribeRequest"];
 
 let requestCounter = 0;
@@ -67,15 +67,15 @@ export function buildStatusSubscribeRequest(rrId: string): StatusSubscribeReques
   };
 }
 
-// #509 work item 1: narrowing guards replace the blind `parsed.params as {…}`
-// casts — the params member of an SSE payload is unvalidated JSON until it
-// satisfies the ratified generated schema (params-only scope: the envelope's
+// Narrowing guards replace the blind `parsed.params as {…}` casts — the
+// params member of an SSE payload is unvalidated JSON until it satisfies
+// the ratified generated schema (params-only scope: the envelope's
 // jsonrpc/id members are not checked — method routing already discriminates
 // the frame, and a stray member has no consumer). A frame failing narrowing
 // is skipped (never dispatched, never a trusted reconnect/terminal signal);
 // a present, non-null, non-record params or a NON-STRING phase stays the
-// #90 (F-12) fatal, checked at the call site before the guard; absent or
-// null params abstains, symmetric with the closing lane.
+// malformed-params fatal, checked at the call site before the guard; absent
+// or null params abstains, symmetric with the closing lane.
 function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpdateParams"] | null {
   if (!isRecord(value)) return null;
   const { rr_id, phase, timestamp, final, metadata } = value;
@@ -83,8 +83,7 @@ function asStatusUpdateParams(value: unknown): components["schemas"]["StatusUpda
   // Non-record metadata (null included; the shared isRecord is
   // array-tolerant, hence the Array.isArray term) ABSTAINS to absent — the
   // dispatch site's ?? {} yields the empty record, so an optional member's
-  // malformation never strands a terminal frame (main's #497 discipline,
-  // kept through the merge; supersedes the round-4 skip receipt).
+  // malformation never strands a terminal frame.
   const metadataRecord = isRecord(metadata) && !Array.isArray(metadata) ? metadata : undefined;
   return { rr_id, phase, timestamp, final, ...(metadataRecord !== undefined ? { metadata: metadataRecord } : {}) };
 }
@@ -197,17 +196,16 @@ async function attemptSubscription(
       }
 
       if (parsed.method === "status/update" && parsed.params !== undefined && parsed.params !== null) {
-        // #90 (F-12): a present, non-null, non-record params (string,
-        // number, array) or a non-string phase is genuinely malformed
-        // server output and stays fatal. Absent-or-null params skips —
-        // the same abstention as the closing lane, and the pre-#509
-        // behavior for null. Any STRING phase avoids the fatal path;
-        // only NON-EMPTY phases are dispatched — unrecognized names flow
-        // (UT-CONSOLE-STATUS-021 forward compat), while per #509 the
-        // EMPTY string is the legitimate unset overallPhase (the backend
-        // passes it through with no omitempty on the SSE wire type,
-        // pre-first-reconcile) and is skipped below — never a false-fatal
-        // on a brand-new RR.
+        // A present, non-null, non-record params (string, number, array) or
+        // a non-string phase is genuinely malformed server output and stays
+        // fatal. Absent-or-null params skips — the same abstention as the
+        // closing lane, and the previous behavior for null. Any STRING
+        // phase avoids the fatal path; only NON-EMPTY phases are
+        // dispatched — unrecognized names flow (UT-CONSOLE-STATUS-021
+        // forward compat), while the EMPTY string is the legitimate unset
+        // overallPhase (the backend passes it through with no omitempty on
+        // the SSE wire type, pre-first-reconcile) and is skipped below —
+        // never a false-fatal on a brand-new RR.
         if (!isRecord(parsed.params) || typeof parsed.params.phase !== "string") {
           console.error("[a2a] status/update payload has a missing/invalid phase field", parsed.params);
           options.onError(new Error("Received a malformed status update from the server."));
@@ -218,12 +216,12 @@ async function attemptSubscription(
           console.warn("[a2a] status/update frame failed contract narrowing; skipped", parsed.params);
           return "continue";
         }
-        // #509 ordering pin: the empty-phase skip runs BEFORE the
+        // Ordering pin: the empty-phase skip runs BEFORE the
         // final/terminal check — phase:"" with final:true is contradictory
         // server output and is skipped whole.
         if (params.phase.length === 0) return "continue";
-        // #509: the OAS calls rr_id "The subscribed RemediationRequest id" —
-        // a well-formed frame for a DIFFERENT RR is skipped, never applied
+        // The OAS calls rr_id "The subscribed RemediationRequest id" — a
+        // well-formed frame for a DIFFERENT RR is skipped, never applied
         // to this subscription.
         if (params.rr_id !== rrId) {
           console.warn("[a2a] status/update frame carries a foreign rr_id; skipped", params.rr_id);

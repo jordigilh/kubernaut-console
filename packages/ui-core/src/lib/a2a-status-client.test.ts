@@ -44,10 +44,10 @@ describe("buildStatusSubscribeRequest", () => {
     expect(req.method).toBe("status/subscribe");
     expect(req.params.rr_id).toBe("rr-abc-123");
     expect(req.id).toBeDefined();
-    // #509 work item 1: the builder is typed against the generated
+    // The builder is typed against the generated
     // StatusSubscribeRequest (compile-truth rides tsc -b); the toEqual
     // pins the ratified envelope bytes AND rejects extra members (folded
-    // from the former UT-054, OCR round-5 dedupe).
+    // (strict shape, no extra members).
     expect(req).toEqual({
       jsonrpc: "2.0",
       id: expect.any(String),
@@ -168,7 +168,7 @@ describe("subscribeRRStatus", () => {
         createSSEResponse([sseFrame({
           jsonrpc: "2.0", method: "status/update",
           // final:false: the assertion must depend on set membership, not
-          // the flag (OCR round-4 finding — final:true on every terminal
+          // the flag (final:true on every terminal
           // fixture made an emptied TERMINAL_PHASES pass).
           params: { rr_id: "rr-1", phase, final: false, timestamp: "t1", metadata: {} },
         })])
@@ -516,8 +516,8 @@ describe("subscribeRRStatus", () => {
     }));
   });
 
-  it("UT-CONSOLE-STATUS-497-003: a closing frame with malformed params is skipped — never a bogus retry (#509 narrowing; supersedes the abstain-to-complete variant)", async () => {
-    // #509 decision 3 (owner-acknowledged through the gate rounds): a
+  it("UT-CONSOLE-STATUS-497-003: a closing frame with malformed params is skipped — never a bogus retry — narrowing supersedes the abstain-to-complete variant", async () => {
+    // A
     // malformed close fails contract narrowing and is SKIPPED — never a
     // trusted reconnect signal, never a bogus complete.
     const onClosing = vi.fn();
@@ -538,7 +538,7 @@ describe("subscribeRRStatus", () => {
     expect(onReconnecting).not.toHaveBeenCalled();
   });
 
-  it("UT-CONSOLE-STATUS-497-004: a wrong-typed final flag fails narrowing — the frame is skipped, never a forged terminal (#509)", async () => {
+  it("UT-CONSOLE-STATUS-497-004: a wrong-typed final flag fails narrowing — the frame is skipped, never a forged terminal", async () => {
     const onTerminal = vi.fn();
     const onPhaseChange = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -551,7 +551,7 @@ describe("subscribeRRStatus", () => {
     await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), onTerminal, maxRetries: 0 });
 
     // final is a REQUIRED member; a wrong-typed value fails the whole
-    // envelope (#509 receipted decision) — nothing dispatches, nothing
+    // envelope (the receipted decision) — nothing dispatches, nothing
     // forges a terminal.
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onTerminal).not.toHaveBeenCalled();
@@ -672,7 +672,7 @@ describe("subscribeRRStatus", () => {
     expect(onError).toHaveBeenNthCalledWith(2, expect.objectContaining({ message: "boom2", code: undefined }));
   });
 
-  // kubernaut-console#90 (F-12): `params.phase` was cast straight to
+  // `params.phase` was cast straight to
   // RRPhase with no runtime check; a missing/non-string phase would
   // propagate to onPhaseChange unchecked.
   it("UT-CONSOLE-STATUS-026: calls onError and does not call onPhaseChange when phase is missing/non-string", async () => {
@@ -991,7 +991,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
       createSSEResponse([
         // No params: the frame is skipped, never crash-mapped into a phase.
         sseFrame({ jsonrpc: "2.0", method: "status/update" }),
-        // #509: fixture made contract-legal (timestamp/final are required
+        // Fixture is contract-legal (timestamp/final are required
         // members of the ratified StatusUpdateParams); the cell's objective
         // — metadata-defaulting — is unchanged.
         sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Verifying", timestamp: "t1", final: false } }),
@@ -1042,7 +1042,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onError.mock.calls[0][0]).toBeInstanceOf(Error);
   });
 
-  // #509 work item 3: an unset overallPhase is server-reachable (the backend
+  // An unset overallPhase is server-reachable (the backend
   // passes string(rr.Status.OverallPhase) through with no omitempty on the
   // SSE wire type; a brand-new RR pre-first-reconcile emits phase:"" and the
   // OAS deliberately declined minLength). The frame is skipped — never a
@@ -1063,7 +1063,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  // Ordering pin (#509 decision 3): the empty-phase skip runs BEFORE the
+  // Ordering pin: the empty-phase skip runs BEFORE the
   // final/terminal check — phase:"" with final:true is contradictory server
   // output (the backend derives final from IsTerminalPhase, false for "")
   // and is skipped whole, never dispatched as a terminal.
@@ -1089,7 +1089,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onClosing).toHaveBeenCalledWith("done");
   });
 
-  // Closing-lane narrowing (#509 decision 3): a malformed close is never a
+  // Closing-lane narrowing: a malformed close is never a
   // trusted reconnect signal — non-boolean reconnect fails narrowing, the
   // frame is skipped, and no resubscription fires on its account. The
   // clock is advanced so a retryable regression resolves the retry loop
@@ -1116,10 +1116,10 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onReconnecting).not.toHaveBeenCalled();
   });
 
-  // Update-lane narrowing (#509 decision 3): a status/update whose params
+  // Update-lane narrowing: a status/update whose params
   // lose a REQUIRED member the cell exercises (final, timestamp) fails
   // narrowing and is skipped — never dispatched on a partially-trusted
-  // envelope. Pins the delta vs the pre-#509 truthiness path, which
+  // envelope — the delta vs the previous truthiness path, which
   // dispatched these frames. (The rr_id arms are probed by UT-060.)
   it("UT-CONSOLE-STATUS-055: a status/update missing required params members is skipped, never dispatched", async () => {
     const onPhaseChange = vi.fn();
@@ -1137,12 +1137,12 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
 
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
-    // Continuation proof (OCR round-8 MED): the stream kept reading past
+    // Continuation proof : the stream kept reading past
     // both skipped frames.
     expect(onClosing).toHaveBeenCalledWith("done");
   });
 
-  // #90 (F-12) restoration (OCR round 1): a present-but-non-record params
+  // A present-but-non-record params
   // (string/number/array) is genuinely malformed server output — fatal with
   // onError, never a silent narrowing skip. Absent params still skips
   // (UT-048); a record with a non-string phase stays fatal (UT-026).
@@ -1161,7 +1161,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("malformed") }));
   });
 
-  // #509 (ensemble-exit corroborated 4/4+2/4): a well-formed frame for a
+  // A well-formed frame for a
   // DIFFERENT RR never applies to this subscription — the OAS calls rr_id
   // "The subscribed RemediationRequest id".
   it("UT-CONSOLE-STATUS-061: a status/update with a foreign rr_id is skipped, never applied", async () => {
@@ -1185,10 +1185,10 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onClosing).toHaveBeenCalledWith("done");
   });
 
-  // Absent-or-null params abstention (OCR round 2): `params: null` is the
+  // Absent-or-null params abstention: `params: null` is the
   // near-miss between UT-048's absent-params skip and UT-056's
   // string-params fatal — it skips, symmetric with the closing lane and
-  // the pre-#509 truthiness behavior.
+  // the previous truthiness behavior.
   it("UT-CONSOLE-STATUS-057: a status/update with params:null is skipped, not fatal", async () => {
     const onPhaseChange = vi.fn();
     const onError = vi.fn();
@@ -1204,11 +1204,11 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
 
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
-    // Continuation proof (OCR round-8 MED).
+    // Continuation proof.
     expect(onClosing).toHaveBeenCalledWith("done");
   });
 
-  // OCR round-3 F6: null metadata is the JSON-RPC absent idiom — the frame
+  // Null metadata is the JSON-RPC absent idiom — the frame
   // still dispatches (with {} metadata), including a TERMINAL frame; a
   // whole-frame skip would strand the stream in non-terminal limbo.
   it("UT-CONSOLE-STATUS-058: a status/update with metadata:null dispatches with empty metadata, terminal included", async () => {
@@ -1228,7 +1228,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onTerminal).toHaveBeenCalledWith("Completed");
   });
 
-  // OCR round-3 F1: the OAS declares rr_id minLength: 1 ("never empty — the
+  // The OAS declares rr_id minLength: 1 ("never empty — the
   // subscribe request rejects an empty rr_id"); an empty rr_id fails
   // narrowing and the frame is skipped, consistent with the other
   // rejected shapes.
@@ -1247,11 +1247,11 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
 
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
-    // Continuation proof (OCR round-8 MED).
+    // Continuation proof.
     expect(onClosing).toHaveBeenCalledWith("done");
   });
 
-  // OCR round-4: the narrowing guards' remaining rejection branches, table-
+  // The narrowing guards' remaining rejection branches, table-
   // driven — each shape must skip the frame with NO dispatch and NO error
   // (complements 048 absent-params, 053 malformed reconnect, 055 required-
   // member loss, 056 string params, 057 null params, 059 empty rr_id).
@@ -1261,13 +1261,13 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     ["update: wrong-typed final", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", final: "true", metadata: {} } }],
     ["update: absent rr_id", { jsonrpc: "2.0", method: "status/update", params: { phase: "Executing", timestamp: "t1", final: false, metadata: {} } }],
     ["update: non-string rr_id", { jsonrpc: "2.0", method: "status/update", params: { rr_id: 42, phase: "Executing", timestamp: "t1", final: false, metadata: {} } }],
-    // Terminal-phase skip pin (OCR round-5): a terminal phase losing a
+    // Terminal-phase skip pin: a terminal phase losing a
     // required member is skipped WHOLE — the TERMINAL_PHASES backstop
     // never sees it; the receipted narrowing-over-set outcome.
     ["update: terminal phase with missing final", { jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t1", metadata: {} } }],
     ["closing: missing reconnect", { jsonrpc: "2.0", method: "status/closing", params: { reason: "token_expiry" } }],
     ["closing: non-string reason", { jsonrpc: "2.0", method: "status/closing", params: { reason: 42, reconnect: true } }],
-    // Closing-lane isRecord arms (OCR round-8): absent/null/non-record
+    // Closing-lane isRecord arms: absent/null/non-record
     // params — guard removal would throw inside readSSEStream's try (a
     // swallowed TypeError → disconnected → silent retry).
     ["closing: absent params", { jsonrpc: "2.0", method: "status/closing" }],
@@ -1281,7 +1281,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
         sseFrame(frame),
-        // Continuation proof (OCR round-8 MED): a legal close AFTER the
+        // Continuation proof: a legal close AFTER the
         // rejected frame must fire onClosing exactly once — a
         // "complete"-instead-of-"continue" regression on the skip arm, or a
         // dispatched rejected close, both fail the once-with-"done" assert.
