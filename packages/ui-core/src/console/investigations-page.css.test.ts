@@ -76,9 +76,6 @@ describe("investigations family composition (#354)", () => {
     // CodeRabbit r5010064875: parse EXACT declaration names, require every
     // property present in BOTH blocks, and compare the LAST declared value
     // (the CSS cascade's winner) — the earlier whole-value regex let a
-    // CodeRabbit r5010064875: parse EXACT declaration names, require every
-    // property present in BOTH blocks, and compare the LAST declared value
-    // (the CSS cascade's winner) — the earlier whole-value regex let a
     // declaration missing from both blocks read as "" == "", and a
     // duplicated declaration hide its later value. #510: the extractor is
     // the SHARED test/css-rule-pin.ts (self-tested in its own file) — the

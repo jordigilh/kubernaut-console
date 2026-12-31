@@ -13,7 +13,11 @@
  * their own specificity are not tracked); at-rule-nested blocks
  * participate UNCONDITIONALLY (media context is ignored — today's shape
  * in every consuming stylesheet; a themed override widens this walker);
- * `!important` is not modelled (no consuming sheet uses it).
+ * `!important` is not modelled (no consuming sheet uses it); declaration
+ * values are LOWERCASED (consumers compare case-insensitively — CSS
+ * property values are case-insensitive except in url() contents, and no
+ * consuming sheet carries a cased url()); a `;` inside a url() value
+ * would split the declaration (none does in any consuming sheet).
  */
 export type CssDeclarations = Map<string, string>;
 
