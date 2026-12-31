@@ -33,8 +33,8 @@
  *    (asStatusUpdateParams / asStatusClosingParams — params-only scope;
  *    the envelope's jsonrpc/id members are unchecked, method routing
  *    discriminates the frame and a stray member has no consumer).
- * 4. Request-id precision (pin 51e97aaf; StatusSubscribeRequest
- *    at yaml lines 2316-2327, pre-existing twins JsonRpcRequest.id at
+ * 4. Request-id precision (pin 51e97aaf; StatusSubscribeRequest.id at
+ *    yaml lines 2316-2327, pre-existing twins JsonRpcRequest.id at
  *    2259-2262 and JsonRpcResponse.id at 2279-2282): the schemas declare
  *    the request id as oneOf[string, integer] with NO upper bound, and the
  *    backend echoes it byte-for-byte as raw bytes (an ABSENT id is echoed
