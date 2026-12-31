@@ -696,7 +696,7 @@ echo "==> Waiting for mock-llm readiness"
 if ! run_bounded "$KIND_KUBECTL_WAIT_PROCESS_TIMEOUT_SECONDS" \
   kubectl --request-timeout="${KIND_KUBECTL_REQUEST_TIMEOUT}" --kubeconfig "$KUBECONFIG_PATH" \
   rollout status deployment/mock-llm -n "$NAMESPACE" --timeout=180s; then
-  echo "error: mock-llm did not become Available within 180s; the Playwright suite cannot run against it" >&2
+  echo "error: mock-llm's rollout to the new revision did not complete within 180s; the Playwright suite cannot run against it" >&2
   # Surface the pod state and recent events directly in the step log: the
   # diagnostics artifact upload is gated on the credential scan and must
   # not be the only evidence source.

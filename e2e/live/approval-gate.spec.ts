@@ -182,8 +182,8 @@ test.describe("Approval gate — real MCP calls", () => {
     ).toBe(true);
 
     await page.getByRole("button", { name: "Decline" }).click();
-    // The side card's resolved row is the one current-RAR-scoped surface;
-    // the text pin catches a misrecorded approval under the same testid.
+    // The side card's resolved row, pinned to the Rejection text: a
+    // misrecorded approval renders "Approved" under the same testid.
     await expect(page.getByTestId("approval-card-resolution").first()).toContainText(/Rejected/, {
       timeout: 15_000,
     });

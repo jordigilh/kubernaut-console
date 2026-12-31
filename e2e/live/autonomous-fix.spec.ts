@@ -114,9 +114,10 @@ async function runAutonomousFix(page: Page): Promise<void> {
     // genuinely fail (not swallow) if a workflow card renders, since that
     // would mean the backend incorrectly treated this as an interactive
     // session.
-    // The reveal runs on every poll so a card cannot hide behind the
-    // detached popover during the window. The liveness witness separates a
-    // genuine absence from pollUntilPresent's abstention on a dead page.
+    // The reveal runs on every poll; the post-window CTA-absence check
+    // catches a persistently-failing reveal click, and the liveness witness
+    // separates a genuine absence from pollUntilPresent's abstention on a
+    // dead page.
     expect(
       await pollUntilPresent(
         page.getByTestId(/^workflow-card-/).first(),
@@ -128,6 +129,7 @@ async function runAutonomousFix(page: Page): Promise<void> {
         "autonomous one, or the console rendered a stray card from an unrelated session.",
     ).toBe(false);
     await expect(page.locator("body")).toBeVisible();
+    await expect(page.getByRole("button", { name: /open panel/i })).not.toBeVisible();
   });
 
   await test.step("approval gate — sensitive StatefulSet always requires it, regardless of confidence", async () => {
