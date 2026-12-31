@@ -345,11 +345,12 @@ for sel_name, sel in by.items():
             f"{sel_name}: companion must share its signal's pattern"
         )
         if sel_name in NO_WORKFLOW_COMPANIONS:
-            # The inert-fixture companion shares its sibling's payload inputs
-            # but must not carry the catalog workflow identity the fixture
-            # can never match (signal_patterns equality is asserted above).
-            # The UUID-membership gate below does not apply: this pair
-            # deliberately registers no workflow_id.
+            # The inert pair carries no catalog identity on either side: the
+            # fixture can never match, and a stale workflow_id/action_type on
+            # the RCA sibling would silently serve a wrong-identity payload.
+            assert "workflow_id" not in rca_sel and "action_type" not in rca_sel, (
+                f"{sel_name}: the inert pair's RCA sibling must stay identity-free"
+            )
             for field in ("severity", "root_cause", "contributing_factors"):
                 assert sel[field] == rca_sel[field], (f"{sel_name}: drifted {field}")
         else:
