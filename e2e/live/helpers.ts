@@ -486,7 +486,9 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
 export async function revealDecisionControlsOnPanel(page: Page): Promise<void> {
   const openPanelButton = page.getByRole("button", { name: /open panel/i }).first();
   if (await openPanelButton.isVisible().catch(() => false)) {
-    await openPanelButton.click().catch(() => {});
+    // Bounded: a visible-but-non-actionable CTA must not stall the caller's
+    // poll loop on Playwright's default (potentially config-raised) timeout.
+    await openPanelButton.click({ timeout: 2_000 }).catch(() => {});
   }
 }
 

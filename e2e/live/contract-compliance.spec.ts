@@ -53,14 +53,6 @@ const TARGETS = {
   summary: crashloopTarget(fixtureNamespace("console-e2e-contract-3")),
 };
 
-// Real-backend budget for UI that renders AFTER the investigation_summary
-// artifact (workflow cards, investigation banner context): these arrive one
-// discover_workflows + present_decision hop later (~6.6s observed on the
-// fleet lane, 2026-12-08) and race Playwright's default 5s expect timeout.
-// Generous on purpose — under fleet load the hop can take longer than the
-// observed minimum.
-
-
 test.describe("Contract compliance — integration-guide.md checklist", () => {
   // See startPeriodicScreenshots' doc comment (helpers.ts) — this suite's own
   // screenshot/video/trace config is all on-failure only, so a passing run
