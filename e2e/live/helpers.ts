@@ -418,6 +418,7 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
     // idiom; .first() states the multi-card intent.)
     let decidedElsewhere = true;
     try {
+      await revealDecisionControlsOnPanel(page);
       await expect(page.getByTestId("approval-card-resolution").first()).toBeVisible({ timeout: 2_000 });
     } catch {
       decidedElsewhere = false;
@@ -437,6 +438,7 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
     // badge reports the decision, not the expiry. Named blind spot: the
     // badge is card-scope-agnostic — a retained prior-RAR expired card
     // can mask a current-RAR alarm (today's flows render one card).
+    await revealDecisionControlsOnPanel(page);
     const countdown = page.getByTestId("approval-countdown");
     if ((await countdown.count()) > 0 && /expired/i.test((await countdown.first().textContent()) ?? "")) {
       throw new Error(

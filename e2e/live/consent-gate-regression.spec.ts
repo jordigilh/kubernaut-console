@@ -131,7 +131,12 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
       "no workflow options should render without a real decision from a real investigation",
     ).toBe(false);
     await expect(page.locator("body")).toBeVisible();
-    await expect(page.getByRole("button", { name: /open panel/i })).not.toBeVisible();
+    // Point-in-time, per the lane's probe idiom: toBeVisible/not.toBeVisible
+    // auto-retry and can hang on the churny live surface.
+    expect(
+      await page.getByRole("button", { name: /open panel/i }).count(),
+      "the Open panel CTA stayed mounted — the reveal click failed and any card was suppressed behind it",
+    ).toBe(0);
   });
 
   test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {
