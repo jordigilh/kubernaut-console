@@ -131,7 +131,6 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
   });
 
   test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {
-  test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {
     // Real investigation + dismiss + a second full NO_ESCALATION_WATCH_MS
     // window must scale with the configured provider budget.
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS + NO_ESCALATION_WATCH_MS + 120_000);
