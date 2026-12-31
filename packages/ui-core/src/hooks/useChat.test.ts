@@ -78,7 +78,9 @@ describe("useChat", () => {
         kind: "status-update", taskId: "t1", contextId: "ctx",
         status: { state: "working" },
         metadata: {
-          type: "verification_step", step: "alert_check", step_status: "retrying",
+          // The emitter spells decay retries in_progress with
+          // retry_count (the wire contract).
+          type: "verification_step", step: "alert_check", step_status: "in_progress",
           detail: "alert manager slow to respond", elapsed_s: 12, retry_count: 2,
         },
       });
@@ -88,19 +90,59 @@ describe("useChat", () => {
         status: { state: "working" },
         metadata: { type: "verification_step", step: "rollback" },
       });
+      // A non-member step name abstains the whole update — the
+      // membership gate (not just truthiness) drops it.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "bogus_check", step_status: "completed" },
+      });
+      // A newly-accepted contract name lands.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "metrics_check", step_status: "completed" },
+      });
+      // A non-member STATUS abstains the whole update — the status
+      // membership gate (not just truthiness) drops it.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "alert_check", step_status: "retrying" },
+      });
+      // Non-finite counters abstain their fields — Infinity/NaN never
+      // reach the rendered timer.
+      options.onEvent({
+        kind: "status-update", taskId: "t1", contextId: "ctx",
+        status: { state: "working" },
+        metadata: { type: "verification_step", step: "health_check", step_status: "completed", elapsed_s: Infinity, retry_count: NaN },
+      });
       options.onComplete();
     });
     const { result } = renderHook(() => useTestChat());
     await act(async () => { await result.current.sendMessage("verify"); });
     const lastAgent = result.current.messages.filter((m) => m.role === "agent").at(-1);
-    expect(lastAgent?.verificationSteps).toHaveLength(1);
+    expect(lastAgent?.verificationSteps).toHaveLength(3);
     expect(lastAgent?.verificationSteps?.[0]).toMatchObject({
       step: "alert_check",
-      status: "retrying",
+      status: "in_progress",
       detail: "alert manager slow to respond",
       elapsedSeconds: 12,
       retryCount: 2,
     });
+    expect(lastAgent?.verificationSteps?.[1]).toMatchObject({
+      step: "metrics_check",
+      status: "completed",
+    });
+    // The non-finite counter fields abstained — the health_check step
+    // landed while Infinity/NaN never reached elapsedSeconds/retryCount
+    // (direct property assertions: toMatchObject ignores undefined
+    // expectations, so the object form would pass vacuously).
+    const health = lastAgent?.verificationSteps?.[2];
+    expect(health?.step).toBe("health_check");
+    expect(health?.status).toBe("completed");
+    expect(health?.elapsedSeconds).toBeUndefined();
+    expect(health?.retryCount).toBeUndefined();
   });
 
   it("Console #168: status phases map Skipped and Cancelled to the complete phase", async () => {
@@ -4431,7 +4473,7 @@ describe("useChat #402 keyed merge (D4)", () => {
       options.onEvent({
         kind: "status-update", taskId: "t1", contextId: "ctx",
         status: { state: "working", timestamp: "2026-12-21T10:00:01Z" },
-        metadata: { type: "verification_step", step: "checks", step_status: "in_progress" },
+        metadata: { type: "verification_step", step: "health_check", step_status: "in_progress" },
       });
       options.onComplete();
     });
@@ -4446,7 +4488,7 @@ describe("useChat #402 keyed merge (D4)", () => {
     const entryA = result.current.messages.find((m) => m.serverMessageId === "mid-a");
     const entryB = result.current.messages.find((m) => m.serverMessageId === "mid-b");
     expect(entryA!.verificationSteps).toHaveLength(1);
-    expect(entryA!.verificationSteps![0]!.step).toBe("checks");
+    expect(entryA!.verificationSteps![0]!.step).toBe("health_check");
     expect(entryB!.verificationSteps).toBeUndefined();
   });
 });

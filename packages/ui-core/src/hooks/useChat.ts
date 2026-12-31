@@ -67,13 +67,18 @@ export function formatResourceDisplay(kind: string | undefined, target: string):
  * The parenthesized format ("target (namespace)") is supported for backward compat.
  */
 export function parseRcaNamespace(
-  target: string,
-  explicitNamespace: string | undefined,
-  rcaNamespace: string | undefined,
+  target: unknown,
+  explicitNamespace: unknown,
+  rcaNamespace: unknown,
 ): string | undefined {
-  const parenMatch = target.match(/\(([^)]+)\)/);
+  // All three inputs are untrusted wire values — normalize before the
+  // match (a truthy non-string target would throw at .match).
+  const targetStr = asNullableString(target) ?? "";
+  const parenMatch = targetStr.match(/\(([^)]+)\)/);
   const parenNs = parenMatch ? parenMatch[1] : undefined;
-  return explicitNamespace || rcaNamespace || parenNs || undefined;
+  // parenNs || undefined preserves the empty-string fallthrough: a
+  // wire target like "()" abstains to undefined, never the empty string.
+  return asNullableString(explicitNamespace) ?? asNullableString(rcaNamespace) ?? (parenNs || undefined);
 }
 
 export interface ThinkingEntry {
@@ -87,7 +92,8 @@ export interface RCAData {
   severity: string;
   confidence: number;
   causalChain: string[];
-  target: string;
+  // Optional per the abstain contract — a malformed wire value abstains.
+  target?: string;
   toolCallsCount: number;
   llmTurns: number;
   promptTokens?: number;
@@ -104,12 +110,74 @@ export interface RCAData {
 
 export interface WorkflowOption {
   workflowId: string;
-  name: string;
-  description: string;
+  // A malformed or absent wire value abstains to undefined — the
+  // progressive schema never guaranteed these on every message.
+  name?: string;
+  description?: string;
   risk?: string;
   recommended?: boolean;
   ruledOutReason?: string;
   parameters?: Record<string, string>;
+}
+
+// The wire option shape both options mappings read — unknown-typed so
+// the idealized investigation-summary interface and the decision
+// branch's JSON.parse result both feed the SAME normalizer (the two
+// sites cannot drift).
+function toWorkflowOption(o: unknown): WorkflowOption | undefined {
+  // A non-record item abstains (the wire-string convention) — a null
+  // element must not throw inside the dispatch.
+  if (!isRecord(o) || Array.isArray(o)) return undefined;
+  const workflowId = asNullableString(o.workflow_id) ?? asNullableString(o.workflowId);
+  // An option without an id can never execute — abstain the whole
+  // item rather than mint an unusable render surface.
+  if (!workflowId) return undefined;
+  return {
+    workflowId,
+    name: asNullableString(o.name) ?? undefined,
+    description: asNullableString(o.description) ?? undefined,
+    risk: asNullableString(o.risk) ?? undefined,
+    // Strict boolean: the backend marshals real booleans; a truthy
+    // non-boolean never latches the Recommended badge (the
+    // a2a-status-client strict-boolean precedent).
+    recommended: o.recommended === true,
+    ruledOutReason: asNullableString(o.ruled_out_reason) ?? undefined,
+    // Record-shape gate (arrays excluded, the a2a-status-client
+    // precedent); only STRING values survive — an object value with a
+    // null toString throws at the `${k}=${v}` render interpolation.
+    parameters: isRecord(o.parameters) && !Array.isArray(o.parameters)
+      ? (Object.fromEntries(
+          Object.entries(o.parameters).filter(([, v]) => typeof v === "string"),
+        ) as Record<string, string>)
+      : undefined,
+  };
+}
+
+// Shared RCAData construction for the artifact and decision ingestion
+// paths (the toWorkflowOption precedent): every field normalizes once
+// so the two branches cannot drift.
+function toRcaData(
+  raw: unknown,
+  normalized: Pick<RCAData, "summary" | "rrId" | "signalName" | "namespace" | "clusterId" | "tokenMetricsAvailable" | "metricsPending">,
+): RCAData {
+  const r = isRecord(raw) ? raw : {};
+  const counter = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : 0;
+  return {
+    severity: asNullableString(r.severity) ?? "",
+    confidence: counter(r.confidence),
+    // Only string elements reach RCACard's per-entry parsing — a
+    // non-string element would crash the render.
+    causalChain: (Array.isArray(r.causal_chain) ? r.causal_chain : [])
+      .filter((e): e is string => typeof e === "string"),
+    toolCallsCount: counter(r.tool_calls_count),
+    llmTurns: counter(r.llm_turns),
+    promptTokens: counter(r.prompt_tokens),
+    completionTokens: counter(r.completion_tokens),
+    totalTokens: counter(r.total_tokens),
+    target: asNullableString(r.target) ?? undefined,
+    ...normalized,
+  };
 }
 
 export interface ApprovalRequest {
@@ -225,8 +293,33 @@ export function isAlignmentVerdict(data: unknown): data is AlignmentVerdict {
   );
 }
 
-export type VerificationStepName = "stabilization_elapsed" | "spec_hash_computed" | "alert_check" | "health_check";
+export type VerificationStepName =
+  | "stabilization_elapsed"
+  | "spec_hash_computed"
+  | "alert_check"
+  | "health_check"
+  | "metrics_check"
+  | "phase_transition";
 export type VerificationStepStatus = "in_progress" | "completed" | "failed";
+
+// The AF emitter's step vocabulary (pkg/apifrontend/tools/
+// verification_step.go + BR-KA-OBSERVABILITY-002; the A2A
+// status-update metadata is absent from the AF OAS today, so
+// the emitter is the source of truth). Own-property membership
+// gate: a near-miss key never resolves an inherited value.
+const VERIFICATION_STEP_NAMES: Record<VerificationStepName, true> = {
+  stabilization_elapsed: true,
+  spec_hash_computed: true,
+  alert_check: true,
+  health_check: true,
+  metrics_check: true,
+  phase_transition: true,
+};
+const VERIFICATION_STEP_STATUSES: Record<VerificationStepStatus, true> = {
+  in_progress: true,
+  completed: true,
+  failed: true,
+};
 
 export interface VerificationStep {
   step: VerificationStepName;
@@ -435,8 +528,64 @@ const A2A_NOT_DELIVERED_MESSAGE = "The message was not delivered.";
 // negative pins so the sibling literal cannot drift.
 export const A2A_DISPATCH_FAILED_MESSAGE = "The message failed to send; try again.";
 
-function parseDuration(value: string | number): number {
-  if (typeof value === "number") return value;
+// Shared RCA metrics classification for both ingestion paths: a
+// counter that is absent OR malformed (non-number/non-finite) counts
+// as pending — a malformed counter must not display as a genuine
+// zero (the unavailable-vs-zero display contract).
+function rcaMetrics(
+  rca: unknown,
+  earlyRca: boolean,
+  optionsPresent: boolean,
+  observedToolCalls: number,
+): { tokenMetricsPresent: boolean; tokenMetricsAvailable: boolean; metricsPending: boolean } {
+  const r = isRecord(rca) ? rca : {};
+  const counter = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  const has = (v: string): boolean => r[v] !== undefined;
+  // A PRESENT counter that is not a finite number is unavailable, not
+  // a genuine zero — pending covers it (all five counters).
+  const malformed = (v: string): boolean => has(v) && counter(r[v]) === undefined;
+  const tokenMetricsPresent = has("prompt_tokens") || has("completion_tokens") || has("total_tokens");
+  const tokenMetricsAvailable = counter(r.prompt_tokens) !== undefined
+    && counter(r.completion_tokens) !== undefined
+    && counter(r.total_tokens) !== undefined;
+  const zeroSerialized = counter(r.tool_calls_count) === 0 && counter(r.llm_turns) === 0
+    && (!optionsPresent || observedToolCalls > 0);
+  return {
+    tokenMetricsPresent,
+    tokenMetricsAvailable,
+    metricsPending: earlyRca
+      || counter(r.tool_calls_count) === undefined
+      || counter(r.llm_turns) === undefined
+      || malformed("prompt_tokens")
+      || malformed("completion_tokens")
+      || malformed("total_tokens")
+      || (tokenMetricsPresent && !optionsPresent)
+      // Older early-RCA payloads serialized unavailable counters as
+      // zero instead of omitting them.
+      || zeroSerialized,
+  };
+}
+
+// The untrusted text of a parts array: a non-string part text
+// abstains to "" — every text-part join in this file shares this one
+// spelling so the sites cannot drift.
+function textPartsToString(parts: { kind: string; text?: unknown }[] | undefined): string {
+  // A null/non-record part element abstains (the item-shape class) —
+  // the kind dereference must not throw; a non-array parts value
+  // abstains whole.
+  return (Array.isArray(parts) ? parts : [])
+    .filter((p) => isRecord(p) && p.kind === "text")
+    .map((p) => asNullableString(p.text) ?? "")
+    .join("");
+}
+
+function parseDuration(value: unknown): number {
+  // A truthy non-duration abstains to 0 (the standing invalid
+  // spelling) — value.match would throw on an object; a non-finite
+  // number abstains too (parity with the counter gates).
+  if (typeof value !== "string" && typeof value !== "number") return 0;
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
   const match = value.match(/^(\d+)(s|m|h)?$/);
   if (!match) return 0;
   const num = parseInt(match[1], 10);
@@ -1612,7 +1761,13 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       streamDelivered = true;
 
       if (event.kind === "artifact-update") {
-        const dataPart = event.artifact.parts.find(
+        // A malformed parts array (non-array or null elements) must not
+        // throw at the find/filter dereferences below — the guarded
+        // spelling feeds every artifact arm.
+        const artifactParts = Array.isArray(event.artifact.parts)
+          ? event.artifact.parts.filter((p) => p != null)
+          : [];
+        const dataPart = artifactParts.find(
           (p): p is DataPart => p.kind === "data"
         );
 
@@ -1621,10 +1776,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           event.artifact.metadata?.type === "investigation_summary";
 
         if (dataPart && isDecision) {
-          const textFallback = event.artifact.parts
-            .filter((p) => p.kind === "text")
-            .map((p) => (p as { text: string }).text)
-            .join("");
+          const textFallback = textPartsToString(event.artifact.parts);
 
           // kubernaut-console#90 (F-12): the previous `as unknown as
           // InvestigationSummary` type assertion performed zero runtime
@@ -1652,11 +1804,14 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           }
 
           const payload: InvestigationSummary = rawData;
+          const payloadRrId = asNullableString(payload.rr_id) ?? undefined;
+          const payloadSignalName = asNullableString(payload.signal_name) ?? undefined;
+          const payloadClusterId = asNullableString(payload.cluster_id) ?? undefined;
 
           const updates: Partial<ChatMessage> = { phase: "decision", thinking: [...thinkingRef.current], thinkingLabel: undefined };
           setCurrentPhase((prev) => maxChatPhase(prev, "decision") ?? "decision");
 
-          const metaRrId = event.artifact.metadata?.rr_id as string | undefined;
+          const metaRrId = asNullableString(event.artifact.metadata?.rr_id) ?? undefined;
           if (metaRrId) {
             updates.rrId = metaRrId;
             recordLiveRrId(metaRrId);
@@ -1664,74 +1819,58 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
           if (payload.rca) {
             const parsedNamespace = parseRcaNamespace(
-              payload.rca.target || "",
+              payload.rca.target,
               payload.namespace,
               payload.rca.namespace,
             );
 
-            const tokenMetricsPresent = payload.rca.prompt_tokens !== undefined
-              || payload.rca.completion_tokens !== undefined
-              || payload.rca.total_tokens !== undefined;
-            const tokenMetricsAvailable = payload.rca.prompt_tokens !== undefined
-              && payload.rca.completion_tokens !== undefined
-              && payload.rca.total_tokens !== undefined;
-            const metricsPending = event.artifact.metadata?.schema === "early_rca"
-              || payload.rca.tool_calls_count === undefined
-              || payload.rca.llm_turns === undefined
-              || (tokenMetricsPresent && payload.options === undefined)
-              // Older early-RCA payloads serialized unavailable counters as
-              // zero instead of omitting them.
-              || (payload.rca.tool_calls_count === 0 && payload.rca.llm_turns === 0
-                && (payload.options === undefined || observedToolCallsRef.current > 0));
+            const { tokenMetricsAvailable, metricsPending } = rcaMetrics(
+              payload.rca,
+              event.artifact.metadata?.schema === "early_rca",
+              payload.options !== undefined,
+              observedToolCallsRef.current,
+            );
 
-            updates.rca = {
-              severity: payload.rca.severity,
-              confidence: payload.rca.confidence,
-              causalChain: payload.rca.causal_chain ?? [],
-              target: payload.rca.target,
-              toolCallsCount: payload.rca.tool_calls_count ?? 0,
-              llmTurns: payload.rca.llm_turns ?? 0,
-              promptTokens: payload.rca.prompt_tokens ?? 0,
-              completionTokens: payload.rca.completion_tokens ?? 0,
-              totalTokens: payload.rca.total_tokens ?? 0,
+            updates.rca = toRcaData(payload.rca, {
+              summary: asNullableString(payload.summary) ?? textFallback,
+              rrId: payloadRrId,
+              signalName: payloadSignalName,
+              namespace: parsedNamespace,
+              clusterId: payloadClusterId,
               tokenMetricsAvailable,
               metricsPending,
-              summary: payload.summary || textFallback,
-              rrId: payload.rr_id,
-              signalName: payload.signal_name,
-              namespace: parsedNamespace,
-              clusterId: payload.cluster_id,
-            };
-            recordLiveRrId(payload.rr_id);
+            });
           }
 
-          if (payload.rr_id) {
-            updates.rrId = payload.rr_id;
-            recordLiveRrId(payload.rr_id);
+          if (payloadRrId) {
+            updates.rrId = payloadRrId;
+            recordLiveRrId(payloadRrId);
           }
-          if (payload.signal_name) {
-            updates.alertName = payload.signal_name;
+          if (payloadSignalName) {
+            updates.alertName = payloadSignalName;
           }
-          if (payload.namespace || payload.rca?.namespace) {
-            updates.namespace = payload.namespace || payload.rca?.namespace;
+          const payloadNamespace = asNullableString(payload.namespace) ?? asNullableString(payload.rca?.namespace);
+          if (payloadNamespace) {
+            updates.namespace = payloadNamespace;
           }
-          if (payload.rca?.target) {
-            updates.resource = payload.rca.target;
+          const payloadTarget = asNullableString(payload.rca?.target);
+          if (payloadTarget) {
+            updates.resource = payloadTarget;
           }
-          if (payload.cluster_id) {
-            updates.clusterId = payload.cluster_id;
+          if (payloadClusterId) {
+            updates.clusterId = payloadClusterId;
           }
 
           if (Array.isArray(payload.options)) {
-            updates.workflowOptions = payload.options.map((o) => ({
-              workflowId: o.workflow_id,
-              name: o.name,
-              description: o.description,
-              risk: o.risk,
-              recommended: o.recommended ?? false,
-              ruledOutReason: o.ruled_out_reason,
-              parameters: o.parameters,
-            }));
+            const mappedOptions = payload.options
+              .map(toWorkflowOption)
+              .filter((o): o is WorkflowOption => o !== undefined);
+            // An ALL-rejected non-empty list is wire garbage, not a
+            // no-matches result — prior valid options survive; only a
+            // genuinely empty list clears (a wire no-matches result).
+            if (mappedOptions.length > 0 || payload.options.length === 0) {
+              updates.workflowOptions = mappedOptions;
+            }
           }
 
           if (payload.searched_target && payload.signal_target) {
@@ -1751,15 +1890,16 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           terminalReceivedRef.current = true;
           updateAgent(updates);
         } else if (dataPart && event.artifact.metadata?.type === "execution_progress") {
-          const payload = dataPart.data as {
-            current_phase: string;
-            rr_name?: string;
-            started_at?: string;
-            completed_at?: string;
-            cluster_id?: string;
-          };
+          const epData = dataPart.data;
+          // A null/non-record data part abstains the whole update — the
+          // dereference below must not throw on a placeholder artifact.
+          // Residual: an unverifiable artifact also skips the terminal
+          // flag; a later connection blip may then show "connection
+          // lost" for an execution that completed (pre-fix the same
+          // event threw and ALSO skipped the flag).
+          if (!isRecord(epData)) return;
 
-          const artifactPhase = payload.current_phase;
+          const artifactPhase = asNullableString(epData.current_phase) ?? "";
           const isTerminal = artifactPhase === "Completed" || artifactPhase === "Failed";
           if (isTerminal) {
             terminalReceivedRef.current = true;
@@ -1773,31 +1913,33 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           const updates: Partial<ChatMessage> = { phase: mappedPhase };
           setCurrentPhase((prev) => maxChatPhase(prev, mappedPhase) ?? mappedPhase);
 
-          if (payload.rr_name) {
-            updates.rrId = payload.rr_name;
-            recordLiveRrId(payload.rr_name);
+          const rrName = asNullableString(epData.rr_name);
+          if (rrName) {
+            updates.rrId = rrName;
+            recordLiveRrId(rrName);
           }
-          if (payload.cluster_id) {
-            updates.clusterId = payload.cluster_id;
+          const epClusterId = asNullableString(epData.cluster_id);
+          if (epClusterId) {
+            updates.clusterId = epClusterId;
           }
 
           const swRaw = event.artifact.metadata?.stabilization_window;
           if (swRaw) {
-            const sw = parseDuration(swRaw as string | number);
+            const sw = parseDuration(swRaw);
             if (sw > 0) updates.stabilizationWindow = sw;
           }
 
-          if (payload.started_at && artifactPhase === "Verifying") {
-            const ts = new Date(payload.started_at).getTime();
+          // The normalized value gates the parse — an abstained
+          // non-string never reaches Date.
+          const startedAt = asNullableString(epData.started_at);
+          if (startedAt && artifactPhase === "Verifying") {
+            const ts = new Date(startedAt).getTime();
             if (!Number.isNaN(ts)) updates.verifyingStartedAt = ts;
           }
 
           updateAgent(updates);
         } else {
-          const text = event.artifact.parts
-            .filter((p) => p.kind === "text")
-            .map((p) => (p as { text: string }).text)
-            .join("");
+          const text = textPartsToString(event.artifact.parts);
           if (event.append === false) {
             artifactRef.current = text;
           } else {
@@ -1872,9 +2014,8 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
         const rrUpdate: Partial<ChatMessage> = { rrId: event.metadata.rr_id };
         // Contract: every STRING field this block stamps is
         // asNullableString-normalized — typed ChatMessage fields never
-        // carry an unvalidated value. stabilization_window (a duration)
-        // and the out-of-block casts are carved out to the registered
-        // follow-up; see the slice's DD.
+        // carry an unvalidated value; stabilization_window abstains
+        // inside parseDuration.
         const metaAlertName = asNullableString(event.metadata.alert_name);
         if (metaAlertName) rrUpdate.alertName = metaAlertName;
         const metaNamespace = asNullableString(event.metadata.namespace);
@@ -1911,12 +2052,10 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           rrUpdate.phase = (metaPhase && Object.hasOwn(phaseMap, metaPhase) ? phaseMap[metaPhase] : undefined) ?? "investigation";
           setCurrentPhase((prev) => maxChatPhase(prev, rrUpdate.phase) ?? rrUpdate.phase);
 
-          // Contract: stabilization_window stays unnormalized by the
-          // registered carve-out; every STRING field below is normalized.
           if (metaPhase === "Verifying" || metaPhase === "Executing") {
             const swRaw = event.metadata.stabilization_window;
             if (swRaw) {
-              const sw = parseDuration(swRaw as string | number);
+              const sw = parseDuration(swRaw);
               if (sw > 0) rrUpdate.stabilizationWindow = sw;
             }
             // The normalized value gates the parse — an abstained
@@ -1940,10 +2079,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "approval_request") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           const parsed = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): approval_request is
           // operator-decision-critical -- a JSON-syntax-valid but
@@ -2007,10 +2143,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "approval_request_resolved") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           const parsed = JSON.parse(msgText);
           if (!isApprovalResolution(parsed)) {
             console.error("[a2a] approval_request_resolved payload failed shape validation", parsed);
@@ -2059,16 +2192,21 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
       }
 
       if (metaType === "verification_step") {
-        const step = event.metadata?.step as VerificationStepName | undefined;
-        const stepStatus = event.metadata?.step_status as VerificationStepStatus | undefined;
-        if (!step || !stepStatus) return;
+        const stepName = asNullableString(event.metadata?.step);
+        const stepStatusRaw = asNullableString(event.metadata?.step_status);
+        // Contract: a non-member step/status abstains the whole update.
+        if (!stepName || !Object.hasOwn(VERIFICATION_STEP_NAMES, stepName)) return;
+        if (!stepStatusRaw || !Object.hasOwn(VERIFICATION_STEP_STATUSES, stepStatusRaw)) return;
+        // Post-validation narrowing: membership is proven above.
+        const step = stepName as VerificationStepName;
+        const stepStatus = stepStatusRaw as VerificationStepStatus;
 
         const newStep: VerificationStep = {
           step,
           status: stepStatus,
-          detail: event.metadata?.detail as string | undefined,
-          elapsedSeconds: typeof event.metadata?.elapsed_s === "number" ? event.metadata.elapsed_s : undefined,
-          retryCount: typeof event.metadata?.retry_count === "number" ? event.metadata.retry_count : undefined,
+          detail: asNullableString(event.metadata?.detail) ?? undefined,
+          elapsedSeconds: typeof event.metadata?.elapsed_s === "number" && Number.isFinite(event.metadata.elapsed_s) ? event.metadata.elapsed_s : undefined,
+          retryCount: typeof event.metadata?.retry_count === "number" && Number.isFinite(event.metadata.retry_count) ? event.metadata.retry_count : undefined,
           updatedAt: Date.now(),
         };
 
@@ -2109,10 +2247,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "alignment_check_failed") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           const verdict = JSON.parse(msgText);
           // kubernaut-console#90 (F-12): treat a JSON-valid-but-wrong-shape
           // verdict identically to a JSON-syntax error -- degrade to
@@ -2132,10 +2267,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "decision") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           if (msgText.length >= 512 && msgText.endsWith("...")) {
             console.warn("[a2a] Decision payload truncated by backend (>512 chars). See kubernaut#1395.");
             return;
@@ -2154,66 +2286,57 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
           if (parsed.rca) {
             const parsedNamespace = parseRcaNamespace(
-              parsed.rca.target || "",
+              parsed.rca.target,
               parsed.namespace,
               parsed.rca.namespace,
             );
-            const tokenMetricsPresent = parsed.rca.prompt_tokens !== undefined
-              || parsed.rca.completion_tokens !== undefined
-              || parsed.rca.total_tokens !== undefined;
-            const tokenMetricsAvailable = parsed.rca.prompt_tokens !== undefined
-              && parsed.rca.completion_tokens !== undefined
-              && parsed.rca.total_tokens !== undefined;
-            const metricsPending = event.metadata?.schema === "early_rca"
-              || parsed.rca.tool_calls_count === undefined
-              || parsed.rca.llm_turns === undefined
-              || (tokenMetricsPresent && parsed.options === undefined)
-              || (parsed.rca.tool_calls_count === 0 && parsed.rca.llm_turns === 0
-                && (parsed.options === undefined || observedToolCallsRef.current > 0));
+            const { tokenMetricsAvailable, metricsPending } = rcaMetrics(
+              parsed.rca,
+              event.metadata?.schema === "early_rca",
+              parsed.options !== undefined,
+              observedToolCallsRef.current,
+            );
 
-            updates.rca = {
-              severity: parsed.rca.severity,
-              confidence: parsed.rca.confidence,
-              causalChain: parsed.rca.causal_chain ?? [],
-              target: parsed.rca.target,
-              toolCallsCount: parsed.rca.tool_calls_count ?? 0,
-              llmTurns: parsed.rca.llm_turns ?? 0,
-              promptTokens: parsed.rca.prompt_tokens ?? 0,
-              completionTokens: parsed.rca.completion_tokens ?? 0,
-              totalTokens: parsed.rca.total_tokens ?? 0,
+            const parsedRrId = asNullableString(parsed.rr_id) ?? undefined;
+            const parsedSignalName = asNullableString(parsed.signal_name) ?? undefined;
+            updates.rca = toRcaData(parsed.rca, {
+              summary: asNullableString(parsed.summary) ?? "",
+              rrId: parsedRrId,
+              signalName: parsedSignalName,
+              namespace: parsedNamespace,
+              // The envelope metadata is this event type's only
+              // cluster_id carrier — the same field the artifact
+              // branch reads from its body.
+              clusterId: decisionClusterId ?? undefined,
               tokenMetricsAvailable,
               metricsPending,
-              summary: parsed.summary ?? "",
-              signalName: parsed.signal_name,
-              namespace: parsedNamespace,
-              rrId: parsed.rr_id,
-            };
-            recordLiveRrId(parsed.rr_id);
-            if (parsed.rr_id) {
-              updates.rrId = parsed.rr_id;
-              recordLiveRrId(parsed.rr_id);
+            });
+            if (parsedRrId) {
+              updates.rrId = parsedRrId;
+              recordLiveRrId(parsedRrId);
             }
-            if (parsed.signal_name) {
-              updates.alertName = parsed.signal_name;
+            if (parsedSignalName) {
+              updates.alertName = parsedSignalName;
             }
             if (parsedNamespace) {
               updates.namespace = parsedNamespace;
             }
-            if (parsed.rca.target) {
-              updates.resource = parsed.rca.target;
+            const parsedTarget = asNullableString(parsed.rca.target);
+            if (parsedTarget) {
+              updates.resource = parsedTarget;
             }
           }
 
           if (Array.isArray(parsed.options)) {
-            updates.workflowOptions = parsed.options.map((o: Record<string, unknown>) => ({
-              workflowId: o.workflow_id || o.workflowId,
-              name: o.name,
-              description: o.description,
-              risk: o.risk,
-              recommended: o.recommended ?? false,
-              ruledOutReason: o.ruled_out_reason as string | undefined,
-              parameters: o.parameters as Record<string, string> | undefined,
-            }));
+            const mappedOptions = parsed.options
+              .map(toWorkflowOption)
+              .filter((o: WorkflowOption | undefined): o is WorkflowOption => o !== undefined);
+            // An ALL-rejected non-empty list is wire garbage, not a
+            // no-matches result — prior valid options survive; only a
+            // genuinely empty list clears (a wire no-matches result).
+            if (mappedOptions.length > 0 || parsed.options.length === 0) {
+              updates.workflowOptions = mappedOptions;
+            }
           }
 
           artifactRef.current = "";
@@ -2227,10 +2350,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
 
       if (metaType === "output") {
         try {
-          const msgText = (event.status.message?.parts ?? [])
-            .filter((p) => p.kind === "text")
-            .map((p) => p.text)
-            .join("") || "";
+          const msgText = textPartsToString(event.status.message?.parts);
           if (msgText.length >= 512 && msgText.endsWith("...")) {
             console.warn("[a2a] Output payload truncated by backend (>512 chars). See kubernaut#1395.");
             return;
@@ -2278,10 +2398,7 @@ export function useChatWithSession(session: PageChatSession, history?: ChatHisto
           return;
         }
 
-        const text = (event.status.message?.parts ?? [])
-          .filter((p) => p.kind === "text")
-          .map((p) => p.text)
-          .join("") || "";
+        const text = textPartsToString(event.status.message?.parts);
 
         const phaseMatch = text.match(/(?:Progress|Remediation phase):\s*(Analyzing|Executing|Verifying|Completed|Failed)/i);
         if (phaseMatch) {

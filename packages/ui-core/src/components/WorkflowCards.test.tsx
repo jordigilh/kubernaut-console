@@ -493,4 +493,84 @@ describe("WorkflowCards", () => {
     fireEvent.keyDown(reasonInput, { key: "Enter" });
     expect(onEscalate).not.toHaveBeenCalled();
   });
+
+  // --- Abstain spellings: wire fields abstain to undefined on malformed
+  // values. These fixtures pin the render surface: no crash, no "undefined"
+  // text or accessible names, and no duplicate React keys.
+
+  describe("#503 abstain render fixtures", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("UT-CONSOLE-503-001: an id-bearing recommended card with an abstained name renders clean and stays enabled", () => {
+      // The hook-level filter (pinned in useChat.stream-arms 005)
+      // guarantees every option reaching this component carries an id;
+      // the component contract this cell pins is the name-abstain
+      // render: no "undefined" text, Execute usable.
+      const opts: WorkflowOption[] = [
+        { workflowId: "wf-nameless", description: "d", recommended: true },
+      ];
+      const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
+      expect(screen.getByText("d")).toBeInTheDocument();
+      // Exact accessible name: a reverted `Execute ${name}` template
+      // renders "Execute undefined" and fails this assertion (an
+      // aria-label leak textContent cannot see).
+      expect(screen.getByRole("button", { name: "Execute" })).toBeEnabled();
+      expect(container.textContent).not.toContain("undefined");
+    });
+
+    it("UT-CONSOLE-503-002: id-bearing ruled-out siblings render with distinct keys and no duplicate-key warnings", () => {
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+      // Identical in every field EXCEPT the id: keying the map on any
+      // other field collides here — only the id keys stay distinct.
+      const opts: WorkflowOption[] = [
+        { workflowId: "wf-a", ruledOutReason: "reason", recommended: false },
+        { workflowId: "wf-b", ruledOutReason: "reason", recommended: false },
+      ];
+      const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
+      expect(screen.getByTestId("workflow-card-wf-a")).toBeInTheDocument();
+      expect(screen.getByTestId("workflow-card-wf-b")).toBeInTheDocument();
+      expect(container.textContent).not.toContain("undefined");
+      // ANY React error during render fails the cell — the spy exists
+      // to fail, not to swallow; no coupling to warning substrings.
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("UT-CONSOLE-503-003: ruled-out option with name and ruledOutReason undefined renders without 'undefined' text", () => {
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const opts: WorkflowOption[] = [
+        { workflowId: "wf-x", description: "the description", recommended: false },
+      ];
+      const { container } = render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
+      expect(container.textContent).not.toContain("undefined");
+      // Exact accessible name: the abstained name renders the bare
+      // " Ruled out" label — a reverted `${opt.name} Ruled out`
+      // template leaks "undefined" into the aria-label, which
+      // textContent cannot see.
+      expect(screen.getByRole("button", { name: "Ruled out" })).toBeInTheDocument();
+      // Confirm path renders the fallback reason (also without "undefined").
+      fireEvent.click(screen.getByRole("button", { name: "Ruled out" }));
+      expect(
+        screen.getByText("Not recommended by the Agent for this scenario"),
+      ).toBeInTheDocument();
+      expect(container.textContent).not.toContain("undefined");
+      // The spy exists to FAIL this cell on any React error log, not
+      // to swallow one silently.
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("UT-CONSOLE-503-004: recommended option with a valid parameters record renders the params line", () => {
+      const opts: WorkflowOption[] = [
+        {
+          workflowId: "wf-params",
+          name: "with-params",
+          recommended: true,
+          parameters: { TARGET_RESOURCE_NAME: "app-config" },
+        },
+      ];
+      render(<WorkflowCards options={opts} onExecute={vi.fn()} />);
+      expect(screen.getByText(/TARGET_RESOURCE_NAME=app-config/)).toBeInTheDocument();
+    });
+  });
 });
