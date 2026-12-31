@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expectPaintedDeclarationsResolveThroughShellTokens } from "../test/css-token-pin";
+import { cssDeclarationsOf } from "../test/css-rule-pin";
 
 // #354 (PR 3): the investigations family's scoped stylesheet. The unit
 // tier pins the presentation contract per the #353 overview precedent
@@ -76,15 +77,11 @@ describe("investigations family composition (#354)", () => {
     // property present in BOTH blocks, and compare the LAST declared value
     // (the CSS cascade's winner) — the earlier whole-value regex let a
     // declaration missing from both blocks read as "" == "", and a
-    // duplicated declaration hide its later value.
-    const declarations = (block: string) => {
-      const map = new Map<string, string>();
-      for (const declaration of block.split(";")) {
-        const parsed = declaration.match(/^\s*([a-z-]+)\s*:\s*(\S.*?)\s*$/);
-        if (parsed) map.set(parsed[1], parsed[2].toLowerCase());
-      }
-      return map;
-    };
+    // duplicated declaration hide its later value. #510: the extractor
+    // lives in the SHARED test/css-rule-pin.ts (self-tested in its own
+    // file) — the css-token-pin.ts precedent; the local copy that had
+    // already drifted is retired.
+    const declarations = cssDeclarationsOf;
     const REQUIRED = ["display", "font-size", "font-weight", "letter-spacing", "text-transform", "padding", "border-radius", "background", "color", "border"] as const;
     const inv = declarations(pillCore(fixtureInvestigations, ":is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase"));
     const exec = declarations(pillCore(executionsSheet, ".kn-exec-phase"));

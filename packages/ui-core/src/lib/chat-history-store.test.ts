@@ -36,6 +36,7 @@ import {
   type ChatHistoryKeys,
   type ChatHistoryStorage,
 } from "./chat-history-store";
+import { overCapKeyedLossMessages as sharedOverCapKeyedLossMessages } from "../test/chat-history-fixtures";
 
 class MemoryStorage implements ChatHistoryStorage {
   private values = new Map<string, string>();
@@ -4102,15 +4103,10 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     }));
   };
 
-  /** The over-cap keyed-loss fixture 001 and 005 share: two complete pairs
-   * ascending (the oldest is the trim's keyed victim, the newer the exempt
-   * floor anchor) plus cap−1 keyless messages — cap+1 total, so the trim
-   * drops exactly one keyed pair. */
-  const overCapKeyedLossMessages = (prefix: string): ChatMessage[] => [
-    message({ id: `${prefix}-oldest`, timestamp: 1, serverMessageId: `mid-${prefix}-oldest`, serverTime: "2026-12-21T09:00:00Z" }),
-    message({ id: `${prefix}-anchor`, timestamp: 2, serverMessageId: `mid-${prefix}-anchor`, serverTime: "2026-12-21T11:00:00Z" }),
-    ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 1 }, (_, i) => message({ id: `${prefix}-k-${i}`, timestamp: 10 + i })),
-  ];
+  /** The over-cap keyed-loss fixture shared with the hook cells
+   * (test/chat-history-fixtures.ts — one definition of the trim-victim
+   * arithmetic). */
+  const overCapKeyedLossMessages = sharedOverCapKeyedLossMessages;
 
   /** Cap+1 keyless messages — 002/003's over-cap shape with no keyed pair. */
   const overCapKeylessMessages = (prefix: string): ChatMessage[] =>

@@ -10,6 +10,7 @@ import {
   writeChatHistoryTombstone,
   type ChatHistoryScope,
 } from "../lib/chat-history-store";
+import { overCapKeyedLossMessages } from "../test/chat-history-fixtures";
 import { createPageChatSession } from "../lib/page-chat-session";
 
 /**
@@ -1048,10 +1049,11 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
   const readRaw = (storage: MemoryStorage, key: string): Record<string, unknown> =>
     JSON.parse(String(storage.getItem(key))) as Record<string, unknown>;
 
-  /** Seeds the legacy-loss shape the #510 hook cells share: a cap+1 raw
-   * snapshot (save() can never write one — #493 pre-trims) with TWO
-   * complete pairs ascending, so the read-side trim buries the oldest pair
-   * and the projection marks the restored view (UT-CONSOLE-510-001's seam).
+  /** Seeds the legacy-loss shape the #510 hook cells share (the message
+   * array comes from test/chat-history-fixtures.ts — one definition with
+   * the store cells): a cap+1 raw snapshot (save() can never write one —
+   * #493 pre-trims) whose read-side trim buries the oldest pair, so the
+   * projection marks the restored view (UT-CONSOLE-510-001's seam).
    * AU-2/AU-3: the trimmed window must never render as complete history. */
   async function seedLegacyLossSnapshot(prefix: string) {
     const storage = new MemoryStorage();
@@ -1059,11 +1061,7 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     if (!keys) throw new Error("key derivation unavailable in test environment");
     storage.setItem(keys.snapshot, JSON.stringify({
       version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: Date.now(),
-      messages: [
-        { id: `${prefix}-oldest`, role: "agent" as const, text: "t", timestamp: 1, serverMessageId: `mid-${prefix}-oldest`, serverTime: "2026-12-21T09:00:00Z" },
-        { id: `${prefix}-anchor`, role: "agent" as const, text: "t", timestamp: 2, serverMessageId: `mid-${prefix}-anchor`, serverTime: "2026-12-21T11:00:00Z" },
-        ...Array.from({ length: CHAT_HISTORY_MAX_MESSAGES - 1 }, (_, i) => ({ id: `${prefix}-k-${i}`, role: "agent" as const, text: "t", timestamp: 10 + i })),
-      ],
+      messages: overCapKeyedLossMessages(prefix),
       draft: "", phase: null, interruptedAtSave: false,
       stitchingProvenance: "bridge",
     }));
