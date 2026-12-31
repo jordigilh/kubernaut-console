@@ -59,20 +59,20 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     // padding (the .kn-chat-scoped rule never matches here); the p override
     // undoes the transcript's margin-0/pre-wrap capture so the note body
     // gets the same UA defaults the chat surface gets. Parity is pinned
-    // against the chat stylesheet itself, extracting declarations the same
-    // hardened way as investigations-page.css.test.ts (comments stripped,
-    // split-on-;-exact property names, LAST declared value wins, trailing
-    // semicolon optional) and comparing the CASCADE WINNER — the LAST
-    // matching chat block, so a later theme/media override cannot go
-    // unnoticed. The extractor is self-tested below against the false-pass
+    // against the chat stylesheet itself with the sibling's hardened
+    // declaration extractor (comments stripped, split-on-;-exact property
+    // names, LAST declared value wins, trailing semicolon optional) and an
+    // ANCHORED, LAST-match block selector for BOTH sheets — the cascade
+    // winner, so a later override in either sheet cannot go unnoticed and
+    // a longer selector ending in the same text cannot impersonate the
+    // rule. Both layers are self-tested below against the false-pass
     // shapes the review rounds found.
-    const blockOf = (source: string, selector: string): string => {
-      const match = source.replace(/\/\*[\s\S]*?\*\//g, "").match(new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}"));
-      expect(match, selector).not.toBeNull();
-      return match![1];
-    };
     const lastBlockOf = (source: string, selector: string): string => {
-      const matches = [...source.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}", "g"))];
+      const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "");
+      // Anchored: the selector is preceded by start-of-input, `}`, or `,` —
+      // never a longer compound selector's tail.
+      const anchored = `(?:^|[},{])\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`;
+      const matches = [...stripped.matchAll(new RegExp(anchored, "gm"))];
       expect(matches.length, selector).toBeGreaterThan(0);
       return matches.at(-1)![1];
     };
@@ -84,17 +84,26 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
       }
       return map;
     };
-    // Self-tests (r5010064875's discipline): adjacent duplicates resolve to
-    // the LAST value, and a trailing declaration without its semicolon
-    // still parses.
+    // Self-tests — declarations(): adjacent duplicates resolve to the LAST
+    // value; a trailing declaration without its semicolon still parses.
     expect(declarations("padding: 0.5rem 1rem; padding: 9px;").get("padding")).toBe("9px");
     expect(declarations("padding: 0.5rem 1rem").get("padding")).toBe("0.5rem 1rem");
+    // Self-tests — lastBlockOf(): the LAST of several blocks wins;
+    // comment-hidden blocks are invisible; a longer selector ENDING in the
+    // same text is not the rule.
+    const fixture = [
+      "/* .kn-chat .kn-restored-notice { padding: 1px; } (commented) */",
+      ".kn-chat .kn-restored-notice { padding: 1px; }",
+      ".kn-dock .kn-chat .kn-restored-notice { padding: 2px; }",
+      ".kn-chat .kn-restored-notice { padding: 3px }",
+    ].join("\n");
+    expect(declarations(lastBlockOf(fixture, ".kn-chat .kn-restored-notice")).get("padding")).toBe("3px");
     const chatPadding = declarations(lastBlockOf(chatCss, ".kn-chat .kn-restored-notice")).get("padding");
     expect(chatPadding).toBeDefined();
-    expect(declarations(blockOf(css, ".kn-inv-history-transcript .kn-restored-notice")).get("padding")).toBe(chatPadding);
+    expect(declarations(lastBlockOf(css, ".kn-inv-history-transcript .kn-restored-notice")).get("padding")).toBe(chatPadding);
     // The p override's declarations — the specificity argument is
     // structural in the selector itself.
-    const override = declarations(blockOf(css, ".kn-inv-history-transcript .kn-restored-notice p"));
+    const override = declarations(lastBlockOf(css, ".kn-inv-history-transcript .kn-restored-notice p"));
     expect(override.get("margin")).toBe("1em 0");
     expect(override.get("white-space")).toBe("normal");
     expect(override.get("word-break")).toBe("normal");
