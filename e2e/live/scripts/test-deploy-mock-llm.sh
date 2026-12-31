@@ -254,6 +254,9 @@ for sel_name, sel in by.items():
             # RCA argument block would shadow that synthesis.
             assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
             assert "arguments" not in sel["tool_call"], sel_name
+            assert "next_tool_call" not in sel, (
+                sel_name, "a chained call would alter the planner-owned conversation the companion exists to serve"
+            )
             assert "force_text" not in sel, (
                 sel_name, "force_text breaks the discovery turns (run 46420471770): the companion is the discovery-turn selector"
             )
@@ -269,11 +272,12 @@ assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
 # #520: the companion pairing loop. Two distinct failure modes, each
 # pinned by its own assertion: a MISSING or renamed companion leaves the
-# # workflow-selection conversation unserved (the #514 regression) —
-# caught by the companion-presence guard below (a bare by[] subscript
-# would raise an unnamed KeyError); a DRIFTED UUID or action_type still
-# serves but submits the wrong workflow — caught by the field-equality
-# asserts against the RCA sibling.
+# workflow-selection conversation unserved (the #514 regression) —
+# caught by the companion-presence guard below (the count and census
+# asserts above also trip; the guard adds the explanatory failure); a
+# DRIFTED UUID or action_type still serves but submits the wrong
+# workflow — caught by the field-equality asserts against the RCA
+# sibling.
 for rca_name, pattern, uuid in (
     ("console_e2e_signal_statefulset", "kubestatefulsetreplicasmismatch", "aaaaaaaa-0000-0000-0000-000000000003"),
     ("console_e2e_signal_memory", "containermemoryexhaustionpredicted", "aaaaaaaa-0000-0000-0000-000000000001"),
