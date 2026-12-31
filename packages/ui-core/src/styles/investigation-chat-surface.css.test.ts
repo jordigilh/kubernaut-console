@@ -91,29 +91,47 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
       expect(rules.length, selector).toBeGreaterThan(0);
       return rules.at(-1)!;
     };
+    // Per-property cascade resolution: a later rule only overrides the
+    // properties it declares, so the winner for a property is the LAST
+    // rule DECLARING it (not merely the last matching rule). Media-query
+    // context is deliberately ignored — the walker treats nested blocks
+    // as unconditional participants, which is today's shape for both
+    // sheets; a themed override would need the walker widened.
+    const lastDeclaring = (source: string, selector: string, property: string): string | undefined => {
+      for (const rule of rulesOf(source, selector).reverse()) {
+        if (rule.has(property)) return rule.get(property);
+      }
+      return undefined;
+    };
     // Self-tests — the walker's semantics, not just the extractor's:
     // comment-hidden blocks are invisible; a GROUPED selector containing
     // the sought one participates (browser semantics); a longer compound
-    // selector ENDING in the same text does not; a later block WINS.
+    // selector ENDING in the same text does not; per-property resolution
+    // ignores a later rule that does not declare the property.
     const fixture = [
       "/* .kn-chat .kn-restored-notice { padding: 1px; } (commented) */",
       ".kn-chat .kn-restored-notice { padding: 1px; }",
       ".kn-dock .kn-chat .kn-restored-notice { padding: 2px; }",
       ".kn-chat .kn-restored-notice, .other { padding: 3px }",
+      ".kn-chat .kn-restored-notice { margin-top: 0 }",
     ].join("\n");
-    expect(lastRuleOf(fixture, ".kn-chat .kn-restored-notice").get("padding")).toBe("3px");
-    expect(rulesOf(fixture, ".kn-chat .kn-restored-notice").length).toBe(2); // rules 2 and 4 — the compound-tail rule is not one of them
+    expect(rulesOf(fixture, ".kn-chat .kn-restored-notice").length).toBe(3); // the exact matches — the compound-tail rule is not one of them
+    expect(lastDeclaring(fixture, ".kn-chat .kn-restored-notice", "padding")).toBe("3px"); // the later margin-only rule cannot undefine it
     // Extractor self-tests: adjacent duplicates resolve to the LAST value;
     // a trailing declaration without its semicolon still parses.
     expect(lastRuleOf("a { padding: 0.5rem 1rem; padding: 9px; }", "a").get("padding")).toBe("9px");
-    const chatPadding = lastRuleOf(chatCss, ".kn-chat .kn-restored-notice").get("padding");
+    // The premise the p override rests on: the chat surface styles NOTHING
+    // inside the note's body — no rule targets the note's p under .kn-chat
+    // (the UA defaults are the contract, so the pane's override restores
+    // exactly them).
+    expect(rulesOf(chatCss, ".kn-chat .kn-restored-notice p")).toHaveLength(0);
+    const chatPadding = lastDeclaring(chatCss, ".kn-chat .kn-restored-notice", "padding");
     expect(chatPadding).toBeDefined();
-    expect(lastRuleOf(css, ".kn-inv-history-transcript .kn-restored-notice").get("padding")).toBe(chatPadding);
+    expect(lastDeclaring(css, ".kn-inv-history-transcript .kn-restored-notice", "padding")).toBe(chatPadding);
     // The p override's declarations — the specificity argument is
     // structural in the selector itself.
-    const override = lastRuleOf(css, ".kn-inv-history-transcript .kn-restored-notice p");
-    expect(override.get("margin")).toBe("1em 0");
-    expect(override.get("white-space")).toBe("normal");
-    expect(override.get("word-break")).toBe("normal");
+    expect(lastDeclaring(css, ".kn-inv-history-transcript .kn-restored-notice p", "margin")).toBe("1em 0");
+    expect(lastDeclaring(css, ".kn-inv-history-transcript .kn-restored-notice p", "white-space")).toBe("normal");
+    expect(lastDeclaring(css, ".kn-inv-history-transcript .kn-restored-notice p", "word-break")).toBe("normal");
   });
 });

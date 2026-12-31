@@ -528,8 +528,8 @@ function rekeyStoreAfterRotation(
     /** Round 8 (review 943ce0f0): the MOUNT SEEDS of the gap state — the
      * automatic rotation's dirty-tracking pair (a ref still equal to its
      * seed carries the predecessor drawer's persisted value; a deliberate
-     * set/clear passes the ref), mirroring the same-conversation saves'
-     * rule. */
+     * set/clear — or a read-side projection loss at mount (#510) — passes
+     * the ref), mirroring the same-conversation saves' rule. */
     historyIncompleteSeedRef: { current: boolean };
     cappedGapFloorSeedRef: { current: string | null };
     /** Syncs the marker ref AND state after the successor save's trim signal — the rotation's plain-function context has no setter access. */
