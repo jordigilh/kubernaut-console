@@ -11,6 +11,7 @@ import {
   waitForNoActionButton,
   pollUntilPresent,
   revealDecisionControlsOnPanel,
+  WORKFLOW_CARDS_TIMEOUT_MS,
 } from "./helpers";
 
 /**
@@ -125,12 +126,12 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
     expect(
       await pollUntilPresent(
         page.getByTestId(/^workflow-card-/).first(),
-        5_000,
+        WORKFLOW_CARDS_TIMEOUT_MS,
         () => revealDecisionControlsOnPanel(page),
       ),
       "no workflow options should render without a real decision from a real investigation",
     ).toBe(false);
-    await expect(page.locator("body")).toBeVisible();
+    expect(await page.locator("body").count()).toBeGreaterThan(0);
     // Point-in-time, per the lane's probe idiom: toBeVisible/not.toBeVisible
     // auto-retry and can hang on the churny live surface.
     expect(

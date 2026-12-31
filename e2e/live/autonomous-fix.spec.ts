@@ -13,6 +13,7 @@ import {
   fixtureNamespace,
   pollUntilPresent,
   revealDecisionControlsOnPanel,
+  WORKFLOW_CARDS_TIMEOUT_MS,
   assertStatefulSetPvcFailureWasRemediated,
   getRemediationRequestForTarget,
   hasInvestigationSessionForRR,
@@ -121,14 +122,14 @@ async function runAutonomousFix(page: Page): Promise<void> {
     expect(
       await pollUntilPresent(
         page.getByTestId(/^workflow-card-/).first(),
-        3_000,
+        WORKFLOW_CARDS_TIMEOUT_MS,
         () => revealDecisionControlsOnPanel(page),
       ),
       "a workflow-selection card rendered for a kubernaut_remediate-triggered fix — the backend " +
         "appears to have routed this to the interactive full_remediation path instead of the " +
         "autonomous one, or the console rendered a stray card from an unrelated session.",
     ).toBe(false);
-    await expect(page.locator("body")).toBeVisible();
+    expect(await page.locator("body").count()).toBeGreaterThan(0);
     // Point-in-time, per the lane's probe idiom: toBeVisible/not.toBeVisible
     // auto-retry and can hang on the churny live surface.
     expect(
