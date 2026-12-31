@@ -1616,9 +1616,10 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     expect(await screen.findByText(/Recorded progress incomplete/)).toBeVisible();
     expect(screen.getByText(/Some earlier progress in this conversation is not shown/)).toBeVisible(); // the pane variant states the static-transcript fact
     // Markup↔CSS link: the rendered note carries the class the stylesheet's
-    // scoped parity rules key on (the pane cells otherwise assert text only,
-    // and a ResyncNote class rename would silently orphan the CSS pins).
-    expect(document.querySelector(".kn-inv-history-transcript .kn-restored-notice")).not.toBeNull();
+    // scoped parity rule keys on, OUTSIDE the scroll region (a standing
+    // note — the pane cells otherwise assert text only, and a ResyncNote
+    // class rename would silently orphan the CSS pins).
+    expect(document.querySelector(".kn-inv-terminal-history > .kn-restored-notice")).not.toBeNull();
   });
 
   it("the note follows the CROSS-PARTITION ranked winner, never the also-ran: a newer marker-less drawer beats an older marked one (AU-2/AU-3/CC6.1)", async () => {

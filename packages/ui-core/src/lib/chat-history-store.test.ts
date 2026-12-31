@@ -4232,6 +4232,34 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(restored!.messages.some((m) => m.id === "rc-both-anchor")).toBe(true);
   });
 
+  it("UT-CONSOLE-510-008: an excess ABOVE one runs BOTH sweeps — a keyed victim plus keyless drops still marks; keyless-only excess never does", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Cap+2 with TWO keyed pairs: excess=2 — the keyed-first sweep drops
+    // the OLDEST pair, then (the newer pair is the exempt anchor) the
+    // keyless sweep drops one more. A detector keyed to "the one evicted
+    // message was keyed" (every prior cell evicts exactly one) fails here.
+    const keyedOldest = message({ id: "rc2-oldest", timestamp: 1, serverMessageId: "mid-rc2-oldest", serverTime: "2026-12-21T09:00:00Z" });
+    const keyedAnchor = message({ id: "rc2-anchor", timestamp: 2, serverMessageId: "mid-rc2-anchor", serverTime: "2026-12-21T11:00:00Z" });
+    const keyless = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => message({ id: `rc2-k-${i}`, timestamp: 10 + i }));
+    seedLegacySnapshot([keyedOldest, keyedAnchor, ...keyless]);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true); // the keyed loss among a MULTI-drop trim
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages.some((m) => m.id === "rc2-oldest")).toBe(false);
+    // The mirror: cap+2 with only the ANCHOR keyed — excess=2 drops
+    // keyless messages alone through both sweeps; no marker (004's
+    // anchor exemption generalized past excess=1).
+    const keyedAnchorOnly = message({ id: "rc2-a1", timestamp: 1, serverMessageId: "mid-rc2-a1", serverTime: "2026-12-21T09:00:00Z" });
+    const keyless2 = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES + 1 }, (_, i) => message({ id: `rc2-ak-${i}`, timestamp: 10 + i }));
+    seedLegacySnapshot([keyedAnchorOnly, ...keyless2]);
+    const anchorOnly = store.load();
+    expect(anchorOnly).not.toBeNull();
+    expect(anchorOnly!.historyIncomplete).toBeUndefined();
+    expect(anchorOnly!.messages.some((m) => m.id === "rc2-a1")).toBe(true);
+    expect(anchorOnly!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
   it("UT-CONSOLE-510-007: an EXACTLY-at-cap snapshot restores untrimmed and unmarked — the observable at-cap behavior", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
     // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed: the projection's `>`

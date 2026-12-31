@@ -380,22 +380,15 @@
   word-break: break-word;
 }
 
-/* #510 (D7): the shared ResyncNote's padding, scoped under this surface's
- * transcript region — the chat root's own rule (.kn-chat
+/* #510 (D7): the shared ResyncNote's padding, scoped under the read-only
+ * history view — the chat root's own rule (.kn-chat
  * .kn-restored-notice in kubernaut-chat.css) never matches here, so the
- * pane carries its own copy of the identical padding. The p override
- * restores the UA defaults the chat surface's note body gets: the
- * transcript's own p rule (margin 0, pre-wrap, break-word) would
- * otherwise capture the note's body — .kn-approval-denied-card has no
- * rule of its own anywhere, so nothing else stands between them. */
-.kn-inv-history-transcript .kn-restored-notice {
+ * pane carries its own copy of the identical padding. The note renders
+ * OUTSIDE the transcript's scroll region (a standing note, like the chat
+ * surface's own stack), so the transcript's p rules never reach it and
+ * its body keeps the same UA defaults the chat surface gets. */
+.kn-inv-terminal-history > .kn-restored-notice {
   padding: 0.5rem 1rem;
-}
-
-.kn-inv-history-transcript .kn-restored-notice p {
-  margin: 1em 0;
-  white-space: normal;
-  word-break: normal;
 }
 
 .kn-inv-history-composer {

@@ -75,7 +75,10 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
       const declarations = (block: string): Map<string, string> => {
         const map = new Map<string, string>();
         for (const declaration of block.split(";")) {
-          const parsed = declaration.match(/^\s*([a-z-]+)\s*:\s*(\S.*?)\s*$/);
+          // Whitespace-normalize first: a value wrapped across lines is
+          // still one value.
+          const normalized = declaration.replace(/\s+/g, " ");
+          const parsed = normalized.match(/^\s*([a-z-]+)\s*:\s*(\S.*?)\s*$/);
           if (parsed) map.set(parsed[1], parsed[2].toLowerCase());
         }
         return map;
@@ -130,20 +133,20 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     // Extractor self-tests: adjacent duplicates resolve to the LAST value;
     // a trailing declaration without its semicolon still parses.
     expect(lastRuleOf("a { padding: 0.5rem 1rem; padding: 9px }", "a").get("padding")).toBe("9px");
-    // The premise the p override rests on: the note body is styled by
-    // NOTHING in either stylesheet — no rule targets the note's p under
-    // .kn-chat, and the card class has no rule of its own anywhere.
+    // The premise the standing note rests on: the note body is styled by
+    // NOTHING in either stylesheet — the note renders outside the
+    // transcript's scroll region, and the card class has no rule of its
+    // own anywhere (a bare-p rule under the view would reach both the
+    // note and the chat surface's UA-default contract; none exists —
+    // receipted as the exact-selector limitation of this walker).
     expect(rulesOf(chatCss, ".kn-chat .kn-restored-notice p")).toHaveLength(0);
     for (const sheet of [chatCss, css]) {
       expect(sheet.replace(/\/\*[\s\S]*?\*\//g, "")).not.toContain("kn-approval-denied-card");
+      expect(rulesOf(sheet, ".kn-inv-terminal-history p")).toHaveLength(0);
+      expect(rulesOf(sheet, ".kn-chat p")).toHaveLength(0);
     }
     const chatPadding = lastDeclaring(chatCss, ".kn-chat .kn-restored-notice", "padding");
     expect(chatPadding).toBeDefined();
-    expect(lastDeclaring(css, ".kn-inv-history-transcript .kn-restored-notice", "padding")).toBe(chatPadding);
-    // The p override's declarations — the specificity argument is
-    // structural in the selector itself.
-    expect(lastDeclaring(css, ".kn-inv-history-transcript .kn-restored-notice p", "margin")).toBe("1em 0");
-    expect(lastDeclaring(css, ".kn-inv-history-transcript .kn-restored-notice p", "white-space")).toBe("normal");
-    expect(lastDeclaring(css, ".kn-inv-history-transcript .kn-restored-notice p", "word-break")).toBe("normal");
+    expect(lastDeclaring(css, ".kn-inv-terminal-history > .kn-restored-notice", "padding")).toBe(chatPadding);
   });
 });
