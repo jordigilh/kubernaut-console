@@ -272,22 +272,24 @@ assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
 # #520: the companion pairing loop. Two distinct failure modes, each
 # pinned by its own assertion: a MISSING or renamed companion leaves the
-# workflow-selection conversation unserved (the #514 regression) —
-# caught by the companion-presence guard below (the count and census
-# asserts above also trip; the guard adds the explanatory failure); a
-# DRIFTED UUID or action_type still serves but submits the wrong
-# workflow — caught by the field-equality asserts against the RCA
-# sibling.
+# workflow-selection conversation unserved — caught by the presence
+# guard, which is derived from every emitted rca-phase signal selector
+# (plus the selector-count assert above); a DRIFTED UUID or action_type
+# still serves but submits the wrong workflow — caught by the
+# field-equality asserts against the RCA sibling.
+for sel_name, sel in by.items():
+    if sel.get("phase") == "rca" and "signal_patterns" in sel:
+        assert sel_name + "_wf_select" in by, (
+            f"{sel_name}: missing its {sel_name}_wf_select companion — the "
+            "workflow-selection conversation falls back to the default "
+            "registry (the #520 defect this split exists to fix)"
+        )
 for rca_name, pattern, uuid in (
     ("console_e2e_signal_statefulset", "kubestatefulsetreplicasmismatch", "aaaaaaaa-0000-0000-0000-000000000003"),
     ("console_e2e_signal_memory", "containermemoryexhaustionpredicted", "aaaaaaaa-0000-0000-0000-000000000001"),
     ("console_e2e_signal_crashloop", "kubepodcrashlooping", "aaaaaaaa-0000-0000-0000-000000000002"),
 ):
     companion_name = rca_name + "_wf_select"
-    assert companion_name in by, (
-        f"{rca_name}: missing its {companion_name} companion — the "
-        "workflow-selection conversation is unserved (the #514 regression)"
-    )
     rca_sel = by[rca_name]
     wf = by[companion_name]
     assert wf["phase"] == "workflow_discovery" and rca_sel["phase"] == "rca", (
