@@ -216,8 +216,8 @@ assert sig["signal_patterns"] == ["kubestatefulsetreplicasmismatch"]
 # gates caller+phase): signal_patterns alone match ANY request whose accumulated
 # conversation carries the signal name, so an unscoped selector steals KA's
 # interactive discovery requests and serves a phase-illegal submit_result (#514).
-# Every signal-driven selector is scoped to the autonomous RCA moment and every
-# keyword-driven selector af-gated — either losing its gate can steal KA requests.
+# Every signal-driven selector is phase-gated and every keyword-driven
+# selector af-gated — either losing its gate can steal KA requests.
 # #520 splits the signal-driven pair per phase: the rca block keeps the
 # phase-legal submit_result, and each signal gains a workflow_discovery
 # companion carrying the split name that phase advertises (#760) — without
@@ -254,6 +254,9 @@ for sel_name, sel in by.items():
             # RCA argument block would shadow that synthesis.
             assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
             assert "arguments" not in sel["tool_call"], sel_name
+            assert "force_text" not in sel, (
+                sel_name, "force_text breaks the discovery turns (run 46420471770): the companion is the discovery-turn selector"
+            )
             assert sel["workflow_id"] and sel["action_type"], sel_name
             assert sel["root_cause"] and sel["severity"] and sel["contributing_factors"], sel_name
         else:
@@ -266,27 +269,33 @@ assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
 # #520: the companion pairing loop. Two distinct failure modes, each
 # pinned by its own assertion: a MISSING or renamed companion leaves the
-# workflow-selection conversation unserved (the #514 regression) — caught
-# by the by[] lookup and the phase-pair assert; a DRIFTED UUID or
-# action_type still serves but submits the wrong workflow — caught by the
-# field-equality asserts against the RCA sibling.
+# # workflow-selection conversation unserved (the #514 regression) —
+# caught by the companion-presence guard below (a bare by[] subscript
+# would raise an unnamed KeyError); a DRIFTED UUID or action_type still
+# serves but submits the wrong workflow — caught by the field-equality
+# asserts against the RCA sibling.
 for rca_name, pattern, uuid in (
     ("console_e2e_signal_statefulset", "kubestatefulsetreplicasmismatch", "aaaaaaaa-0000-0000-0000-000000000003"),
     ("console_e2e_signal_memory", "containermemoryexhaustionpredicted", "aaaaaaaa-0000-0000-0000-000000000001"),
     ("console_e2e_signal_crashloop", "kubepodcrashlooping", "aaaaaaaa-0000-0000-0000-000000000002"),
 ):
-    rca = by[rca_name]
-    wf = by[rca_name + "_wf_select"]
-    assert wf["phase"] == "workflow_discovery" and rca["phase"] == "rca", (
+    companion_name = rca_name + "_wf_select"
+    assert companion_name in by, (
+        f"{rca_name}: missing its {companion_name} companion — the "
+        "workflow-selection conversation is unserved (the #514 regression)"
+    )
+    rca_sel = by[rca_name]
+    wf = by[companion_name]
+    assert wf["phase"] == "workflow_discovery" and rca_sel["phase"] == "rca", (
         rca_name, "the pair must split the signal across the rca and workflow_discovery phases"
     )
     assert wf["match_last_only"] is False, wf["name"]
-    assert wf["signal_patterns"] == [pattern] == rca["signal_patterns"], wf["name"]
-    assert wf["workflow_id"] == uuid == rca["workflow_id"], (
+    assert wf["signal_patterns"] == [pattern] == rca_sel["signal_patterns"], wf["name"]
+    assert wf["workflow_id"] == uuid == rca_sel["workflow_id"], (
         wf["name"], "the companion must share its signal's registered catalog workflow"
     )
     for field in ("action_type", "severity", "root_cause", "contributing_factors"):
-        assert wf[field] == rca[field], (wf["name"], field)
+        assert wf[field] == rca_sel[field], (wf["name"], field)
 assert sig["tool_call"]["name"] == "submit_result", "signal selectors must propose the RCA-phase tool or the trusted phase policy rejects them (~75s retry cycles)"
 assert sig["root_cause"] and sig["severity"] and sig["contributing_factors"], "kubernaut#2732 selector RCA fields must be set (analysisJSON rebuilds the final submit from them)"
 ap = by["console_e2e_approval"]
