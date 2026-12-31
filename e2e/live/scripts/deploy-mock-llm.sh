@@ -357,8 +357,9 @@ emit_signal_selector() {
           # shape the live lane never sends), the configured call IS
           # served, and buildToolArguments then synthesizes the complete
           # analysisJSON payload from the typed fields BECAUSE the args are
-          # nil (response/openai.go:185-186) — copied-in arguments would
-          # shadow that synthesis.
+          # nil (kubernaut@5208c1e28dda,
+          # test/services/mock-llm/response/openai.go, buildToolArguments)
+          # — copied-in arguments would shadow that synthesis.
           name: "submit_result_with_workflow"
 YAML
 }

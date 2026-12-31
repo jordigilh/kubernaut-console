@@ -237,21 +237,26 @@ for sel_name, sel in by.items():
     if "signal_patterns" in sel:
         assert sel["caller"] == "ka", sel_name
         assert "keywords" not in sel, sel_name
-        if sel["phase"] == "workflow_discovery":
+        # A signal-driven selector without a phase gate steals KA requests
+        # (the #514 regression) — name it instead of raising a bare KeyError.
+        phase = sel.get("phase")
+        assert phase in ("rca", "workflow_discovery"), (
+            f"{sel_name}: signal-driven selector lost its phase gate (the #514 regression); got {phase!r}"
+        )
+        if phase == "workflow_discovery":
             # #520: the workflow-selection companion must carry the split
             # name that phase advertises, plus the planner inputs
             # (list_workflows queries by action_type; the rebuilt submit
             # needs the workflow_id). No arguments is load-bearing: with a
             # nil args map the mock synthesizes the complete analysisJSON
             # payload from the typed fields on split-only requests
-            # (buildToolArguments, response/openai.go:185-186); a copied-in
+            # (kubernaut@5208c1e28dda, buildToolArguments); a copied-in
             # RCA argument block would shadow that synthesis.
             assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
             assert "arguments" not in sel["tool_call"], sel_name
             assert sel["workflow_id"] and sel["action_type"], sel_name
             assert sel["root_cause"] and sel["severity"] and sel["contributing_factors"], sel_name
         else:
-            assert sel["phase"] == "rca", sel_name
             assert sel["tool_call"]["name"] == "submit_result", sel_name
     if "keywords" in sel:
         assert sel["caller"] == "af", sel_name
@@ -259,13 +264,12 @@ for sel_name, sel in by.items():
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
 assert mem["action_type"] == "IncreaseMemoryLimits" and mem["tool_call"]["name"] == "submit_result", mem
-# #520: each workflow_discovery companion must mirror its signal's RCA
-# sibling — same pattern, catalog workflow, action_type and typed RCA —
-# and split exactly on phase + tool name. A companion drifting to another
-# fixture's UUID or action_type (or a duplicated rca block) would pass
-# every structural check above, leave the workflow-selection conversation
-# unserved — the #514 regression this change exists to prevent — and
-# submit the wrong workflow on the one that does serve.
+# #520: the companion pairing loop. Two distinct failure modes, each
+# pinned by its own assertion: a MISSING or renamed companion leaves the
+# workflow-selection conversation unserved (the #514 regression) — caught
+# by the by[] lookup and the phase-pair assert; a DRIFTED UUID or
+# action_type still serves but submits the wrong workflow — caught by the
+# field-equality asserts against the RCA sibling.
 for rca_name, pattern, uuid in (
     ("console_e2e_signal_statefulset", "kubestatefulsetreplicasmismatch", "aaaaaaaa-0000-0000-0000-000000000003"),
     ("console_e2e_signal_memory", "containermemoryexhaustionpredicted", "aaaaaaaa-0000-0000-0000-000000000001"),
