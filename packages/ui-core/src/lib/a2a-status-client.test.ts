@@ -541,10 +541,14 @@ describe("subscribeRRStatus", () => {
     const onTerminal = vi.fn();
     const onPhaseChange = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      createSSEResponse([sseFrame({
-        jsonrpc: "2.0", method: "status/update",
-        params: { rr_id: "rr-1", phase: "Analyzing", timestamp: "t1", final: { bad: 1 }, metadata: {} },
-      })])
+      createSSEResponse([
+        sseFrame({
+          jsonrpc: "2.0", method: "status/update",
+          params: { rr_id: "rr-1", phase: "Analyzing", timestamp: "t1", final: { bad: 1 }, metadata: {} },
+        }),
+        // Authorizes the ending (the EOF-recovery contract).
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
+      ])
     );
 
     const onError = vi.fn();
@@ -1050,16 +1054,21 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
   it("UT-CONSOLE-STATUS-051: a status/update with phase:\"\" is skipped and the stream continues", async () => {
     const phases: string[] = [];
     const onError = vi.fn();
+    const onClosing = vi.fn();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       createSSEResponse([
         sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "", timestamp: "t1", final: false, metadata: {} } }),
         sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Analyzing", timestamp: "t2", final: false, metadata: {} } }),
+        // Authorizes the ending: an accepted non-reconnectable close (the
+        // EOF-recovery contract retries an UNRESOLVED ending instead).
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reason: "done", reconnect: false } }),
       ])
     );
 
-    await subscribeRRStatus("rr-1", { onPhaseChange: (p) => phases.push(p), onError, maxRetries: 0 });
+    await subscribeRRStatus("rr-1", { onPhaseChange: (p) => phases.push(p), onClosing, onError, maxRetries: 0 });
 
     expect(phases).toEqual(["Analyzing"]);
+    expect(onClosing).toHaveBeenCalledWith("done");
     expect(onError).not.toHaveBeenCalled();
   });
 
@@ -1183,6 +1192,68 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onError).not.toHaveBeenCalled();
     // Continuation proof: the stream kept reading past the foreign frame.
     expect(onClosing).toHaveBeenCalledWith("done");
+  });
+
+  // EOF-recovery (CodeRabbit PR review): a refused malformed frame must
+  // not turn the stream's clean EOF into successful completion — the
+  // attempt retries within the existing budget WITHOUT trusting the
+  // refused frame (no onClosing, no terminal from it); after the budget,
+  // the honest connection-lost error surfaces.
+  it("UT-CONSOLE-STATUS-062: EOF after a refused malformed closing frame retries within the budget", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        createSSEResponse([
+          sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: {} } }),
+          // reconnect:true but a malformed reason — refused; the server
+          // then closes the stream cleanly (EOF).
+          sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reconnect: true, reason: 42 } }),
+        ])
+      )
+      .mockResolvedValueOnce(
+        createSSEResponse([
+          sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Completed", timestamp: "t2", final: true, metadata: {} } }),
+        ])
+      );
+    const onPhaseChange = vi.fn();
+    const onTerminal = vi.fn();
+    const onClosing = vi.fn();
+    const onError = vi.fn();
+
+    const promise = subscribeRRStatus("rr-1", { onPhaseChange, onTerminal, onClosing, onError, maxRetries: 1 });
+    await vi.advanceTimersByTimeAsync(4000);
+    await promise;
+
+    // The EOF after the refused frame was retried; the second attempt's
+    // terminal Completed resolved the subscription.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onPhaseChange).toHaveBeenCalledWith("Executing", {});
+    expect(onTerminal).toHaveBeenCalledWith("Completed");
+    // The refused frame was never trusted: no onClosing from it.
+    expect(onClosing).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  // EOF-recovery budget arm: when every attempt ends as an unresolved
+  // skip + EOF, the honest connection-lost error surfaces (never a
+  // silent success).
+  it("UT-CONSOLE-STATUS-063: unresolved skip + EOF exhausts the budget and surfaces the error", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      createSSEResponse([
+        sseFrame({ jsonrpc: "2.0", method: "status/update", params: { rr_id: "rr-1", phase: "Executing", timestamp: "t1", final: false, metadata: {} } }),
+        sseFrame({ jsonrpc: "2.0", method: "status/closing", params: { reconnect: true, reason: 42 } }),
+      ])
+    );
+    const onPhaseChange = vi.fn();
+    const onError = vi.fn();
+
+    const promise = subscribeRRStatus("rr-1", { onPhaseChange, onError, maxRetries: 1 });
+    await vi.advanceTimersByTimeAsync(8000);
+    await promise;
+
+    expect(onPhaseChange).toHaveBeenCalledWith("Executing", {});
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("retries") }));
   });
 
   // Absent-or-null params abstention: `params: null` is the

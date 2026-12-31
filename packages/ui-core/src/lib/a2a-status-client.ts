@@ -156,6 +156,14 @@ async function attemptSubscription(
   }
   if (incarnation && isValidBackendIncarnation(incarnation)) options.onBackendIncarnation?.(incarnation);
   if (!(options.isCurrent?.() ?? true)) return "stale";
+  // A recognized frame this attempt REFUSED to act on (narrowing skip,
+  // empty phase, foreign rr_id). A clean EOF afterwards must not read as
+  // successful completion — nothing authorized ending the stream — so the
+  // attempt retries within the existing budget WITHOUT trusting the
+  // refused frame. An accepted closing frame or a terminal update
+  // authorizes the ending and is tracked separately below.
+  let sawUnresolvedSkip = false;
+  let authorizedEnd = false;
   const streamResult = await readSSEStream(
     response.body!,
     (parsed) => {
@@ -188,9 +196,11 @@ async function attemptSubscription(
         const params = asStatusClosingParams(parsed.params);
         if (!params) {
           console.warn("[a2a] status/closing frame failed contract narrowing; skipped", parsed.params);
+          sawUnresolvedSkip = true;
           return "continue";
         }
         options.onClosing?.(params.reason);
+        authorizedEnd = true;
         if (params.reconnect) return "retryable";
         return "complete";
       }
@@ -214,17 +224,22 @@ async function attemptSubscription(
         const params = asStatusUpdateParams(parsed.params);
         if (!params) {
           console.warn("[a2a] status/update frame failed contract narrowing; skipped", parsed.params);
+          sawUnresolvedSkip = true;
           return "continue";
         }
         // Ordering pin: the empty-phase skip runs BEFORE the
         // final/terminal check — phase:"" with final:true is contradictory
         // server output and is skipped whole.
-        if (params.phase.length === 0) return "continue";
+        if (params.phase.length === 0) {
+          sawUnresolvedSkip = true;
+          return "continue";
+        }
         // The OAS calls rr_id "The subscribed RemediationRequest id" — a
         // well-formed frame for a DIFFERENT RR is skipped, never applied
         // to this subscription.
         if (params.rr_id !== rrId) {
           console.warn("[a2a] status/update frame carries a foreign rr_id; skipped", params.rr_id);
+          sawUnresolvedSkip = true;
           return "continue";
         }
         const phase = params.phase as RRPhase;
@@ -233,6 +248,7 @@ async function attemptSubscription(
 
         if (params.final || TERMINAL_PHASES.has(phase)) {
           options.onTerminal?.(phase);
+          authorizedEnd = true;
           return "terminal";
         }
       }
@@ -242,6 +258,14 @@ async function attemptSubscription(
     { signal: options.signal, idleTimeoutMs: options.idleTimeoutMs ?? STATUS_STREAM_IDLE_TIMEOUT_MS, maxBufferBytes: options.maxBufferBytes },
   );
 
+  // EOF-recovery: a clean EOF is successful completion ONLY when no
+  // recognized frame was refused mid-stream — an unresolved skip means
+  // nothing authorized ending the subscription, so the attempt retries
+  // within the budget (the refused frame is never trusted: its
+  // reconnect/terminal do not participate). Ordinary EOF (no refused
+  // frames) still completes; an accepted closing frame or terminal update
+  // authorized the ending and completes/terminates as before.
+  if (streamResult === "complete" && sawUnresolvedSkip && !authorizedEnd) return "retryable";
   return streamResult as StreamResult;
 }
 
