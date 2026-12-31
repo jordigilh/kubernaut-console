@@ -236,7 +236,7 @@ export async function waitForPhaseLabel(
  * page closed), so a present-but-never-resolved element converges instead of
  * misclassifying.
  */
-async function pollUntilPresent(
+export async function pollUntilPresent(
   locator: import("@playwright/test").Locator,
   timeout: number,
   onIterate?: () => Promise<void>,

@@ -11,6 +11,7 @@ import {
   statefulsetPvcFailureTarget,
   statefulsetPvcFailureFixMessage,
   fixtureNamespace,
+  pollUntilPresent,
   revealDecisionControlsOnPanel,
   assertStatefulSetPvcFailureWasRemediated,
   getRemediationRequestForTarget,
@@ -113,27 +114,18 @@ async function runAutonomousFix(page: Page): Promise<void> {
     // genuinely fail (not swallow) if a workflow card renders, since that
     // would mean the backend incorrectly treated this as an interactive
     // session.
-    // Decision controls render only on the investigation panel, and the
-    // detached popover suppresses them behind its "Open panel →" CTA. The
-    // reveal runs on every poll of the window: a misrouted interactive
-    // decision can arrive AFTER the first check (this flow waits only on
-    // the phase label, not on investigation_summary), and a single
-    // point-in-time reveal before the window would let a wrongly-rendered
-    // card hide behind an unopened popover for the rest of it.
-    const noCard = page.getByTestId(/^workflow-card-/).first();
-    const noCardDeadline = Date.now() + 3_000;
-    let noCardCount = 0;
-    while (noCardCount === 0 && Date.now() < noCardDeadline) {
-      await revealDecisionControlsOnPanel(page);
-      noCardCount = await noCard.count();
-      if (noCardCount === 0) await page.waitForTimeout(500);
-    }
+    // The reveal runs on every poll so a card cannot hide behind the
+    // detached popover during the window.
     expect(
-      noCardCount,
+      await pollUntilPresent(
+        page.getByTestId(/^workflow-card-/).first(),
+        3_000,
+        () => revealDecisionControlsOnPanel(page),
+      ),
       "a workflow-selection card rendered for a kubernaut_remediate-triggered fix — the backend " +
         "appears to have routed this to the interactive full_remediation path instead of the " +
         "autonomous one, or the console rendered a stray card from an unrelated session.",
-    ).toBe(0);
+    ).toBe(false);
   });
 
   await test.step("approval gate — sensitive StatefulSet always requires it, regardless of confidence", async () => {

@@ -9,6 +9,7 @@ import {
   fixtureNamespace,
   startPeriodicScreenshots,
   waitForNoActionButton,
+  pollUntilPresent,
   revealDecisionControlsOnPanel,
 } from "./helpers";
 
@@ -117,23 +118,19 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
       page.locator(".kn-phase-label"),
       "PhaseIndicator only renders once an investigation is engaged — it must stay unmounted here",
     ).not.toBeVisible();
-    // Decision controls render only on the investigation panel, and the
-    // detached popover suppresses them behind its "Open panel →" CTA. The
-    // reveal runs on every poll of the window so a wrongly-rendered card
-    // cannot hide behind an unopened popover while the assertion watches.
-    const noWorkflowCard = page.getByTestId(/^workflow-card-/).first();
-    const noWorkflowDeadline = Date.now() + 5_000;
-    let noWorkflowCount = 0;
-    while (noWorkflowCount === 0 && Date.now() < noWorkflowDeadline) {
-      await revealDecisionControlsOnPanel(page);
-      noWorkflowCount = await noWorkflowCard.count();
-      if (noWorkflowCount === 0) await page.waitForTimeout(500);
-    }
+    // The reveal runs on every poll so a card cannot hide behind the
+    // detached popover during the window.
     expect(
-      noWorkflowCount,
+      await pollUntilPresent(
+        page.getByTestId(/^workflow-card-/).first(),
+        5_000,
+        () => revealDecisionControlsOnPanel(page),
+      ),
       "no workflow options should render without a real decision from a real investigation",
-    ).toBe(0);
+    ).toBe(false);
   });
+
+  test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {
   test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {
     // Real investigation + dismiss + a second full NO_ESCALATION_WATCH_MS
     // window must scale with the configured provider budget.
