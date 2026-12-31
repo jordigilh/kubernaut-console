@@ -46,8 +46,7 @@ describe("buildStatusSubscribeRequest", () => {
     expect(req.id).toBeDefined();
     // The builder is typed against the generated
     // StatusSubscribeRequest (compile-truth rides tsc -b); the toEqual
-    // pins the ratified envelope bytes AND rejects extra members (folded
-    // (strict shape, no extra members).
+    // pins the ratified envelope bytes AND rejects extra members.
     expect(req).toEqual({
       jsonrpc: "2.0",
       id: expect.any(String),
@@ -548,13 +547,14 @@ describe("subscribeRRStatus", () => {
       })])
     );
 
-    await subscribeRRStatus("rr-1", { onPhaseChange, onError: vi.fn(), onTerminal, maxRetries: 0 });
+    const onError = vi.fn();
+    await subscribeRRStatus("rr-1", { onPhaseChange, onError, onTerminal, maxRetries: 0 });
 
     // final is a REQUIRED member; a wrong-typed value fails the whole
-    // envelope — nothing dispatches, nothing
-    // forges a terminal.
+    // envelope — nothing dispatches, nothing forges a terminal, no error.
     expect(onPhaseChange).not.toHaveBeenCalled();
     expect(onTerminal).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it("UT-CONSOLE-STATUS-497-005: a non-object metadata payload (string or array) abstains to the empty record", async () => {
