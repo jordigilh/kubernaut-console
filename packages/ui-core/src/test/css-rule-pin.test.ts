@@ -1,5 +1,5 @@
 /**
- * #510: the css-rule-pin.ts walker's own self-tests — the false-pass
+ * The css-rule-pin.ts walker's own self-tests — the false-pass
  * shapes the review rounds found, pinned HERE so every consuming contract
  * test inherits a parser that provably has these semantics.
  */

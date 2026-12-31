@@ -1043,16 +1043,16 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     expect(successorFinal.historyIncomplete).toBe(true); // the peer's marker survived
   });
 
-  // ─── #510: the read-side keyed-loss marker through the hook's seed. ──
+  // ─── the read-side keyed-loss marker through the hook's seed. ──
 
   /** The cells' shared raw-snapshot read-back (JSON parse of the drawer bytes). */
   const readRaw = (storage: MemoryStorage, key: string): Record<string, unknown> =>
     JSON.parse(String(storage.getItem(key))) as Record<string, unknown>;
 
-  /** Seeds the legacy-loss shape the #510 hook cells share (the message
+  /** Seeds the legacy-loss shape the hook's marker cells share (the message
    * array comes from test/chat-history-fixtures.ts — one definition with
    * the store cells): a cap+1 raw snapshot (save() can never write one —
-   * #493 pre-trims) whose read-side trim buries the oldest pair, so the
+   * save() pre-trims) whose read-side trim buries the oldest pair, so the
    * projection marks the restored view (UT-CONSOLE-510-001's seam).
    * AU-2/AU-3: the trimmed window must never render as complete history. */
   async function seedLegacyLossSnapshot(prefix: string) {

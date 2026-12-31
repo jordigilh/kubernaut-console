@@ -63,7 +63,7 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     // the css-token-pin.ts precedent): a rule matches only when the
     // sought selector is one of its comma-separated selectors exactly,
     // and the winner for a property is the LAST matching rule DECLARING
-    // it. The walker's receipted limitations (exact-selector only,
+    // it. The walker's stated limitations (exact-selector only,
     // at-rule blocks unconditional) are stated in the module.
     const chatPadding = cssLastDeclaring(chatCss, ".kn-chat .kn-restored-notice", "padding");
     expect(chatPadding).toBeDefined();

@@ -1,7 +1,7 @@
 import { CHAT_HISTORY_MAX_MESSAGES } from "../lib/chat-history-store";
 
 /**
- * #510: the over-cap keyed-loss fixture shared by the store contract cells
+ * The over-cap keyed-loss fixture shared by the store contract cells
  * (chat-history-store.test.ts) and the hook cells (useChat.rotation.test.ts)
  * — one definition of the shape both suites pin, so the trim-victim
  * arithmetic cannot drift between them (the same consolidation precedent

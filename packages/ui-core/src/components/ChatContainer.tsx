@@ -24,7 +24,7 @@ import {
   type ChatHistoryScope,
   type RestoredChatHistory,
 } from "../lib/chat-history-store";
-// #402 (D7) + #510 (D7): the shared honest-note surface lives in the LEAF
+// The shared honest-note surface lives in the LEAF
 // ResyncNote module so the console layer (the read-only investigations
 // pane's HistoryIncompleteNote) shares it without importing the presenter.
 import { HistoryIncompleteNote, ResyncNote } from "./ResyncNote";
@@ -482,8 +482,8 @@ function useChatOwner(session: PageChatSession, history?: ChatOwnerHistory) {
       // unchanged value is OMITTED (the store's carry preserves a PEER
       // tab's persisted marker/checkpoint for the same drawer — a
       // pagehide flush passing explicit false/null would clear it); a
-      // deliberate set/clear, or a read-side projection loss at mount
-      // (#510), changed the ref from its seed and passes explicitly. The
+      // deliberate set/clear, or a read-side projection loss at mount,
+      // changed the ref from its seed and passes explicitly. The
       // store-atomic trim persist is unaffected (it overrides inside
       // save()).
       historyIncomplete: historyIncompleteRef.current !== historyIncompleteSeedRef.current ? historyIncompleteRef.current : undefined,

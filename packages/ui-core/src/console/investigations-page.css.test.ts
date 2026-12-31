@@ -77,7 +77,7 @@ describe("investigations family composition (#354)", () => {
     // property present in BOTH blocks, and compare the LAST declared value
     // (the CSS cascade's winner) — the earlier whole-value regex let a
     // declaration missing from both blocks read as "" == "", and a
-    // duplicated declaration hide its later value. #510: the extractor is
+    // duplicated declaration hide its later value. The extractor is
     // the SHARED test/css-rule-pin.ts (self-tested in its own file) — the
     // css-token-pin.ts precedent; the drifted local copy is retired.
     const REQUIRED = ["display", "font-size", "font-weight", "letter-spacing", "text-transform", "padding", "border-radius", "background", "color", "border"] as const;

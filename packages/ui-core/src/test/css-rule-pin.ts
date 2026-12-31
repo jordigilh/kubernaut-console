@@ -1,5 +1,5 @@
 /**
- * #510: a shared, self-tested CSS rule walker for the source-level CSS
+ * A shared, self-tested CSS rule walker for the source-level CSS
  * contract tests (the css-token-pin.ts precedent — one parser, many test
  * files; the pre-consolidation copies had already drifted). Self-tested in
  * css-rule-pin.test.ts against the false-pass shapes the review rounds

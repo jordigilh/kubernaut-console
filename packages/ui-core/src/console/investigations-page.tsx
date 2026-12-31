@@ -909,7 +909,7 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
         <p className="kn-inv-history-note" role="status">Browser storage is unavailable: the saved chat history for this case cannot be read right now.</p>
       )}
       {state.status === "restored" && state.historyIncomplete && (
-        // #510 (AU-2/AU-3): the restored view's honesty marker — the shared
+        // The restored view's honesty marker (AU-2/AU-3) — the shared
         // HistoryIncompleteNote (pane variant: a static transcript omits
         // content; it does not re-walk recorded progress); set by a
         // save-time or read-time keyed eviction, or a resync gap. Rendered

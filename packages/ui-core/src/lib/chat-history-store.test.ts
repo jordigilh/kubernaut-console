@@ -4076,17 +4076,17 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
   });
 
-  // ─── #510: the READ-side count-cap trims (legacy/foreign/tampered
+  // ─── the READ-side count-cap trims (legacy/foreign/tampered
   // snapshots only — save() pre-trims, so the only honest construction is a
   // raw seeded snapshot; AU-2/AU-3: the restored view never claims
   // completeness it lost; CC6.1: the incomplete note is the honest
   // rendering). ──
 
   /** Seeds a legacy oversized snapshot straight into storage — the shape
-   * save() can never write (#493 pre-trims), so every #510 cell reaches the
+   * save() can never write (it pre-trims), so every cell here reaches the
    * read-side trim through the same raw-bytes path a legacy/foreign/tampered
    * store would present. The bridge stamp rides along whenever the shape
-   * carries keyed messages (the #402 cross-check rejects keyed-but-
+   * carries keyed messages (the stamping cross-check rejects keyed-but-
    * unstamped as tampered). */
   const seedLegacySnapshot = (messages: ChatMessage[], extra: Record<string, unknown> = {}) => {
     storage.setItem(keys.snapshot, JSON.stringify({
@@ -4107,7 +4107,7 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     // Cap+1 messages with TWO complete pairs (ascending serverTime): the
     // keyed-first sweep drops the OLDEST pair — keyed content buried below
     // the surviving floor anchor, rendered until now as complete history
-    // (the AU-2/AU-3 gap #493 closed at the save side).
+    // (the AU-2/AU-3 gap the save side already closes).
     seedLegacySnapshot(overCapKeyedLossMessages("rc"));
     const restored = store.load();
     expect(restored).not.toBeNull();
@@ -4177,7 +4177,7 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
   });
 
   it("UT-CONSOLE-510-005: readChatHistoryDrawer projects the keyed-loss marker — the shared fixture and predicate make both restore paths mark identically", () => {
-    // The #389 non-destructive reader shares projectStoredSnapshot; the
+    // The non-destructive reader shares projectStoredSnapshot; the
     // marker must not diverge between load() and the reader (the discovery
     // restore path routes through this reader, not load()).
     seedLegacySnapshot(overCapKeyedLossMessages("rc-r"));

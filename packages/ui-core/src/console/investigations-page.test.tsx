@@ -1558,7 +1558,7 @@ describe("UT-CONSOLE-389-03: the read-only terminal chat history view (plan §3.
     }));
   };
 
-  /** The terminal-workspace render the #510 pane cells share. */
+  /** The terminal-workspace render the pane's marker cells share. */
   const renderTerminalHistory = (surface = surfaceValue("ready")) => render(
     <ChatSurfaceContext.Provider value={surface}>
       <InvestigationChatHostProvider presenter={chatContainerPresenter} mountedRouteSessionId="rr-1">

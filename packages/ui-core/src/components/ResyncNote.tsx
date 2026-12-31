@@ -1,5 +1,5 @@
-/** #402 (D7): one resync honest note — the shared surface for the
- * unavailable/failed, truncated, recorded AND the pre-#402
+/** One resync honest note — the shared surface for the
+ * unavailable/failed, truncated, recorded AND the earlier
  * history-storage-degraded, draft-restored and peer-kept notices (gate
  * rounds: those hand-rolled the identical DOM and were folded in). The
  * .kn-chat .kn-restored-notice CSS rule is the chat surface's single
@@ -8,7 +8,7 @@
  * investigation-chat-surface.css, pinned to parity by contract test).
  * role=status, announced text per WCAG 1.3.1/4.1.2; the composer
  * stays usable in every state.
- * #510: a LEAF module (no presenter imports) so the console layer renders
+ * A LEAF module (no presenter imports) so the console layer renders
  * the same note without importing ChatContainer — the presenter seam stays
  * intact (the host never imports the presenter). */
 export function ResyncNote({ title, text }: { title: string; text: string }) {
@@ -22,7 +22,7 @@ export function ResyncNote({ title, text }: { title: string; text: string }) {
   );
 }
 
-/** #510 (D7): the incomplete-history standing note — ONE component for
+/** The incomplete-history standing note — ONE component for
  * BOTH renderers (the chat owner's resync note stack and the read-only
  * investigations pane) so the markup and title cannot drift between the
  * surfaces; the body is VARIANT-scoped because the surfaces state

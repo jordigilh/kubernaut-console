@@ -380,7 +380,7 @@
   word-break: break-word;
 }
 
-/* #510 (D7): the shared ResyncNote's padding, scoped under the read-only
+/* The shared ResyncNote's padding, scoped under the read-only
  * history view — the chat root's own rule (.kn-chat
  * .kn-restored-notice in kubernaut-chat.css) never matches here, so the
  * pane carries its own copy of the identical padding. The note renders

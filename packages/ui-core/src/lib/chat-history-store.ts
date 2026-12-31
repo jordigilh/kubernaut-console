@@ -335,7 +335,7 @@ export interface RestoredChatHistory {
    */
   historyIncomplete?: true;
   /**
-   * #510 (D6): the STORED marker at load time — the pre-OR value the
+   * The STORED marker at load time — the pre-OR value the
    * projection read from the snapshot's own bytes. The hook's dirty-omit
    * seed uses this instead of a second storage read: the seed is then
    * race-free by construction (a peer write between load and mount cannot
@@ -517,7 +517,7 @@ function floorAnchorIndex<T extends Pick<ChatMessage, "serverMessageId" | "serve
 /**
  * The COMPLETE-pair count of a message window — one shared counter for the
  * save-side count-trim detection, the byte-trim loop's eviction accounting,
- * and the read-side projection's keyed-loss detection (#510; all three
+ * and the read-side projection's keyed-loss detection (all three
  * count the same predicate).
  */
 function completePairCount<T extends Pick<ChatMessage, "serverMessageId" | "serverTime">>(messages: T[]): number {
@@ -525,7 +525,7 @@ function completePairCount<T extends Pick<ChatMessage, "serverMessageId" | "serv
 }
 
 /**
- * #493/#510: true when a count-cap trim evicted a COMPLETE bridge pair —
+ * True when a count-cap trim evicted a COMPLETE bridge pair —
  * the ONE shared keyed-loss predicate for the save-side trim (store-atomic
  * marker persist) and the read-side projection (restored-view marker), so
  * the two detections cannot drift apart.
@@ -1690,8 +1690,8 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
   let capTrimKeyedLoss = false;
   if (restoredMessages.length > CHAT_HISTORY_MAX_MESSAGES) {
     // Reachable only on legacy/foreign/tampered snapshots — save() never
-    // writes over the cap. #510: a keyed drop here is the same permanent
-    // burial the save-side count trim marks (#493) — pair-count the trim
+    // writes over the cap. A keyed drop here is the same permanent
+    // burial the save-side count trim marks — pair-count the trim
     // and OR the loss into the projected marker below.
     const countTrimmed = trimToCountCap(restoredMessages);
     // The over-cap guard above makes the trim's `<= cap` early return
@@ -1714,7 +1714,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
   const abandonmentCancelledRrIds = Array.isArray(cancelledWire)
     ? cancelledWire.filter((id): id is string => typeof id === "string")
     : [];
-  // #510: the pre-OR stored marker, computed once — the projected marker's
+  // The pre-OR stored marker, computed once — the projected marker's
   // first arm and the hook's race-free seed (storedHistoryIncomplete) share
   // it.
   const storedMarker = snapshot.historyIncomplete === true;
@@ -1737,7 +1737,7 @@ function projectStoredSnapshot(snapshot: StoredSnapshot): RestoredChatHistory | 
     stitchingProvenance: stampingCrossCheckHolds(snapshot.stitchingProvenance, projected) ? snapshot.stitchingProvenance : undefined,
     // Presentation-only — a wrong-typed stored value drops the field
     // rather than rejecting the snapshot (unlike the stitching stamp, it
-    // decides no mode). #510: ORs the read-side count-trim keyed loss
+    // decides no mode). ORs the read-side count-trim keyed loss
     // (capTrimKeyedLoss above) with the stored marker — the restored view
     // never claims completeness the trim removed. The pre-OR stored value
     // rides alongside for the hook's race-free seed (D6).
