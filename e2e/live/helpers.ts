@@ -617,11 +617,15 @@ export async function clickExecuteWorkflow(page: Page, expectedWorkflowName: str
   }
 
   if (timedOutWaitingForCard) {
-    await revealDecisionControlsOnPanel(page);
-    // A short budget, not an instant probe: the reveal's navigation and the
-    // panel's decision-surface mount are asynchronous, so the hatch node may
-    // not exist at the instant the click resolves.
-    const noActionVisible = await pollUntilPresent(noMatchingWorkflowsEscapeHatch, 5_000);
+    // A short budget with the reveal on every poll, matching the file's
+    // other decision-surface probes: the panel's decision-surface mount is
+    // asynchronous, and a re-mounted popover under SSE churn would otherwise
+    // keep the hatch suppressed for the whole window.
+    const noActionVisible = await pollUntilPresent(
+      noMatchingWorkflowsEscapeHatch,
+      5_000,
+      () => revealDecisionControlsOnPanel(page),
+    );
     if (noActionVisible) {
       throw new Error(
         `Investigation concluded no_matching_workflows, but the documented expectation for this fixture ` +
