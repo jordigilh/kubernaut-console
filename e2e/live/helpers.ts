@@ -314,8 +314,9 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * alone never confirms denial.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
-  if (!(await pollUntilPresent(page.getByTestId("approval-ref-marker"), timeout, () => revealDecisionControlsOnPanel(page))))
-    return false;
+  const marker = page.getByTestId("approval-ref-marker");
+  const reveal = () => revealDecisionControlsOnPanel(page);
+  if (!(await pollUntilPresent(marker, timeout, reveal))) return false;
   // Point-in-time check at marker convergence (the doc's "absent once the
   // marker has converged"): count() on the SAME enabled-Approve locator the
   // caller's re-probe polls — role selectors exclude hidden elements and
@@ -609,6 +610,7 @@ export async function clickExecuteWorkflow(page: Page, expectedWorkflowName: str
   }
 
   if (timedOutWaitingForCard) {
+    await revealDecisionControlsOnPanel(page);
     const noActionVisible = await noMatchingWorkflowsEscapeHatch.isVisible().catch(() => false);
     if (noActionVisible) {
       throw new Error(

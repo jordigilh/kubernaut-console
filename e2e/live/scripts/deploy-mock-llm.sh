@@ -685,7 +685,7 @@ kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" apply -f "$manifest" >/dev/
 # scenario set from memory. Restart unconditionally so the mounted config
 # is always the one this script just rendered.
 kubectl_with_timeout --kubeconfig "$KUBECONFIG_PATH" \
-  rollout restart deployment/mock-llm -n "$NAMESPACE" >/dev/null
+  rollout restart deployment/mock-llm -n "$NAMESPACE" >/dev/null || exit 1
 
 echo "==> Waiting for mock-llm readiness"
 # `rollout status`, NOT `wait --for=condition=Available`: during a rolling

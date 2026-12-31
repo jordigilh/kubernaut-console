@@ -119,7 +119,8 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
       "PhaseIndicator only renders once an investigation is engaged — it must stay unmounted here",
     ).not.toBeVisible();
     // The reveal runs on every poll so a card cannot hide behind the
-    // detached popover during the window.
+    // detached popover during the window. The liveness witness separates a
+    // genuine absence from pollUntilPresent's abstention on a dead page.
     expect(
       await pollUntilPresent(
         page.getByTestId(/^workflow-card-/).first(),
@@ -128,6 +129,7 @@ test.describe("Consent gate — unsolicited investigation regressions", () => {
       ),
       "no workflow options should render without a real decision from a real investigation",
     ).toBe(false);
+    await expect(page.locator("body")).toBeVisible();
   });
 
   test("same session, second unrelated read-only query after a completed investigation does not auto-investigate (regression: kubernaut#1912)", async ({ page }) => {

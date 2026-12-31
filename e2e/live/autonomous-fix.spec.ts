@@ -115,7 +115,8 @@ async function runAutonomousFix(page: Page): Promise<void> {
     // would mean the backend incorrectly treated this as an interactive
     // session.
     // The reveal runs on every poll so a card cannot hide behind the
-    // detached popover during the window.
+    // detached popover during the window. The liveness witness separates a
+    // genuine absence from pollUntilPresent's abstention on a dead page.
     expect(
       await pollUntilPresent(
         page.getByTestId(/^workflow-card-/).first(),
@@ -126,6 +127,7 @@ async function runAutonomousFix(page: Page): Promise<void> {
         "appears to have routed this to the interactive full_remediation path instead of the " +
         "autonomous one, or the console rendered a stray card from an unrelated session.",
     ).toBe(false);
+    await expect(page.locator("body")).toBeVisible();
   });
 
   await test.step("approval gate — sensitive StatefulSet always requires it, regardless of confidence", async () => {
