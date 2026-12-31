@@ -509,9 +509,115 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
+  prefetch-kubernaut-base-images:
+    name: Prefetch Kubernaut base images
+    # #527: pull the pinned base images once per run so the build matrix
+    # consumes them from this artifact (docker load) instead of every job
+    # re-pulling from the Red Hat registries inside its build retry loop
+    # (6 of the 7 flakes the issue traces are base-image pulls).
+    needs: resolve-pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Kubernaut source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: jordigilh/kubernaut
+          ref: ${{ needs.resolve-pins.outputs.kubernaut_sha }}
+          path: kubernaut
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Pull pinned base images
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Derive the base references from the same pinned SHA the matrix
+          # builds: dependabot re-pins these digests weekly, so a hardcoded
+          # list here would silently desync and drop the protection. The sed
+          # arms capture ARG BUILDER_IMAGE/BASE_IMAGE defaults plus literal
+          # FROM lines (with optional --platform=); `scratch` and stage-alias
+          # FROMs like ${BUILDER_IMAGE} (already covered by the ARG arms) are
+          # dropped. Every surviving candidate must then be a digest-pinned
+          # registry reference — anything else (a quoted ARG default, a
+          # host-less FROM like golang:1.26@sha256:…) fails loudly instead
+          # of silently reverting that base to an in-build registry pull.
+          mapfile -t candidates < <(
+            for dockerfile in aianalysis apifrontend authwebhook data-storage \
+              effectivenessmonitor-controller fleetmetadatacache gateway \
+              kubernautagent notification-controller \
+              remediationorchestrator-controller signalprocessing-controller \
+              workflowexecution-controller db-migrate; do
+              sed -n \
+                -e 's/^ARG BUILDER_IMAGE=\([^[:space:]]\+\).*/\1/p' \
+                -e 's/^ARG BASE_IMAGE=\([^[:space:]]\+\).*/\1/p' \
+                -e 's/^FROM \(--platform=[^[:space:]]\+ \)\?\([^[:space:]]\+\).*/\2/p' \
+                "kubernaut/docker/${dockerfile}.Dockerfile"
+            done | grep -vFx 'scratch' | grep -v "\${" || true
+          )
+          if (( ${#candidates[@]} == 0 )); then
+            echo "::error::no base-image references extracted from the kubernaut Dockerfiles" >&2
+            exit 1
+          fi
+          refs=()
+          for candidate in "${candidates[@]}"; do
+            if [[ "${candidate}" =~ ^[a-z0-9.-]+(:[0-9]+)?/.+@sha256:[0-9a-f]{64}$ ]]; then
+              refs+=("${candidate}")
+            else
+              echo "::error::base image '${candidate}' is not a digest-pinned registry reference; refusing to silently drop its prefetch" >&2
+              exit 1
+            fi
+          done
+          mapfile -t refs < <(printf '%s\n' "${refs[@]}" | sort -u)
+
+          mkdir -p artifact
+          entries=()
+          for ref in "${refs[@]}"; do
+            # Same 3x/20s soak the build loop uses (#527 rec 1), moved to
+            # the cheap operation so a registry flake no longer burns a
+            # full build attempt.
+            attempt=0
+            until docker pull --platform linux/amd64 "${ref}"; do
+              attempt=$((attempt + 1))
+              if (( attempt >= 3 )); then
+                echo "::error::docker pull for ${ref} failed after ${attempt} attempts" >&2
+                exit 1
+              fi
+              echo "docker pull for ${ref} failed (attempt ${attempt}); retrying in 20s"
+              sleep 20
+            done
+            # Save by the pulled reference; load restores the content by
+            # image ID and does NOT re-register the digest reference
+            # (probed on dockerd 27 in dind: inspect-by-digest-ref fails
+            # post-load) — but `docker build --pull=false` resolves
+            # FROM tag@digest against the content store, which the probe
+            # confirmed builds green. The matrix guard therefore checks
+            # the image ID recorded here.
+            archive="$(printf '%s' "${ref}" | tr '/:@' '_').tar.gz"
+            docker save "${ref}" | gzip -1 > "artifact/${archive}"
+            image_id="$(docker image inspect "${ref}" --format '{{.Id}}')"
+            entries+=("$(jq -nc --arg reference "${ref}" --arg image_id "${image_id}" --arg archive "${archive}" \
+              '{reference:$reference,imageID:$image_id,archive:$archive}')")
+          done
+          printf '%s\n' "${entries[@]}" | jq -s '{kind:"kubernaut-base-images",images:.}' > artifact/base-images.json
+
+      - name: Upload base image artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # Deliberately NOT matching the live-e2e-* pattern: the provenance
+          # job downloads that pattern wholesale, and build inputs are not
+          # deployed artifacts (#527 plan §4.3).
+          name: kubernaut-base-images-${{ github.run_id }}
+          path: artifact
+          if-no-files-found: error
+          retention-days: 2
+
   build-kubernaut-images:
     name: Build Kubernaut image (${{ matrix.service }})
-    needs: resolve-pins
+    needs:
+      - resolve-pins
+      - prefetch-kubernaut-base-images
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -554,6 +660,29 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Download pre-pulled base images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: kubernaut-base-images-${{ github.run_id }}
+          path: base-images
+
+      - name: Load pre-pulled base images
+        # #527: with the bases loaded locally, the --pull=false builds below
+        # never touch the Red Hat registries for their FROM stages.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Materialize the entries first: a process-substitution feed would
+          # run zero iterations and exit 0 if jq failed, silently building
+          # with no bases loaded. The assignment fails hard under errexit.
+          entries="$(jq -c '.images[]' base-images/base-images.json)"
+          while IFS= read -r entry; do
+            archive="$(printf '%s' "${entry}" | jq -er '.archive')"
+            image_id="$(printf '%s' "${entry}" | jq -er '.imageID')"
+            docker load --input "base-images/${archive}"
+            docker image inspect "${image_id}" > /dev/null
+          done <<< "${entries}"
+
       - name: Build service image
         shell: bash
         env:
@@ -573,6 +702,8 @@ jobs:
           # retrying every non-zero exit, since the flake classes are
           # indistinguishable from the log tail alone; the artifact
           # verification below still proves the archive's integrity.
+          # #527: base images are preloaded above, so the network classes
+          # this loop soaks are the builder-stage dnf/module fetches.
           attempt=0
           until docker build --pull=false --platform linux/amd64 \
             --build-arg GOFLAGS=-cover \

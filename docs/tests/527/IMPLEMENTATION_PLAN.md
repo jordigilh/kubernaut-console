@@ -1,0 +1,142 @@
+# #527: cut e2e-live build retry burn — pre-pull the pinned Kubernaut base images once per run
+
+Slice: stop the 13-job "Build Kubernaut image" matrix from each re-pulling the
+pinned base images from Red Hat registries inside its (expensive) 3× build
+retry loop. The retry loop itself is kept exactly as is — it remains the soak
+for the Go-module-proxy class (issue #527 recommendation 1).
+
+Out of scope (owner-gated): recommendation 3, vendoring / hermetic builds.
+
+## 1. Preflight receipts (origin/main @ 63f94958)
+
+- `.github/workflows/e2e-live.yml` `build-kubernaut-images` (lines 512–615):
+  13-service matrix, fresh `ubuntu-latest` runners, default docker driver,
+  `--pull=false`, no layer/registry cache, no buildx `cache-from`; 3× retry
+  with fixed 20s delay (lines 576–589) covers every non-zero exit.
+- Base references actually pulled per matrix job (kubernaut main HEAD, pinned
+  by digest, dependabot re-resolves weekly):
+  - 11 service Dockerfiles — `ARG BUILDER_IMAGE=registry.access.redhat.com/ubi10/go-toolset:1.26@sha256:ad1d5e19…`,
+    `ARG BASE_IMAGE=registry.access.redhat.com/ubi10/ubi-minimal:latest@sha256:b217fa65…`.
+  - `apifrontend.Dockerfile` + `db-migrate.Dockerfile` — literal
+    `ubi10/go-toolset:10.3@sha256:11d57ab8…` and
+    `ubi10/ubi-minimal:latest@sha256:370f1ad9…`.
+  - 4 distinct references total; every matrix job builds the default
+    (`development`) target, so it pulls its builder AND runtime base.
+- Evidence class (kubernaut#2828 verdict): 6 of 7 observed failures are
+  base-image pulls (5× truncated `registry.access.redhat.com` blobs in one
+  7-second window, 1× registry 401); 1 is proxy.golang.org. None implicate
+  kubernaut code.
+
+## 2. Option selection (receipted per the staged decline-first order)
+
+**Chosen — recommendation 2, pre-pull arm:** a `prefetch-kubernaut-base-images`
+job runs once per run, resolves the base references from the checked-out
+pinned kubernaut SHA, pulls each with its own 3×/20s retry, and ships them as
+a run artifact; each matrix job `docker load`s them before building. Because
+the builds already pass `--pull=false`, a locally present base is used as-is —
+the build retry loop stops being the thing that absorbs registry flakes.
+
+- **Why derive refs from the pinned SHA instead of hardcoding digests:**
+  dependabot re-pins these digests weekly; a hardcoded list would silently
+  desync (protection lost, not the build broken). Derivation keeps one source
+  of truth (the same Dockerfiles the matrix builds).
+- **Why not per-job pre-pull:** each of 13 jobs would still hit the Red Hat
+  CDN — the correlated-CDN incident class (5 jobs failing in one window)
+  fans out 26 pulls per run instead of 4.
+- **Why not buildx + GHA cache-from (recommendation 2's other arm):** it does
+  not help the observed within-run failure mode — matrix jobs run in parallel
+  and race the first cache export; cross-run caching adds the 10 GB GHA cache
+  pressure of 13 services' go-mod layers and changes build semantics
+  (docker → buildx) for no within-run benefit on this evidence. Declined for
+  this slice; revisit only if prefetch proves insufficient.
+- **Failure-semantics trade-off (accepted):** the matrix gains
+  `needs: prefetch-kubernaut-base-images`, so a prefetch failure fails the run
+  early instead of letting 13 jobs burn independently. The prefetch has the
+  same per-ref 3×/20s soak, and the observed failure class is correlated, not
+  independent — under it the 13 "independent" jobs fail together anyway
+  (receipt: the 7-second window in the #527 evidence). Fail-fast here is
+  cheaper, not less resilient.
+- **Artifact-transfer cost (accepted):** ~2 GB compressed (`docker save |
+  gzip -1`) uploaded once, downloaded by 13 jobs (~10–30 s each on
+  GH-hosted runners). This replaces 26 registry pulls from a CDN that
+  demonstrably truncates under load.
+
+## 3. Scope boundary
+
+- Touched: `build-kubernaut-images` (new prefetch dependency + load step) and
+  one new job. Nothing else in the workflow changes.
+- Untouched on purpose (receipt: the #527 evidence names only the
+  Kubernaut-service matrix): `build-console-image`, `build-operator-artifacts`,
+  `build-support-images` (must-gather/mock-llm), `resolve-auxiliary-images`.
+- Known residual, inherent to kubernaut's Dockerfiles (not ours to change):
+  all 13 builder stages run `dnf update -y`, which still hits the Red Hat CDN
+  inside builds; the 3× build retry remains its soak, unchanged.
+
+## 4. Design
+
+1. New job `prefetch-kubernaut-base-images` (`needs: resolve-pins`,
+   `timeout-minutes: 20`):
+   - Checkout kubernaut at `needs.resolve-pins.outputs.kubernaut_sha`
+     (same pinned action SHA as the matrix checkouts).
+   - Extract the unique base references from the 13 matrix Dockerfiles:
+     `ARG BUILDER_IMAGE=…` / `ARG BASE_IMAGE=…` defaults plus literal
+     `FROM` lines, skipping `FROM scratch` and stage-alias FROMs
+     (`FROM … AS name` with a non-image first token). Fail loudly if the
+     extraction yields zero refs.
+   - For each ref: `docker pull` with the same 3×/20s retry shape as the
+     build loop (the "correct soak" moves to the cheap operation), then
+     `docker save | gzip -1` to `artifact/`.   - Write `base-images.json` manifest
+     `{kind:"kubernaut-base-images", images:[{reference, imageID, archive}]}`
+     into the artifact and upload as `kubernaut-base-images-<run_id>` (2-day
+     retention). The name deliberately avoids the `live-e2e-*` prefix:
+     `publish-provenance` and `live-kind-e2e` download that pattern
+     wholesale, and build inputs are not deployed artifacts.
+2. `build-kubernaut-images`:
+   - Add the prefetch job to `needs:`.
+   - New step after the kubernaut checkout: download the
+     `kubernaut-base-images-*` artifact, `docker load` each tar, and
+     `docker image inspect` each manifest **image ID** as a presence guard
+   (probed on dockerd 27 in dind: `docker load` restores content but not
+   the digest reference, so the digest ref is not inspectable post-load —
+   the image ID is the guardable handle; a missing base would otherwise
+   surface only as an opaque build failure). The entries are materialized
+   before the loop so a jq failure fails the step instead of silently
+   skipping the load.
+   - The build step and its 3× retry are untouched.
+3. `publish-provenance` untouched: the base-image artifact is a build input,
+   not a deployed artifact, so it is not added to the provenance manifest
+   (that manifest enumerates images the live lane deploys; bases never load
+   into the Kind cluster).
+
+## 5. Gates
+
+- `actionlint` (with its shellcheck pass) on the changed workflow — clean;
+  no Go/TS delta exists (console source untouched — only the workflow and
+  this doc changed), so the eslint/tsc baselines hold by absence of a delta.
+- Empirical probes (all run at implementation HEAD):
+  - Reference extraction: the exact sed/grep pipeline from the prefetch step
+    run against kubernaut main HEAD Dockerfiles yields exactly the 4 expected
+    digest-pinned refs — no `scratch`, no unresolved `${BUILDER_IMAGE}`,
+    db-migrate's `--platform=$BUILDPLATFORM` literal captured.
+  - Save/load/build chain, probed on real dockerd 27 (docker-in-dind; the
+    lane's runner runtime, not podman): `pull --platform` → `save | gzip -1`
+    (369 MB for go-toolset) → `rmi` → `load` → image-ID guard →
+    `docker build --pull=false` FROM `tag@digest` — **build exits 0**.
+    Finding that shaped the design: `docker load` restores content but does
+    NOT re-register the digest reference (inspect-by-digest-ref fails
+    post-load); the guard therefore checks the recorded image ID.
+    Counter-probe under podman confirmed the failure mode is real
+    (digest-ref inspect AND FROM tag@digest both fail post-load), so the
+    dockerd-verified image-ID guard is load-bearing.
+  - jq manifest assembly/consumption roundtrip validated locally.
+- Before/after reasoning receipts (§2) showing the flake exposure is reduced:
+  base-image registry pulls go from 26 per run (inside expensive build
+  attempts) to 4 per run (in a dedicated cheap-retry job); the build retry
+  loop's remaining exposure is the proxy.golang.org class it was kept for.
+- No UT cells: no repo helper changes (the lane has no JS/Go surface here);
+  a synthetic test for workflow YAML would violate the no-synthetic-coverage
+  rule.
+
+## 6. Ratification
+
+Owner ratifies on issue #527; this plan is the sequencing record only.
