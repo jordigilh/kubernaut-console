@@ -11,7 +11,7 @@ Status: plan of record, revision 6 (implementation phase; round-1 findings 1-7 a
 ## Post-implementation review receipts (rev 6)
 
 Fixed in the review-batch commit:
-- **Chat-stream phase-map sibling** (fresh-eyes F1, MED): `useChat.ts`'s `rr_update` `phaseMap` — the dual-channel sibling of `PHASE_MAP`, same CRD vocabulary — gained `Cancelling: "remediation"`; both maps carry a one-line receipt for the retained inert `Investigating` display key (chat-stream metadata literals still feed it).
+- **Chat-stream phase-map sibling** (fresh-eyes F1, MED): `useChat.ts`'s `rr_update` `phaseMap` — the dual-channel sibling of `PHASE_MAP`, same CRD vocabulary — gained `Cancelling: "remediation"`; both maps carry a one-line receipt for the retained inert `Investigating` display key (chat-stream metadata literals still feed it). *(Superseded at the ensemble exit: the 4/4-corroborated dead-entry finding removed the `Investigating` key from useChat's map — the `?? "investigation"` fallback is the contract there and pins it via the `SomeFuturePhase`/`Investigating` rows; ChatContainer's `PHASE_MAP` keeps the key, load-bearing with no fallback, pinned by `IT-CONSOLE-BANNER-015`.)*
 - **Update-lane guard-null cell** (fresh-eyes F9, LOW): `UT-CONSOLE-STATUS-055` pins that a `status/update` losing a required member (`final`/`timestamp`/`rr_id`) is skipped, never dispatched — the delta vs the pre-#509 truthiness path.
 - **Guard comment scope** (fresh-eyes F3, LOW): the guard comment now states its params-only scope — the envelope's `jsonrpc`/`id` members are unchecked (method routing discriminates; a stray member has no consumer).
 - **docs/api.md `status/closing`** (fresh-eyes F7, LOW): example re-aligned to the only current emission (`token_expiry`, `reconnect: true`).
