@@ -76,26 +76,21 @@ describe("investigations family composition (#354)", () => {
     // CodeRabbit r5010064875: parse EXACT declaration names, require every
     // property present in BOTH blocks, and compare the LAST declared value
     // (the CSS cascade's winner) — the earlier whole-value regex let a
+    // CodeRabbit r5010064875: parse EXACT declaration names, require every
+    // property present in BOTH blocks, and compare the LAST declared value
+    // (the CSS cascade's winner) — the earlier whole-value regex let a
     // declaration missing from both blocks read as "" == "", and a
-    // duplicated declaration hide its later value. #510: the extractor
-    // lives in the SHARED test/css-rule-pin.ts (self-tested in its own
-    // file) — the css-token-pin.ts precedent; the local copy that had
-    // already drifted is retired.
-    const declarations = cssDeclarationsOf;
+    // duplicated declaration hide its later value. #510: the extractor is
+    // the SHARED test/css-rule-pin.ts (self-tested in its own file) — the
+    // css-token-pin.ts precedent; the drifted local copy is retired.
     const REQUIRED = ["display", "font-size", "font-weight", "letter-spacing", "text-transform", "padding", "border-radius", "background", "color", "border"] as const;
-    const inv = declarations(pillCore(fixtureInvestigations, ":is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase"));
-    const exec = declarations(pillCore(executionsSheet, ".kn-exec-phase"));
+    const inv = cssDeclarationsOf(pillCore(fixtureInvestigations, ":is(.kn-investigation-fixture, .kn-investigations-live) .kn-inv-phase"));
+    const exec = cssDeclarationsOf(pillCore(executionsSheet, ".kn-exec-phase"));
     for (const property of REQUIRED) {
       expect(inv.get(property), `.kn-inv-phase is missing ${property}`).toBeDefined();
       expect(exec.get(property), `.kn-exec-phase is missing ${property}`).toBeDefined();
     }
     expect(inv).toEqual(exec);
-    // The finding's two false-pass scenarios must fail the extractor:
-    // (a) a declaration missing from both blocks.
-    const noDisplay = declarations("display-x: none; font-weight: 700;");
-    expect(noDisplay.get("display")).toBeUndefined();
-    // (b) a duplicated declaration — the LAST value wins, not the first.
-    expect(declarations("font-size: 1rem; font-size: 2rem;").get("font-size")).toBe("2rem");
   });
 
   it("styles every mount hook the family's markup renders", () => {

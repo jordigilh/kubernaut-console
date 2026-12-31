@@ -11,15 +11,21 @@ describe("css-rule-pin (the shared CSS contract-test walker)", () => {
     "/* .kn-chat .kn-restored-notice { padding: 1px; } (commented) */",
     ".kn-chat .kn-restored-notice { padding: 1px; }",
     ".kn-dock .kn-chat .kn-restored-notice { padding: 2px; }",
+    ".kn-chat .kn-restored-notice .body { padding: 5px; }",
     ".kn-chat\n  .kn-restored-notice, .other { padding: 3px }",
     "@media (prefers-color-scheme: dark) { .kn-chat .kn-restored-notice { padding: 4px } }",
     ".kn-chat .kn-restored-notice { margin-top: 0 }",
+    ":is(.kn-chat, .kn-pane) .kn-restored-notice { margin-bottom: 1px }",
   ].join("\n");
 
-  it("matches exact comma-separated selectors only — grouped and multiline participate, a compound tail does not", () => {
+  it("matches exact comma-separated selectors only — grouped, multiline and :is() members participate; compound tails and suffixes do not", () => {
     // The exact matches: 1px, 3px (grouped, multiline), 4px (at-rule-nested),
-    // margin-only — NOT the .kn-dock compound-tail rule.
-    expect(cssRulesOf(fixture, ".kn-chat .kn-restored-notice").length).toBe(4);
+    // margin-only — NOT the .kn-dock compound-tail rule (2px), NOT the .body
+    // suffix rule (5px); the :is() form is a DIFFERENT selector string (its
+    // membership is pinned separately below).
+    expect(cssRulesOf(fixture, ".kn-chat .kn-restored-notice").map((rule) => rule.get("padding") ?? rule.get("margin-top")))
+      .toEqual(["1px", "3px", "4px", "0"]);
+    expect(cssRulesOf(fixture, ":is(.kn-chat, .kn-pane) .kn-restored-notice")).toHaveLength(1);
   });
 
   it("resolves per property: the LAST rule DECLARING it wins; a later rule without it does not participate", () => {
@@ -31,9 +37,15 @@ describe("css-rule-pin (the shared CSS contract-test walker)", () => {
     expect(cssLastDeclaring(fixture, ".kn-chat .kn-restored-notice", "margin-top")).toBe("0");
   });
 
-  it("extracts declarations robustly: adjacent duplicates last-win, no trailing semicolon, wrapped values", () => {
+  it("returns undefined for an absent rule or property — never a silent pass", () => {
+    expect(cssRulesOf(fixture, ".kn-dock .kn-restored-notice")).toHaveLength(0);
+    expect(cssLastDeclaring(fixture, ".kn-chat .kn-restored-notice", "color")).toBeUndefined();
+  });
+
+  it("extracts declarations robustly: adjacent duplicates last-win, no trailing semicolon, wrapped values, custom properties", () => {
     expect(cssDeclarationsOf("padding: 0.5rem 1rem; padding: 9px").get("padding")).toBe("9px");
     expect(cssDeclarationsOf("padding: 0.5rem 1rem").get("padding")).toBe("0.5rem 1rem");
     expect(cssDeclarationsOf("padding: 0.5rem\n  1rem").get("padding")).toBe("0.5rem 1rem");
+    expect(cssDeclarationsOf("--kn-cs-surface-2: #fff;").get("--kn-cs-surface-2")).toBe("#fff");
   });
 });

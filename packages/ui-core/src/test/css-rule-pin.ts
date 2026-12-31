@@ -4,14 +4,16 @@
  * files; the pre-consolidation copies had already drifted). Self-tested in
  * css-rule-pin.test.ts against the false-pass shapes the review rounds
  * found: comment-hidden blocks, grouped/multiline selectors, compound-tail
- * selectors, at-rule-nested blocks, adjacent duplicate declarations,
- * missing trailing semicolons, and wrapped declaration values.
+ * and suffix near-miss selectors, at-rule-nested blocks, adjacent
+ * duplicate declarations, missing trailing semicolons, wrapped declaration
+ * values, and the no-match outcome.
  *
- * Receipted limitations, stated where the claims are made: rules are
+ * Receipted limitations, stated here once for every consumer: rules are
  * matched on the EXACT comma-separated selector (compound ancestors with
  * their own specificity are not tracked); at-rule-nested blocks
  * participate UNCONDITIONALLY (media context is ignored — today's shape
- * in every consuming stylesheet; a themed override widens this walker).
+ * in every consuming stylesheet; a themed override widens this walker);
+ * `!important` is not modelled (no consuming sheet uses it).
  */
 export type CssDeclarations = Map<string, string>;
 
@@ -19,12 +21,34 @@ export function cssDeclarationsOf(block: string): CssDeclarations {
   const map = new Map<string, string>();
   for (const declaration of block.split(";")) {
     // Whitespace-normalize first: a value wrapped across lines is still
-    // one value.
+    // one value. The property pattern admits digits, underscores and
+    // custom properties (--kn-cs-surface-2).
     const normalized = declaration.replace(/\s+/g, " ");
-    const parsed = normalized.match(/^\s*([a-z-]+)\s*:\s*(\S.*?)\s*$/);
+    const parsed = normalized.match(/^\s*([-\w]+)\s*:\s*(\S.*?)\s*$/);
     if (parsed) map.set(parsed[1], parsed[2].toLowerCase());
   }
   return map;
+}
+
+/** Comma-splits a selector list WITHOUT breaking functional pseudo
+ * selectors — commas inside :is()/:where()/:not() parens belong to the
+ * inner selector, not the list. */
+function splitSelectorList(selectorText: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = "";
+  for (const c of selectorText) {
+    if (c === "(") depth += 1;
+    if (c === ")") depth = Math.max(0, depth - 1);
+    if (c === "," && depth === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += c;
+  }
+  parts.push(current);
+  return parts;
 }
 
 /** Every {...} rule (at-rule-nested included) whose selector list contains
@@ -34,7 +58,7 @@ export function cssRulesOf(source: string, selector: string): Array<CssDeclarati
   const normalize = (part: string) => part.replace(/\s+/g, " ").trim();
   const rules: Array<CssDeclarations> = [];
   for (const [, selectorText, body] of stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    if (selectorText.split(",").some((part) => normalize(part) === selector)) rules.push(cssDeclarationsOf(body));
+    if (splitSelectorList(selectorText).some((part) => normalize(part) === selector)) rules.push(cssDeclarationsOf(body));
   }
   return rules;
 }
@@ -48,3 +72,4 @@ export function cssLastDeclaring(source: string, selector: string, property: str
   }
   return undefined;
 }
+

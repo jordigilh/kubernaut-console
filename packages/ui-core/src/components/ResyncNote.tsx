@@ -4,8 +4,9 @@
  * rounds: those hand-rolled the identical DOM and were folded in). The
  * .kn-chat .kn-restored-notice CSS rule is the chat surface's single
  * padding source; the read-only investigations pane carries its own scoped
- * copy of that rule (investigation-chat-surface.css) under its transcript
- * region. role=status, announced text per WCAG 1.3.1/4.1.2; the composer
+ * copy of that rule (.kn-inv-terminal-history > .kn-restored-notice in
+ * investigation-chat-surface.css, pinned to parity by contract test).
+ * role=status, announced text per WCAG 1.3.1/4.1.2; the composer
  * stays usable in every state.
  * #510: a LEAF module (no presenter imports) so the console layer renders
  * the same note without importing ChatContainer — the presenter seam stays
