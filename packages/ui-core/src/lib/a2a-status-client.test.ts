@@ -1194,7 +1194,7 @@ describe("subscribeRRStatus residual lifecycle arms (#199)", () => {
     expect(onClosing).toHaveBeenCalledWith("done");
   });
 
-  // EOF-recovery (CodeRabbit PR review): a refused malformed frame must
+  // EOF-recovery: a refused malformed frame must
   // not turn the stream's clean EOF into successful completion — the
   // attempt retries within the existing budget WITHOUT trusting the
   // refused frame (no onClosing, no terminal from it); after the budget,
