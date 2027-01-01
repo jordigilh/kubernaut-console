@@ -350,19 +350,29 @@ export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promis
         return !(await loadMore.isDisabled().catch(() => true)); // ready when enabled
       }, { timeout: 60_000 })
       .toBe(true);
-  await page.locator("tr").first().waitFor({ state: "visible", timeout: 60_000 });
-  for (let attempt = 0; attempt < 50; attempt++) {
+  await page.locator("tr").first().waitFor({ state: "visible", timeout: 60_000 }).catch(() => {});
+  // The list's data is fetched ON MOUNT: a case created after the page
+  // loaded never appears on the static page, and the continuation walk
+  // only refetches through the Load more button — which is ABSENT at
+  // exhaustion, leaving the 60s row poll staring at stale rows (the
+  // first-run receipt: "Loaded cases: 2", the pane's own RR absent).
+  // Re-navigate per attempt so a fresh first-page read replaces the
+  // stale one; the case projection lag is absorbed by the bounded loop.
+  const rowDeadline = Date.now() + 180_000;
+  while ((await row.count()) === 0 && Date.now() < rowDeadline) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if ((await row.count()) > 0) break;
+      if (!(await loadMore.isVisible())) break; // exhausted — a locator error (strict-mode/detach) propagates loudly
+      await settled(); // never click a disabled/in-flight button
+      await loadMore.click().catch(() => {}); // a transient mid-swap detach is retried by the next loop iteration
+      await settled(); // the continuation finished (or the list exhausted)
+    }
     if ((await row.count()) > 0) break;
-    if (!(await loadMore.isVisible())) break; // exhausted — a locator error (strict-mode/detach) propagates loudly
-    await settled(); // never click a disabled/in-flight button
-    await loadMore.click().catch(() => {}); // a transient mid-swap detach is retried by the next loop iteration
-    await settled(); // the continuation finished (or the list exhausted)
+    await page.waitForTimeout(5_000);
+    await spaGoto(page, "/investigations");
+    await page.locator("tr").first().waitFor({ state: "visible", timeout: 60_000 }).catch(() => {});
   }
-  // OCR finding 5: a mid-swap detach can make the loop's isVisible probe
-  // read false before settled() ran — give the final row assertion its
-  // own retry budget so a still-settling continuation completes rather
-  // than failing with a missing row.
-  await expect(row, `the case list must carry a row for ${rrId}`).toHaveCount(1, { timeout: 60_000 });
+  await expect(row, `the case list must carry a row for ${rrId}`).toHaveCount(1, { timeout: 30_000 });
   await row.locator("button.kn-inv-chat-action").click();
   await page.locator(".kn-chat-panel-seat textarea").waitFor({ state: "visible" });
 }

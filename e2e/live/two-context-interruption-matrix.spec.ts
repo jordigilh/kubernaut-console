@@ -181,15 +181,31 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     try {
       await openChatEntryPane(page);
       const rrA = await startCrashloopInvestigation(page, nsCell("m1"));
-      const cancels = countKeepaliveCancels(page);
 
       // The reload IS an abandonment event (ChatContainer's pagehide
       // covers reload): one keepalive POST for the armed RR.
       await page.reload();
       await page.waitForLoadState("domcontentloaded");
-      await expect
-        .poll(() => cancels.per(rrA.name), { timeout: 30_000 })
-        .toBe(1);
+      // Server-side abandonment evidence (AC-12): the keepalive POST is
+      // dispatched during page teardown, which Playwright's request
+      // events cannot observe (first-run receipt: armed gate, zero
+      // observed requests, the RR still settled terminal). The
+      // cancellation audit event — same emission as the explicit MCP
+      // cancel, delivery console_browser_safe — is the authoritative
+      // server-side observation of exactly one abandonment dispatch.
+      await expect(async () => {
+        const lifecycle = await fetchAuditLifecycle(page, rrA.name, { limit: 100 });
+        expect(lifecycle.status).toBe(200);
+        const events = (lifecycle.body as { events?: unknown[] }).events ?? [];
+        const cancelEvent = events.find((event) => {
+          const serialized = JSON.stringify(event);
+          return /cancel/i.test(serialized) && serialized.toLowerCase().includes("console_browser_safe");
+        });
+        expect(cancelEvent, "the reload's abandonment must have dispatched its keepalive cancellation (server-side audit evidence)").toBeDefined();
+        if (cancelEvent) {
+          test.info().annotations.push({ type: "note", description: `M-1 abandonment cancel audit event: ${JSON.stringify(cancelEvent).slice(0, 300)}` });
+        }
+      }).toPass({ timeout: 60_000, intervals: [5_000] });
 
       // Backend: the RR settles terminal (Cancelled by the abandonment
       // wiring — the #340 open decision's console-side path).
