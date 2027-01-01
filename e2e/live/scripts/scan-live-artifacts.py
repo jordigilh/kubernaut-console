@@ -128,16 +128,36 @@ def read_secret_files(paths: Iterable[Path]) -> list[bytes]:
     return secrets
 
 
+# Exact-value dummy exemption helper. The rule's captured group stops at the
+# value char class, so a real value like "password!secret" would truncate to
+# the "password" prefix; extending to the full token (up to whitespace,
+# quote, or end of data) keeps the exemption EXACT. Comparison is
+# case-folded to match the rule's case-insensitive compilation.
+_DUMMY_VALUES_LOWER = {value.lower() for value in E2E_DUMMY_CREDENTIALS}
+
+
+def is_dummy_assignment(data: bytes, match: "re.Match[bytes]") -> bool:
+    start = match.start(1)
+    end = start
+    while end < len(data) and data[end] not in b" \t\r\n\"'":
+        end += 1
+    return data[start:end].lower() in _DUMMY_VALUES_LOWER
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("paths", nargs="+", type=Path)
     parser.add_argument("--secret-file", action="append", type=Path, default=[])
     args = parser.parse_args()
 
+    # Dummy --secret-file values (mock mode's llm-credentials) are skipped
+    # by the same exact-value dummy exemption as the rule matches above;
+    # real secret files still scan every byte. Receipted by the ci.yml
+    # self-test's dummy-pass / real-catch cell pair.
     secret_values = [
         value
         for value in read_secret_files(args.secret_file)
-        if value not in E2E_DUMMY_CREDENTIALS
+        if value.lower() not in _DUMMY_VALUES_LOWER
     ]
     violations: list[tuple[Path, str]] = []
     violation_details: list[tuple[Path, str, int, str]] = []
@@ -169,7 +189,7 @@ def main() -> None:
                 matches = [
                     match
                     for match in matches
-                    if match.group(1).strip(b"\"'") not in E2E_DUMMY_CREDENTIALS
+                    if not is_dummy_assignment(data, match)
                 ]
             if matches:
                 violations.append((path, label))

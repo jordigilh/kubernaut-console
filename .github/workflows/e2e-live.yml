@@ -578,12 +578,17 @@ jobs:
             from_bases=()
             extraction="$(mktemp)"
             # Dockerfile instructions are case-insensitive (from/arg are
-            # legal), so the extraction matches either case; ARG variable
-            # NAMES stay case-sensitive (an all-lowercase name with a FROM
-            # reference resolves or fails loudly below).
+            # legal lowercase) and allow any whitespace run after the
+            # instruction word; ARG variable NAMES stay case-sensitive (an
+            # all-lowercase name with a FROM reference resolves or fails
+            # loudly below). COPY --from=<image> and RUN --mount=from=<image>
+            # name base images too (stage-name values are skipped in the
+            # collection loop), so they emit the same token\tstage shape.
             sed -n \
-              -e 's/^[[:space:]]*[Aa][Rr][Gg] \([A-Z_][A-Z0-9_]*\)=\([^[:space:]]*\).*/\1=\2/p' \
-              -e 's/^[[:space:]]*[Ff][Rr][Oo][Mm] \(--platform=[^[:space:]]\+ \)\?\([^[:space:]]\+\)\([[:space:]]\+[Aa][Ss][[:space:]]\+\([A-Za-z0-9][A-Za-z0-9_.-]*\)\)\?.*/\2\t\4/p' \
+              -e 's/^[[:space:]]*[Aa][Rr][Gg][[:space:]]\+\([A-Z_][A-Z0-9_]*\)=\([^[:space:]]*\).*/\1=\2/p' \
+              -e 's/^[[:space:]]*[Ff][Rr][Oo][Mm][[:space:]]\+\(--platform=[^[:space:]]\+[[:space:]]\+\)\?\([^[:space:]]\+\)\([[:space:]]\+[Aa][Ss][[:space:]]\+\([A-Za-z0-9][A-Za-z0-9_.-]*\)\)\?.*/\2\t\4/p' \
+              -e 's/^[[:space:]]*[Cc][Oo][Pp][Yy][[:space:]]\+--from=\([^[:space:]]\+\).*/\1\t/p' \
+              -e 's/^[[:space:]]*[Rr][Uu][Nn][[:space:]]\+--mount=from=\([^,[:space:]]\+\).*/\1\t/p' \
               "${path}" > "${extraction}" || {
                 echo "::error::failed to extract base references from ${path}" >&2
                 rm -f "${extraction}"
@@ -607,24 +612,26 @@ jobs:
               from_bases+=("${base}")
             done
             for base in "${from_bases[@]}"; do
-              if [[ "${base}" == "scratch" ]]; then
-                continue
-              fi
               candidate="${base}"
               depth=0
+              # Splice ${VAR} occurrences in place (never replace the whole
+              # reference): a composite like quay.io/${NS}/base@sha256:x
+              # must survive intact so the digest check below validates the
+              # COMPOSED string — replacing wholesale would bypass it.
               while [[ "${candidate}" == *"\${"* ]]; do
                 depth=$((depth + 1))
                 if (( depth > 3 )); then
                   echo "::error::base reference '${base}' in ${path} nests variables more than 3 deep; refusing to guess" >&2
                   exit 1
                 fi
-                var="${candidate#\$\{}"
+                var="${candidate#*"\${"}"
                 var="${var%%\}*}"
                 if [[ -z "${arg_defaults[${var}]:-}" ]]; then
-                  echo "::error::FROM variable \${${var}} in ${path} has no ARG default; refusing to guess its base image" >&2
+                  echo "::error::variable \${${var}} in base reference '${base}' (${path}) has no ARG default; refusing to guess its base image" >&2
                   exit 1
                 fi
-                candidate="${arg_defaults[${var}]}"
+                pattern="\${${var}}"
+                candidate="${candidate/"${pattern}"/${arg_defaults[${var}]}}"
               done
               if [[ "${candidate}" =~ ^[a-z0-9.-]+(:[0-9]+)?/.+@sha256:[0-9a-f]{64}$ ]]; then
                 refs+=("${candidate}")

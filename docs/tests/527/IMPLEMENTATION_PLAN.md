@@ -102,9 +102,12 @@ the build retry loop stops being the thing that absorbs registry flakes.
    - Fail-closed extraction guards: the 13-Dockerfile list is parity-checked
      against `kubernaut/docker/*.Dockerfile` (non-runtime) so matrix drift
      fails loudly; extraction runs through a status-checked temp file; every
-     FROM resolves per-file through ARG defaults and stage aliases —
-     `scratch`, stage references, and renamed ARGs pass; host-less,
-     unresolvable, or non-digest-pinned shapes abort the job.
+     FROM (and `COPY --from=<image>` / `RUN --mount=from=<image>`) resolves
+     per-file through ARG defaults and stage aliases — `scratch`, stage
+     references, renamed ARGs, and case-insensitive instruction spellings
+     pass; host-less, unresolvable, or non-digest-pinned shapes (including
+     composite `${VAR}` references, validated on the composed string) abort
+     the job.
 2. `build-kubernaut-images`:
    - Add the prefetch job to `needs:`.
    - New step after the kubernaut checkout: download the
