@@ -142,6 +142,13 @@ jobs:
         # The scanner is an upload gate: verify it still catches real
         # same-line credential assignments while ignoring YAML schema
         # documentation (nested keys like "credentials:" + "description:").
+        # #527: also pins the exact-value exemption for the lane's
+        # documented throwaway credentials — the disposable realm persona
+        # password appears in Playwright error-context.md page snapshots, and
+        # failing on it withholds ALL diagnostics artifacts (run 53012062804,
+        # kubernaut#2969 round-2 RCA blind spot). Exemption is by exact
+        # value: real neighbors (password123) and real --secret-file values
+        # still fail the scan.
         run: |
           set -euo pipefail
           fixture="$(mktemp -d)"
@@ -150,6 +157,25 @@ jobs:
           printf 'credentials: real-secret-value-123\n' > "$fixture/webhook.yaml"
           if python3 e2e/live/scripts/scan-live-artifacts.py "$fixture" >/dev/null 2>&1; then
             echo "::error::scanner failed to catch a real credential assignment" >&2
+            exit 1
+          fi
+          rm "$fixture/webhook.yaml" "$fixture/crd.yaml"
+          printf -- '- paragraph "Username: sre-user / Password: password"\n' > "$fixture/error-context.md"
+          python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md"
+          printf 'client-secret: e2e-apifrontend-secret\n' > "$fixture/error-context.md"
+          python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md"
+          printf 'password: password123\n' > "$fixture/error-context.md"
+          if python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md" >/dev/null 2>&1; then
+            echo "::error::scanner exempted a value that only starts with a dummy credential" >&2
+            exit 1
+          fi
+          printf 'mock-llm-e2e-key' > "$fixture/dummy-secret.txt"
+          printf 'llm credential: mock-llm-e2e-key\n' > "$fixture/error-context.md"
+          python3 e2e/live/scripts/scan-live-artifacts.py --secret-file "$fixture/dummy-secret.txt" "$fixture/error-context.md"
+          printf 'super-real-llm-key-9876543210' > "$fixture/real-secret.txt"
+          printf 'llm log line: super-real-llm-key-9876543210\n' > "$fixture/error-context.md"
+          if python3 e2e/live/scripts/scan-live-artifacts.py --secret-file "$fixture/real-secret.txt" "$fixture/error-context.md" >/dev/null 2>&1; then
+            echo "::error::scanner failed to catch a real --secret-file value" >&2
             exit 1
           fi
           rm -rf "$fixture"

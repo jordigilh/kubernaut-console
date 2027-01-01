@@ -547,10 +547,10 @@ jobs:
             kubernautagent notification-controller \
             remediationorchestrator-controller signalprocessing-controller \
             workflowexecution-controller db-migrate)
-          # Parity guard: the build matrix and this list must move together.
-          # A drift would silently drop a service's bases from the prefetch
-          # (matrix gains a Dockerfile this list never sees), so any drift
-          # fails loudly.
+          # Parity guard: this list and the repo's non-runtime Dockerfiles
+          # must match exactly — a matrix addition lands as a new Dockerfile
+          # upstream, and any drift fails loudly instead of silently
+          # dropping a service's bases from the prefetch.
           mapfile -t present < <(
             for f in kubernaut/docker/*.Dockerfile; do
               case "${f}" in *.runtime.Dockerfile) continue ;; esac
@@ -577,9 +577,13 @@ jobs:
             declare -A stages=()
             from_bases=()
             extraction="$(mktemp)"
+            # Dockerfile instructions are case-insensitive (from/arg are
+            # legal), so the extraction matches either case; ARG variable
+            # NAMES stay case-sensitive (an all-lowercase name with a FROM
+            # reference resolves or fails loudly below).
             sed -n \
-              -e 's/^[[:space:]]*ARG \([A-Z_][A-Z0-9_]*\)=\([^[:space:]]*\).*/\1=\2/p' \
-              -e 's/^[[:space:]]*FROM \(--platform=[^[:space:]]\+ \)\?\([^[:space:]]\+\)\([[:space:]]\+AS[[:space:]]\+\([A-Za-z0-9][A-Za-z0-9_.-]*\)\)\?.*/\2\t\4/p' \
+              -e 's/^[[:space:]]*[Aa][Rr][Gg] \([A-Z_][A-Z0-9_]*\)=\([^[:space:]]*\).*/\1=\2/p' \
+              -e 's/^[[:space:]]*[Ff][Rr][Oo][Mm] \(--platform=[^[:space:]]\+ \)\?\([^[:space:]]\+\)\([[:space:]]\+[Aa][Ss][[:space:]]\+\([A-Za-z0-9][A-Za-z0-9_.-]*\)\)\?.*/\2\t\4/p' \
               "${path}" > "${extraction}" || {
                 echo "::error::failed to extract base references from ${path}" >&2
                 rm -f "${extraction}"
@@ -660,6 +664,13 @@ jobs:
             # confirmed builds green. The matrix guard therefore checks
             # the image ID recorded here.
             archive="$(printf '%s' "${ref}" | tr '/:@' '_').tar.gz"
+            # tr is not injective over arbitrary references (e.g. a host
+            # with a port vs a path segment) — fail loudly on a collision
+            # instead of one base silently overwriting another's archive.
+            if [[ -e "artifact/${archive}" ]]; then
+              echo "::error::archive name collision for ${ref}" >&2
+              exit 1
+            fi
             docker save "${ref}" | gzip -1 > "artifact/${archive}"
             image_id="$(docker image inspect "${ref}" --format '{{.Id}}')"
             entries+=("$(jq -nc --arg reference "${ref}" --arg image_id "${image_id}" --arg archive "${archive}" \

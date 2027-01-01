@@ -122,6 +122,32 @@ the build retry loop stops being the thing that absorbs registry flakes.
    (that manifest enumerates images the live lane deploys; bases never load
    into the Kind cluster).
 
+## 4a. Owner-added scope: credential-scan false positive (run 53012062804)
+
+The "Scan diagnostics and browser artifacts for credentials" step fails on
+the lane's own throwaway credentials appearing in Playwright
+error-context.md page snapshots (`Password: password` — the disposable demo
+realm fixture), which withholds ALL diagnostics artifacts (the
+kubernaut#2969 round-2 RCA blind spot, recurring in run 53012062804 on both
+legs).
+
+- `e2e/live/scripts/scan-live-artifacts.py` gains `E2E_DUMMY_CREDENTIALS`
+  (the realm fixture's persona password, the direct-grant client secret
+  default, the mock-llm dummy key — all documented dummies in the
+  `pre-commit:allow-sensitive (dummy dev value)` sense). Exemption is by
+  EXACT captured value, so `password123` and any real value still fail; the
+  kubeconfig, bearer, JWT, cookie, and forbidden-name rules are untouched,
+  and `--secret-file` values in the dummy set (mock mode) are skipped while
+  real secret files still scan.
+- The ci.yml scanner self-test step gains the discriminating cells: aria
+  dummy passes, exact-value boundary fails (`password123`), dummy
+  secret-file skipped, real secret-file catch pinned. RED confirmed
+  pre-fix on the aria fixture (scanner exit 1), GREEN post-fix.
+- Not chosen: redact-and-keep — redacting inside Playwright artifacts would
+  alter evidence the RCA needs (aria snapshots must stay verbatim); exact-
+  value recognition keeps the artifact intact and the scan fail-closed for
+  everything real.
+
 ## 5. Gates
 
 - `actionlint` (with its shellcheck pass) on the changed workflow — clean;
