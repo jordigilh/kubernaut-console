@@ -524,6 +524,24 @@ export async function waitForTerminalRR(namespace: string, timeoutMs: number): P
  * `hasInvestigationSessionForRR`). Used to confirm a pane's investigation
  * genuinely took the interactive path while its sibling runs concurrently.
  */
+/**
+ * DRIVER wait, not an assertion (the matrix plan's §5.1 governs assertions;
+ * this gates a cell's own next action). Receipt: runs 53012062804 and lane
+ * kubernaut-339r1 — a live BACKEND RR (waitForRRPhase) is not armed-ness:
+ * the pane learns the rr_id from the a2a confirmation reply moments LATER,
+ * and an interruption before that observation leaves the abandonment gate
+ * unarmed (M-1's keepalive count 0) while the interruption itself releases
+ * the interactive session → decision_expired → AnalysisFailed → RR Failed
+ * ~2s after creation → BR-ORCH-042 ConsecutiveFailures poisons every later
+ * cell on the fixture. The phase label renders only once the pane's
+ * /a2a/status subscription delivered a phase, which requires the OBSERVED
+ * rr_id — the pane-arming wire fact, stable across the status-authority
+ * amendment (a driver wait, never an assertion target).
+ */
+export async function awaitPaneTracksRr(page: Page, timeoutMs = 120_000): Promise<void> {
+  await expect(page.locator(".kn-phase-label").first()).toBeVisible({ timeout: timeoutMs });
+}
+
 export async function expectInvestigationSessionExists(rrName: string): Promise<void> {
   await poll(
     `InvestigationSession for ${rrName}`,
