@@ -1319,6 +1319,18 @@ jobs:
           fi
           go run ./hack/setup-demo-infra "${args[@]}"
 
+          # Kubelet maxPods raise (the #339 per-cell fixture expansion,
+          # ~43 fixtures x ~3 workload pods + the service stack ~= 165
+          # pods): kubelet's default ceiling of 110 leaves later fixtures'
+          # pods Pending forever and kind-setup-fixtures.sh dies at the
+          # first affected rollout wait. Settled console-side (owner
+          # ruling on kubernaut#2987): the generic upstream install must
+          # not carry this lane's capacity requirement — the raise is a
+          # bounded post-install step with an allocatable.pods readback.
+          e2e/live/scripts/raise-kind-maxpods.sh \
+            --kubeconfig "${HUB_KUBECONFIG}" \
+            --cluster-name "${HUB_CLUSTER_NAME}"
+
           # RO stabilization-window carry (kubernaut-demo-scenarios#471, fix
           # #474): the operator renders the RO ConfigMap's
           # effectivenessAssessment.stabilizationWindow from the Kubernaut CR,
