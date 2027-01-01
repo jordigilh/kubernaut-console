@@ -17,6 +17,7 @@ import {
   statefulsetPvcFailureTarget,
 } from "./helpers";
 import {
+  awaitPaneTracksRr,
   cancelAndAwaitTerminal,
   cancelInvestigation,
   countInvestigationInvokes,
@@ -164,6 +165,9 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
         REAL_INVESTIGATION_TIMEOUT_MS,
       );
       await expectInvestigationSessionExists(rrA.name);
+      // Pane A must be armed before the leg's teardown/click actions
+      // (awaitPaneTracksRr's doc comment — the #339 first-run race).
+      await awaitPaneTracksRr(page, REAL_INVESTIGATION_TIMEOUT_MS);
       test.info().annotations.push({ type: "note", description: `J-2 RR-A: ${rrA.name} (phase ${rrA.phase})` });
 
       // Rule-10 live-count projection: exactly one live session.
@@ -221,6 +225,9 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB)));
       const rrB = await waitForRRPhase(nsB, (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       await expectInvestigationSessionExists(rrB.name);
+      // Pane B must be armed before the leg's presenter alternation and
+      // bounded action (awaitPaneTracksRr's doc comment).
+      await awaitPaneTracksRr(page, REAL_INVESTIGATION_TIMEOUT_MS);
       test.info().annotations.push({ type: "note", description: `J-3 RR-B: ${rrB.name} (phase ${rrB.phase}) via case ${caseB.id}` });
 
       // ADR-014 Rev 1 rule 7: the mounted route wins the presenter — pane

@@ -15,6 +15,7 @@ import {
   statefulsetPvcFailureTarget,
 } from "./helpers";
 import {
+  awaitPaneTracksRr,
   awaitToolDispatch,
   cancelAndAwaitTerminal,
   cancelInvestigation,
@@ -145,6 +146,7 @@ async function startCrashloopInvestigation(page: import("@playwright/test").Page
   await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
   const rr = await waitForRRPhase(nsA(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
   await expectInvestigationSessionExists(rr.name);
+  await awaitPaneTracksRr(page, REAL_INVESTIGATION_TIMEOUT_MS);
   return rr;
 }
 
@@ -156,6 +158,7 @@ async function startStatefulsetInvestigation(page: import("@playwright/test").Pa
   await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(ns)));
   const rr = await waitForRRPhase(ns, (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
   await expectInvestigationSessionExists(rr.name);
+  await awaitPaneTracksRr(page);
   return rr;
 }
 
@@ -341,6 +344,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
+      // Pane B must be armed before the walk (awaitPaneTracksRr's doc
+      // comment): B is the presented pane here, so its label is live.
+      await awaitPaneTracksRr(page, REAL_INVESTIGATION_TIMEOUT_MS);
       await expectNavLiveCount(page, 2);
 
       const cancels = countKeepaliveCancels(page);
@@ -760,6 +766,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsA())));
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsB())));
       const rrB = await waitForRRPhase(nsB(), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
+      // Pane B must be armed before the walk (awaitPaneTracksRr's doc
+      // comment): B is the presented pane here, so its label is live.
+      await awaitPaneTracksRr(page, REAL_INVESTIGATION_TIMEOUT_MS);
       await expectNavLiveCount(page, 2);
 
       // B's terminal transition (explicit Cancel from its presented
