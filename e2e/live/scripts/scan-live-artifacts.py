@@ -199,14 +199,16 @@ def main() -> None:
                     if not is_dummy_assignment(data, match)
                 ]
             elif label in ("bearer token", "authorization header"):
-                # Same exact-value dummy exemption: mock-mode artifacts carry
-                # `Authorization: Bearer mock-llm-e2e-key`. The class-bounded
-                # capture IS the value extent for these rules (a dummy
-                # followed by class characters no longer equals the dummy).
+                # Same exact-value dummy exemption via the full-extent helper:
+                # mock-mode artifacts carry `Authorization: Bearer
+                # mock-llm-e2e-key`. Comparing the class-bounded capture
+                # alone would false-exempt a real token whose prefix is a
+                # dummy followed by non-class characters; the full extent
+                # keeps the exemption exact.
                 matches = [
                     match
                     for match in matches
-                    if match.group(1).lower() not in _DUMMY_VALUES_LOWER
+                    if not is_dummy_assignment(data, match)
                 ]
             if matches:
                 violations.append((path, label))

@@ -175,11 +175,6 @@ jobs:
           python3 e2e/live/scripts/scan-live-artifacts.py --secret-file "$fixture/dummy-secret.txt" "$fixture/error-context.md"
           printf 'Authorization: Bearer mock-llm-e2e-key\n' > "$fixture/error-context.md"
           python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md"
-          printf 'Authorization: Bearer aaaaaaaaaaaaaaaaaaaa\n' > "$fixture/error-context.md"
-          if python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md" >/dev/null 2>&1; then
-            echo "::error::scanner exempted a real bearer token" >&2
-            exit 1
-          fi
           printf 'super-real-llm-key-9876543210' > "$fixture/real-secret.txt"
           printf 'llm log line: super-real-llm-key-9876543210\n' > "$fixture/error-context.md"
           scan_output="$(python3 e2e/live/scripts/scan-live-artifacts.py --secret-file "$fixture/real-secret.txt" "$fixture/error-context.md" 2>&1 || true)"
@@ -187,7 +182,10 @@ jobs:
             echo "::error::scanner failed to catch a real --secret-file value, or exited nonzero for a non-scan reason" >&2
             exit 1
           fi
-          printf 'Authorization: Bearer aaaaaaaaaaaaaaaaaaaa\n' > "$fixture/error-context.md"
+          # Bare "Bearer <token>" (no Authorization: prefix) pins the bearer
+          # rule alone; the Authorization-prefixed shape above would also
+          # satisfy the authorization-header rule.
+          printf 'Bearer aaaaaaaaaaaaaaaaaaaa\n' > "$fixture/error-context.md"
           scan_output="$(python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md" 2>&1 || true)"
           if ! grep -q 'artifact security scan failed' <<< "${scan_output}"; then
             echo "::error::scanner exempted a real bearer token, or exited nonzero for a non-scan reason" >&2
