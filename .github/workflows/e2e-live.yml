@@ -615,12 +615,19 @@ jobs:
               if [[ -n "${stage}" ]]; then
                 stages["${stage,,}"]=1
               fi
-              if [[ "${base}" == "scratch" ]] || [[ -n "${stages["${base,,}"]:-}" ]]; then
-                continue
-              fi
+              # Collect the RAW token: stage/scratch/numeric-index skips
+              # happen in the resolution pass below, once every stage in
+              # the file is known (BuildKit allows forward stage
+              # references — probed on dockerd 27).
               from_bases+=("${base}")
             done
             for base in "${from_bases[@]}"; do
+              # scratch, numeric stage indices (COPY --from=0), and any
+              # stage name — including stages declared later in the file —
+              # are not registry bases.
+              if [[ "${base}" == "scratch" ]] || [[ "${base}" =~ ^[0-9]+$ ]] || [[ -n "${stages["${base,,}"]:-}" ]]; then
+                continue
+              fi
               candidate="${base}"
               depth=0
               # Splice ${VAR} occurrences in place (never replace the whole

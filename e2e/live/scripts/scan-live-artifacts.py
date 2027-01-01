@@ -192,19 +192,11 @@ def main() -> None:
                 if not any(marker in data for marker in KUBECONFIG_MARKERS):
                     continue
             matches = list(pattern.finditer(data))
-            if label == "credential assignment":
-                matches = [
-                    match
-                    for match in matches
-                    if not is_dummy_assignment(data, match)
-                ]
-            elif label in ("bearer token", "authorization header"):
-                # Same exact-value dummy exemption via the full-extent helper:
-                # mock-mode artifacts carry `Authorization: Bearer
-                # mock-llm-e2e-key`. Comparing the class-bounded capture
-                # alone would false-exempt a real token whose prefix is a
-                # dummy followed by non-class characters; the full extent
-                # keeps the exemption exact.
+            if label in ("credential assignment", "bearer token", "authorization header"):
+                # Exact-value dummy exemption across the value-bearing rules:
+                # the full-extent helper keeps the exemption exact (a real
+                # token whose prefix is a dummy is NOT exempted) and
+                # case-folded to match the rules' (?i) compilation.
                 matches = [
                     match
                     for match in matches
