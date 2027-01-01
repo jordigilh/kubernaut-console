@@ -5,8 +5,6 @@ import {
   STATEFULSET_PVC_WORKFLOW,
   approveIfRequested,
   clickExecuteWorkflow,
-  crashloopInvestigateMessage,
-  crashloopTarget,
   fixtureNamespace,
   getRemediationRequestForTarget,
   sendChatMessage,
@@ -118,11 +116,15 @@ import {
 // fixture's firing alert re-spawns RRs on the same fingerprint, and
 // BR-ORCH-042 ConsecutiveFailures blocks new RRs after three
 // failure-terminal ones. Every fixture keeps its alert rule (the seeded
-// signal is the RR-creation substrate). The crashloop class self-heals
-// at setup (seeded RR auto-executes, the alert resolves, the
-// fingerprint quiets with one Completed RR); only M-9's approval-expiry
-// leg (m9b) and J-3's workspace leg (j3b) use the sensitive statefulset
-// class.
+// signal is the RR-creation substrate). Every M-cell flow crosses the
+// case list, whose row exists only while the seeded case is non-terminal
+// — the statefulset class's approval-gated seeded RR stays
+// AwaitingApproval (a live Chat action the cell's fresh send dedups
+// into), while the crashloop class auto-heals at setup (terminal row,
+// no chat action; the cell's fresh RR never projects). All 15 M-cells
+// therefore use the sensitive statefulset class; the journey legs
+// (j1a, j3a, in two-context-journey.spec.ts) keep the crashloop class
+// for the two-context class diversity their premise requires.
 const nsCell = (cell: string) => fixtureNamespace(`console-e2e-339-${cell}`);
 /**
  * The P-cell fixtures (CodeRabbit round 1, owner option A 2026-12-21;
@@ -149,20 +151,8 @@ const maxSessions = Number(process.env.LIVE_E2E_339_MAX_SESSIONS) || 0;
 const approvalTtlBudgetMs = Number(process.env.LIVE_E2E_339_APPROVAL_TTL_MS) || 15 * 60_000 + REAL_INVESTIGATION_TIMEOUT_MS + 300_000;
 
 /**
- * Starts an investigation on a crashloop fixture (the per-cell class) and
- * waits until its RR is live. Returns the RR observation.
- */
-async function startCrashloopInvestigation(page: import("@playwright/test").Page, ns: string): Promise<{ name: string; phase: string }> {
-  await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(ns)));
-  const rr = await waitForRRPhase(ns, (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
-  await expectInvestigationSessionExists(rr.name);
-  await awaitPaneTracksRr(page, REAL_INVESTIGATION_TIMEOUT_MS);
-  return rr;
-}
-
-/**
- * Starts an investigation on a statefulset fixture (the P-cell class) and
- * waits until its RR is live. Same shape as startCrashloopInvestigation.
+ * Starts an investigation on a statefulset fixture (the per-cell M/P class)
+ * and waits until its RR is live. Returns the RR observation.
  */
 async function startStatefulsetInvestigation(page: import("@playwright/test").Page, ns: string): Promise<{ name: string; phase: string }> {
   await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(ns)));
@@ -180,7 +170,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m1");
     try {
       await openChatEntryPane(page);
-      const rrA = await startCrashloopInvestigation(page, nsCell("m1"));
+      const rrA = await startStatefulsetInvestigation(page, nsCell("m1"));
 
       // The reload IS an abandonment event (ChatContainer's pagehide
       // covers reload): one keepalive POST for the armed RR.
@@ -222,7 +212,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // only — the #310 runbook step-7 pattern).
       await openCaseRouteHistory(page, rrA.name);
       const history = page.locator("[data-terminal-history]");
-      await expect(history).toContainText(crashloopInvestigateMessage(crashloopTarget(nsCell("m1"))), { timeout: 120_000 });
+      await expect(history).toContainText(statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m1"))), { timeout: 120_000 });
     } finally {
       stopScreenshots();
       await cancelAndAwaitTerminal(page, nsCell("m1"));
@@ -257,7 +247,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
           if (req.url().endsWith("/a2a/invoke") && req.method() === "POST") resolve();
         });
       });
-      await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsCell("m2"))));
+      await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m2"))));
       const accepted = await invokeAccepted;
       expect(accepted.status(), "the turn must be accepted (HTTP 200) before the drop").toBe(200);
       await page.context().setOffline(true);
@@ -312,7 +302,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       });
 
       await openChatEntryPane(page);
-      await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsCell("m3"))));
+      await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m3"))));
       const rrA = await waitForRRPhase(nsCell("m3"), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       // The status stream is established: at least one successful
       // response observed before the fault (a baseline of zero would let
@@ -363,14 +353,14 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     try {
       // Two live panes (both chat-entry; the presented one is the newest).
       await openChatEntryPane(page);
-      await startCrashloopInvestigation(page, nsCell("m4a"));
+      await startStatefulsetInvestigation(page, nsCell("m4a"));
       // OCR round 7: no non-null assertion on a nullable backend read —
       // the RR's existence is asserted, with the namespace named.
       const rrAObserved = getRemediationRequestForTarget(nsCell("m4a"));
       expect(rrAObserved, `pane A's investigation must have created an RR on ${nsCell("m4a")}`).not.toBeNull();
       const rrA = rrAObserved!;
-      await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsCell("m4a"))));
-      await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsCell("m4b"))));
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m4a"))));
+      await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m4b"))));
       const rrB = await waitForRRPhase(nsCell("m4b"), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       // Pane B must be armed before the walk (awaitPaneTracksRr's doc
       // comment): B is the presented pane here, so its label is live.
@@ -451,7 +441,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // registry-backed surface, and the nav projection (which counts
       // non-terminal sessions only) is below 2. Absence proofs in a
       // bounded window — the dispositioned class.
-      const bIdentifiers = [rrB.name, crashloopTarget(nsCell("m4b")).name];
+      const bIdentifiers = [rrB.name, statefulsetPvcFailureTarget(nsCell("m4b")).name];
       await expect
         .poll(async () => {
           const surfaces = await page.locator(".kn-chat-panel-seat, .kn-chat-popover").allTextContents();
@@ -481,7 +471,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m5a");
     try {
       await openChatEntryPane(page);
-      await startCrashloopInvestigation(page, nsCell("m5a"));
+      await startStatefulsetInvestigation(page, nsCell("m5a"));
       const rrAObserved = getRemediationRequestForTarget(nsCell("m5a"));
       expect(rrAObserved, `pane A's investigation must have created an RR on ${nsCell("m5a")}`).not.toBeNull();
       const rrA = rrAObserved!;
@@ -514,7 +504,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m5b");
     try {
       await openChatEntryPane(page);
-      await startCrashloopInvestigation(page, nsCell("m5b"));
+      await startStatefulsetInvestigation(page, nsCell("m5b"));
       const rrAObserved = getRemediationRequestForTarget(nsCell("m5b"));
       expect(rrAObserved, `pane A's investigation must have created an RR on ${nsCell("m5b")}`).not.toBeNull();
       const rrA = rrAObserved!;
@@ -546,7 +536,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m5c");
     try {
       await openChatEntryPane(page);
-      await startCrashloopInvestigation(page, nsCell("m5c"));
+      await startStatefulsetInvestigation(page, nsCell("m5c"));
       const rrAObserved = getRemediationRequestForTarget(nsCell("m5c"));
       expect(rrAObserved, `pane A's investigation must have created an RR on ${nsCell("m5c")}`).not.toBeNull();
       const rrA = rrAObserved!;
@@ -583,11 +573,11 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2 + 120_000);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m6");
     try {
-      // The crashloop fixture reaches its workflow decision
-      // deterministically (the per-cell m6 class presents the decision
-      // the handback joins; the approval gate is not exercised here).
+      // The statefulset fixture reaches the approval gate
+      // deterministically per the canonical sensitive-class policy (the
+      // per-cell m6 class presents the decision the handback joins).
       await openChatEntryPane(page);
-      await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsCell("m6"))));
+      await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m6"))));
       const rrB = await waitForRRPhase(nsCell("m6"), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       await expectInvestigationSessionExists(rrB.name);
       const invokes = countInvestigationInvokes(page);
@@ -615,7 +605,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // The binding evidence is the new pane presenting the EXISTING
       // session's transcript (the original investigate message), plus a
       // rendered agent response and no error surface.
-      await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsCell("m6"))));
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m6"))));
       const replayAccepted = page.waitForResponse(
         (r) => r.url().endsWith("/a2a/invoke") && r.request().method() === "POST",
         { timeout: 120_000 },
@@ -661,7 +651,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
         .poll(async () => {
           const presented = page.locator(".kn-chat-popover, .kn-chat-panel-seat").first();
           return ((await presented.textContent({ timeout: 5_000 }).catch(() => "")) ?? "").includes(
-            crashloopInvestigateMessage(crashloopTarget(nsCell("m6"))).slice(0, 60),
+            statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m6"))).slice(0, 60),
           );
         }, { timeout: 120_000 })
         .toBe(true);
@@ -701,7 +691,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m7-backend");
     try {
       await openChatEntryPane(page);
-      await startCrashloopInvestigation(page, nsCell("m7"));
+      await startStatefulsetInvestigation(page, nsCell("m7"));
       const rrAObserved = getRemediationRequestForTarget(nsCell("m7"));
       expect(rrAObserved, `pane A's investigation must have created an RR on ${nsCell("m7")}`).not.toBeNull();
       const rrA = rrAObserved!;
@@ -787,12 +777,12 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
       // Two live panes; pane A (displaced, registry-live) is the sibling
       // under observation while pane B (presented) goes terminal.
       await openChatEntryPane(page);
-      await startCrashloopInvestigation(page, nsCell("m8a"));
+      await startStatefulsetInvestigation(page, nsCell("m8a"));
       const rrAObserved = getRemediationRequestForTarget(nsCell("m8a"));
       expect(rrAObserved, `pane A's investigation must have created an RR on ${nsCell("m8a")}`).not.toBeNull();
       const rrA = rrAObserved!;
-      await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsCell("m8a"))));
-      await sendChatMessage(page, crashloopInvestigateMessage(crashloopTarget(nsCell("m8b"))));
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m8a"))));
+      await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m8b"))));
       const rrB = await waitForRRPhase(nsCell("m8b"), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
       // Pane B must be armed before the walk (awaitPaneTracksRr's doc
       // comment): B is the presented pane here, so its label is live.
@@ -834,12 +824,12 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     try {
       // The sibling RR (pane A) must be unaffected by B's expiry.
       await openChatEntryPane(page);
-      await startCrashloopInvestigation(page, nsCell("m9a"));
+      await startStatefulsetInvestigation(page, nsCell("m9a"));
       const rrAObserved = getRemediationRequestForTarget(nsCell("m9a"));
       expect(rrAObserved, `pane A's investigation must have created an RR on ${nsCell("m9a")}`).not.toBeNull();
       const rrA = rrAObserved!;
 
-      await openAdditionalChatEntryPane(page, crashloopInvestigateMessage(crashloopTarget(nsCell("m9a"))));
+      await openAdditionalChatEntryPane(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m9a"))));
       await sendChatMessage(page, statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(nsCell("m9b"))));
       const rrB = await waitForRRPhase(nsCell("m9b"), (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
 
@@ -892,7 +882,7 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m10");
     try {
       await openChatEntryPane(page);
-      await startCrashloopInvestigation(page, nsCell("m10"));
+      await startStatefulsetInvestigation(page, nsCell("m10"));
       const rrAObserved = getRemediationRequestForTarget(nsCell("m10"));
       expect(rrAObserved, `pane A's investigation must have created an RR on ${nsCell("m10")}`).not.toBeNull();
       const rrA = rrAObserved!;
@@ -1306,14 +1296,10 @@ test.describe("#339 pane cells (ADR-014)", () => {
           await openAdditionalChatEntryPane(page, previousPaneText);
         }
         const ns = targets[i % targets.length]!;
-        // Class split (was `ns === nsA()`): the ONLY statefulset M-cell is
-        // m9b; the p/q/r/s P-cell fixtures stay statefulset — every other
-        // per-cell fixture is crashloop.
-        if (ns === nsCell("m9b") || ns === nsP() || ns === nsQ() || ns === nsR() || ns === nsS()) {
-          previousPaneText = statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(ns));
-        } else {
-          previousPaneText = crashloopInvestigateMessage(crashloopTarget(ns));
-        }
+        // Every target in this file's cycle is a statefulset-class fixture
+        // (all 15 M-cells plus the p/q/r/s P-cells); the journey legs that
+        // keep the crashloop class live in two-context-journey.spec.ts.
+        previousPaneText = statefulsetPvcFailureInvestigateMessage(statefulsetPvcFailureTarget(ns));
         await sendChatMessage(page, previousPaneText);
         await waitForRRPhase(ns, (phase) => phase !== "" && !isTerminalRRPhase(phase), REAL_INVESTIGATION_TIMEOUT_MS);
         const rrName = getRemediationRequestForTarget(ns)?.name ?? "";

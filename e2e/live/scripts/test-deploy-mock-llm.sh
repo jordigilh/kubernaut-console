@@ -62,7 +62,7 @@ docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 assert [d["kind"] for d in docs] == ["ConfigMap", "Deployment", "Service"], "manifest docs"
 cfg = yaml.safe_load(docs[0]["data"]["scenarios.yaml"])
 sels = cfg["scenario_selectors"]
-# 25 base selectors + 18 per-cell #339 v3 fixtures (16 crashloop + 2
+# 25 base selectors + 18 per-cell #339 v3 fixtures (2 crashloop + 16
 # statefulset), replacing the two shared a/b pane fixtures.
 assert len(sels) == 43, f"expected 43 selectors, got {len(sels)}"
 
@@ -168,22 +168,24 @@ for name, ns in (("console_e2e_approvals_review", "console-e2e-approvals-review-
 # fixture's target would pass every structural check and still cross the
 # two RRs — exactly what J-4 exists to catch).
 # #339 v3 (owner maximal-isolation ruling, first-run triage): per-cell
-# fixture namespaces replace the two shared pane fixtures. The crashloop
-# tuple shape (worker Deployment, rollback alternatives) covers every
-# live-pane witness; the statefulset tuple shape covers only m9b (M-9's
-# approval-expiry leg) and j3b (J-3's workspace leg) — the two legs that
-# need the sensitive class's approval gate.
+# fixture namespaces replace the two shared pane fixtures. Every M-cell
+# flow crosses the case list, whose row exists only while the seeded
+# case is non-terminal — the statefulset tuple shape (kv-store
+# StatefulSet, approval-gated) covers all 15 M-cells plus j3b; the
+# crashloop tuple shape stays ONLY on the journey legs (j1a, j3a) for
+# the two-context class diversity their premise requires.
 for name, ns, kind, target, workflow, alts in (
     *[
         (f"console_e2e_339_{cell}", f"console-e2e-339-{cell}-r999", "Deployment", "worker",
          "crashloop-rollback-v1", ["rollback-deployment-v1", "crashloop-rollback-risk-v1"])
-        for cell in ("m1", "m2", "m3", "m4a", "m4b", "m5a", "m5b", "m5c",
-                     "m6", "m7", "m8a", "m8b", "m9a", "m10", "j1a", "j3a")
+        for cell in ("j1a", "j3a")
     ],
     *[
         (f"console_e2e_339_{cell}", f"console-e2e-339-{cell}-r999", "StatefulSet", "kv-store",
          "fix-statefulset-pvc-v1", None)
-        for cell in ("m9b", "j3b", "p", "q", "r", "s")
+        for cell in ("m1", "m2", "m3", "m4a", "m4b", "m5a", "m5b", "m5c",
+                     "m6", "m7", "m8a", "m8b", "m9a", "m9b", "m10",
+                     "j3b", "p", "q", "r", "s")
     ],
 ):
     t = by[name]
