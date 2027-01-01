@@ -240,6 +240,7 @@ for sel_name, sel in by.items():
         assert sel["caller"] == "ka" and sel["phase"] == "rca", sel_name
         assert "keywords" not in sel, sel_name
     if "keywords" in sel:
+        assert "signal_patterns" not in sel, sel_name
         if sel["caller"] == "af":
             assert "phase" not in sel, sel_name
         else:
