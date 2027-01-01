@@ -165,8 +165,9 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
         REAL_INVESTIGATION_TIMEOUT_MS,
       );
       await expectInvestigationSessionExists(rrA.name);
-      // Pane A must be armed before the leg's teardown/click actions
-      // (awaitPaneTracksRr's doc comment — the #339 first-run race).
+      // The pane must have OBSERVED the rr_id before this leg's teardown
+      // and click actions: the abandonment gate and per-pane dispatch key
+      // on the observed id, never on the backend RR's existence.
       await awaitPaneTracksRr(page, REAL_INVESTIGATION_TIMEOUT_MS);
       test.info().annotations.push({ type: "note", description: `J-2 RR-A: ${rrA.name} (phase ${rrA.phase})` });
 
