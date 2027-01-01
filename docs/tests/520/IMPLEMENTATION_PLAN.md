@@ -106,9 +106,8 @@ RED-first: the new assertions fail against the unmodified generator.
 ## Probes
 
 - P1 (RED): run `bash e2e/live/scripts/test-deploy-mock-llm.sh` against the unmodified
-  generator — the new split assertions fail (no `_wf` selectors exist).
-  **Receipt:** `AssertionError: expected 27 selectors (24 + the three #520 _wf split
-  entries), got 24`, EXIT=1.
+  generator. Expected failure: the selector census asserts 27 (24 + the three #520
+  `_wf` split entries) and the unmodified generator yields 24, EXIT=1.
 - P2 (GREEN): same command post-fix — PASS, including the fail-closed and local-mode
   legs. **Receipt:** `PASS: deploy-mock-llm.sh selector generation`, EXIT=0, all four
   legs. shellcheck clean on both scripts.
