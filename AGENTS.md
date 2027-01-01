@@ -67,7 +67,8 @@ facts it references. Never assume these for other repositories.
   `coderabbit-review-loop` skill — or escalated to the owner; there is no
   third path. The first line of the session's triage reply reads
   `skill loaded: coderabbit-review-loop` (the load receipt; the one
-  sanctioned no-preamble exception, receipted at R35). Any commit added to a review loop that did not follow the
+  sanctioned no-preamble exception, receipted in the rules repo's
+  decline-first-ruling ledger). Any commit added to a review loop that did not follow the
   skill (skipped plan review, skipped probes, skipped mutation checks,
   unreceipted findings, inspection-only dispositions, the load receipt
   absent) WILL BE REVERTED.
