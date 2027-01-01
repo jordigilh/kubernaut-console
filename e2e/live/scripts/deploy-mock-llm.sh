@@ -348,12 +348,15 @@ YAML
 # test/services/mock-llm/scenarios/scenario_history_selection_2496.go:73-76).
 # Selector-level root_cause/severity/workflow_id/action_type are the
 # MINIMUM the discovery-phase submit rebuild is ASSUMED to need (upstream
-# 2496 pattern); sufficiency of this thin RCA set is a live-validation
+# 2496 pattern); sufficiency of this thin typed set is a live-validation
 # watch-item (#519 plan §1 "What the suite cannot catch", item d) —
 # deliberately no contributing_factors, which the interactive and signal
 # emitters set for their own rebuild paths. action_type IS carried: the
 # discovery planner queries list_workflows by it (the same constraint the
-# signal selectors' action_type pin records).
+# signal selectors' action_type pin records). The served arguments carry
+# confidence/investigation_outcome/actionable in parity with
+# emit_signal_selector, the other ka-caller submit on the same rebuild
+# path (its both-paths-complete rule, kubernaut#2732/#497 run evidence).
 emit_discovery_selector() {
   local sel_name="$1" ns="$2" workflow_name="$3" action_type="$4" severity="$5" summary="$6"
   local uuid
@@ -375,6 +378,9 @@ emit_discovery_selector() {
             root_cause_analysis:
               summary: "${summary}"
               severity: "${severity}"
+            confidence: 0.95
+            investigation_outcome: "actionable"
+            actionable: true
 YAML
 }
 

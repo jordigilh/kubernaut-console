@@ -259,6 +259,7 @@ for sel_name, sel in by.items():
             assert sel["tool_call"]["name"] == "submit_result_with_workflow", sel_name
             dargs = sel["tool_call"]["arguments"]
             assert dargs["workflow_id"] and dargs["root_cause_analysis"]["summary"] and dargs["root_cause_analysis"]["severity"], sel_name
+            assert dargs["confidence"] == 0.95 and dargs["investigation_outcome"] == "actionable" and dargs["actionable"] is True, sel_name
             assert sel["root_cause"] and sel["severity"] and sel["workflow_id"], sel_name
 mem = by["console_e2e_signal_memory"]
 assert mem["signal_patterns"] == ["containermemoryexhaustionpredicted"], mem
