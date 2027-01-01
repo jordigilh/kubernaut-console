@@ -80,6 +80,14 @@ const TARGET = statefulsetPvcFailureTarget(fixtureNamespace("console-e2e-autonom
  */
 test.describe("Autonomous fire-and-forget fix — kubernaut_remediate, real cluster", () => {
   test("'Fix ...' request executes and verifies with zero pause for user interaction", async ({ page }) => {
+    // console#529 (owner disposition B on the first-run triage): the
+    // approval card for the autonomous RR never renders — the rr-watchdog
+    // disarms at the first healthy status observation and the single
+    // kubernaut_get_approval_request dispatch races the RAR's creation
+    // (lane receipt: one call, sub-second early, never retried). Re-opens
+    // with the watchdog fix — skip-allowlisted.
+    test.skip(true, "console#529: the approval card the gate step awaits is the watchdog's disarm defect — skip-allowlisted");
+    void page;
     await openConsole(page);
 
     // This suite's own screenshot/video/trace config is all on-failure only

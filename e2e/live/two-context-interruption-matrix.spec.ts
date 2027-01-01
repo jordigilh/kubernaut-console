@@ -113,15 +113,16 @@ import {
  *   OWASP ASVS V4  — fail-closed session fencing (M-7 backend part)
  */
 
-// #339 v3 (owner maximal-isolation ruling on the first-run triage): one
-// fixture namespace PER CELL — the shared fixtures accumulated cross-cell
-// state RO's safety machinery keys on (the firing alert's autonomous
-// pipeline re-spawns RRs on the cells' signal fingerprint; BR-ORCH-042
-// ConsecutiveFailures trips every three teardown-terminalized RRs). The
-// crashloop class self-heals at setup (seeded RR auto-executes, the alert
-// resolves, the fingerprint quiets with one Completed RR); only M-9's
-// approval-expiry leg (m9b) and J-3's workspace leg (j3b) use the
-// sensitive statefulset class.
+// One fixture namespace PER CELL (maximal isolation): a cell's RR
+// lifecycle must be the ONLY actor on its signal fingerprint — a shared
+// fixture's firing alert re-spawns RRs on the same fingerprint, and
+// BR-ORCH-042 ConsecutiveFailures blocks new RRs after three
+// failure-terminal ones. Every fixture keeps its alert rule (the seeded
+// signal is the RR-creation substrate). The crashloop class self-heals
+// at setup (seeded RR auto-executes, the alert resolves, the
+// fingerprint quiets with one Completed RR); only M-9's approval-expiry
+// leg (m9b) and J-3's workspace leg (j3b) use the sensitive statefulset
+// class.
 const nsCell = (cell: string) => fixtureNamespace(`console-e2e-339-${cell}`);
 /**
  * The P-cell fixtures (CodeRabbit round 1, owner option A 2026-12-21;
@@ -280,6 +281,12 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-3: status subscription drop/reconnect — a fresh subscription reports the CURRENT phase, never replay or a driver claim", async ({ page }) => {
+    // console#529 (owner disposition B on the first-run triage): the
+    // approval-pickup watchdog disarms at the first healthy observation,
+    // so a severed status channel never resubscribes. Re-opens with the
+    // watchdog fix — skip-allowlisted.
+    test.skip(true, "console#529: the resubscribe the cell requires is the watchdog's disarm defect — skip-allowlisted");
+    void page;
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2);
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-m3");
     try {
@@ -1267,7 +1274,7 @@ test.describe("#339 pane cells (ADR-014)", () => {
       // the sessions are interactive (the KA Lease manager counts
       // interactive investigation sessions per (rr_id, username) —
       // ADR-014 §7 — not browser MCP transport sessions). OCR round 2:
-      // the targets CYCLE through every #339 fixture (the per-cell
+      // the targets CYCLE through every fixture namespace (the per-cell
       // m-fixtures + p/q/r/s) —
       // P-4 never approves or executes, so every RR is cancelled in
       // teardown and no fixture is healed; cycling gives every pane an
