@@ -141,13 +141,20 @@ _DUMMY_VALUES_LOWER = {value.lower() for value in E2E_DUMMY_CREDENTIALS}
 
 def is_dummy_assignment(data: bytes, match: "re.Match[bytes]") -> bool:
     start = match.start(1)
+    # A QUOTED value extends through its CLOSING quote (or end of line):
+    # terminators inside quotes are part of the value, so a real secret
+    # like "password, ..." inside quotes compares in full and is NOT
+    # exempted. Unquoted values keep the terminator set (whitespace,
+    # quotes, structural punctuation) — those characters genuinely end
+    # an unquoted token.
     end = start
-    # Terminate on structural punctuation too, not just whitespace/quotes:
-    # aria/error-context snapshots embed values inside parentheses, commas,
-    # braces and angle brackets, and a dummy followed by those must still
-    # compare as the bare dummy.
-    while end < len(data) and data[end] not in b" \t\r\n\"'(){}[]<>,;":
-        end += 1
+    opening = data[start - 1 : start]
+    if opening in (b'"', b"'"):
+        while end < len(data) and data[end] not in b"\r\n" and data[end] != opening[0]:
+            end += 1
+    else:
+        while end < len(data) and data[end] not in b" \t\r\n\"'(){}[]<>,;":
+            end += 1
     return data[start:end].lower() in _DUMMY_VALUES_LOWER
 
 

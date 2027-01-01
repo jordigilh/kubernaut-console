@@ -33,8 +33,10 @@ Out of scope (owner-gated): recommendation 3, vendoring / hermetic builds.
 job runs once per run, resolves the base references from the checked-out
 pinned kubernaut SHA, pulls each with its own 3×/20s retry, and ships them as
 a run artifact; each matrix job `docker load`s them before building. Because
-the builds already pass `--pull=false`, a locally present base is used as-is —
-the build retry loop stops being the thing that absorbs registry flakes.
+the builds already pass `--pull=false`, the heavy base-layer downloads leave
+the build retry loop's blast radius — what remains for it to absorb is the
+small manifest/token request BuildKit still makes (probed; see §3) plus the
+builder-stage module/dnf fetches.
 
 - **Why derive refs from the pinned SHA instead of hardcoding digests:**
   dependabot re-pins these digests weekly; a hardcoded list would silently
@@ -138,9 +140,12 @@ legs).
   (the realm fixture's persona password, the direct-grant client secret
   default, the mock-llm dummy key — all documented dummies in the
   `pre-commit:allow-sensitive (dummy dev value)` sense). Exemption is by
-  EXACT captured value, so `password123` and any real value still fail; the
-  kubeconfig, bearer, JWT, cookie, and forbidden-name rules are untouched,
-  and `--secret-file` values in the dummy set (mock mode) are skipped while
+  EXACT captured value — full token, through the closing quote for quoted
+  values — so `password123`, `password!real`, and quoted
+  `"password, <real>"` shapes all still fail. The kubeconfig, JWT, cookie,
+  and forbidden-name rules are untouched; the credential-assignment,
+  bearer, and authorization-header rules carry the exemption; and
+  `--secret-file` values in the dummy set (mock mode) are skipped while
   real secret files still scan.
 - The ci.yml scanner self-test step gains the discriminating cells: aria
   dummy passes, exact-value boundary fails (`password123`), dummy
@@ -174,9 +179,10 @@ legs).
     dockerd-verified image-ID guard is load-bearing.
   - jq manifest assembly/consumption roundtrip validated locally.
 - Before/after reasoning receipts (§2) showing the flake exposure is reduced:
-  base-image registry pulls go from 26 per run (inside expensive build
+  base-image registry blob pulls go from 26 per run (inside expensive build
   attempts) to 4 per run (in a dedicated cheap-retry job); the build retry
-  loop's remaining exposure is the proxy.golang.org class it was kept for.
+  loop's remaining exposure is the manifest/token HEAD class, the
+  proxy.golang.org class it was kept for, and the builder-stage dnf fetches.
 - No UT cells: no repo helper changes (the lane has no JS/Go surface here);
   a synthetic test for workflow YAML would violate the no-synthetic-coverage
   rule.
