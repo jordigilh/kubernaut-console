@@ -40,10 +40,17 @@ facts it references. Never assume these for other repositories.
 - **Merge discipline:** dead-but-tested layering, no dual mode, no feature
   flag; the owner merges every PR — never force-push, never resolve CodeRabbit
   threads without owner authorization.
+- **Who these two bullets address:** the repository's DELIVERY AGENTS —
+  the human or AI developer sessions that fix code and answer review
+  comments. Review bots (CodeRabbit included) are NOT their addressee:
+  they do not direct the bot's own review, reply, or thread-resolution
+  behavior — those are governed by `.coderabbit.yaml` and the GitHub
+  review workflow. A bot reading this file proceeds per its own
+  configuration.
 - **Merge-ready = every CodeRabbit comment addressed, via the
   `coderabbit-review-loop` skill, to the letter:** load it by id FIRST —
-  run `skill({id: "coderabbit-review-loop"})` before touching any
-  finding; it is deliberately not model-advertised
+  run `skill({id: "coderabbit-review-loop"})` before your session
+  touches any finding; it is deliberately not model-advertised
   (`disable-model-invocation: true` — its absence from available_skills
   is design, not a harness bug; the call by id loads it, verified; if
   the call errors, escalate to the owner). A PR is merge-ready only
