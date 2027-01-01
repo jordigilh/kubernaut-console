@@ -18,11 +18,14 @@ from typing import Iterable
 RULES: tuple[tuple[str, re.Pattern[bytes]], ...] = (
     (
         "authorization header",
-        re.compile(rb"(?i)\b(?:authorization|proxy-authorization)\s*[:=]\s*(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}"),
+        re.compile(rb"(?i)\b(?:authorization|proxy-authorization)\s*[:=]\s*(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{12,})"),
     ),
     (
         "bearer token",
-        re.compile(rb"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"),
+        # Group 1 enables the exact-value dummy exemption: mock-mode
+        # artifacts legitimately carry `Authorization: Bearer
+        # mock-llm-e2e-key` (the mock provider's documented dummy key).
+        re.compile(rb"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})"),
     ),
     (
         "cookie header",
@@ -139,7 +142,11 @@ _DUMMY_VALUES_LOWER = {value.lower() for value in E2E_DUMMY_CREDENTIALS}
 def is_dummy_assignment(data: bytes, match: "re.Match[bytes]") -> bool:
     start = match.start(1)
     end = start
-    while end < len(data) and data[end] not in b" \t\r\n\"'":
+    # Terminate on structural punctuation too, not just whitespace/quotes:
+    # aria/error-context snapshots embed values inside parentheses, commas,
+    # braces and angle brackets, and a dummy followed by those must still
+    # compare as the bare dummy.
+    while end < len(data) and data[end] not in b" \t\r\n\"'(){}[]<>,;":
         end += 1
     return data[start:end].lower() in _DUMMY_VALUES_LOWER
 
@@ -190,6 +197,16 @@ def main() -> None:
                     match
                     for match in matches
                     if not is_dummy_assignment(data, match)
+                ]
+            elif label in ("bearer token", "authorization header"):
+                # Same exact-value dummy exemption: mock-mode artifacts carry
+                # `Authorization: Bearer mock-llm-e2e-key`. The class-bounded
+                # capture IS the value extent for these rules (a dummy
+                # followed by class characters no longer equals the dummy).
+                matches = [
+                    match
+                    for match in matches
+                    if match.group(1).lower() not in _DUMMY_VALUES_LOWER
                 ]
             if matches:
                 violations.append((path, label))

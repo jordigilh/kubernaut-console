@@ -576,6 +576,10 @@ jobs:
             declare -A arg_defaults=()
             declare -A stages=()
             from_bases=()
+            # mapfile does not clear its target on empty input — without
+            # this an empty extraction would inherit the previous
+            # Dockerfile's entries.
+            extracted=()
             extraction="$(mktemp)"
             # Dockerfile instructions are case-insensitive (from/arg are
             # legal lowercase) and allow any whitespace run after the
@@ -587,8 +591,8 @@ jobs:
             sed -n \
               -e 's/^[[:space:]]*[Aa][Rr][Gg][[:space:]]\+\([A-Z_][A-Z0-9_]*\)=\([^[:space:]]*\).*/\1=\2/p' \
               -e 's/^[[:space:]]*[Ff][Rr][Oo][Mm][[:space:]]\+\(--platform=[^[:space:]]\+[[:space:]]\+\)\?\([^[:space:]]\+\)\([[:space:]]\+[Aa][Ss][[:space:]]\+\([A-Za-z0-9][A-Za-z0-9_.-]*\)\)\?.*/\2\t\4/p' \
-              -e 's/^[[:space:]]*[Cc][Oo][Pp][Yy][[:space:]]\+--from=\([^[:space:]]\+\).*/\1\t/p' \
-              -e 's/^[[:space:]]*[Rr][Uu][Nn][[:space:]]\+--mount=from=\([^,[:space:]]\+\).*/\1\t/p' \
+              -e 's/^[[:space:]]*[Cc][Oo][Pp][Yy]\b.*--from=\([^[:space:]]\+\).*/\1\t/p' \
+              -e 's/^[[:space:]]*[Rr][Uu][Nn]\b.*--mount=[^[:space:]]*from=\([^,[:space:]]\+\).*/\1\t/p' \
               "${path}" > "${extraction}" || {
                 echo "::error::failed to extract base references from ${path}" >&2
                 rm -f "${extraction}"
@@ -598,7 +602,12 @@ jobs:
             rm -f "${extraction}"
             for line in "${extracted[@]}"; do
               if [[ "${line}" =~ ^[A-Z_][A-Z0-9_]*= ]]; then
-                arg_defaults["${line%%=*}"]="${line#*=}"
+                # Strip a legal quoted default (`ARG X="ref"`) so the value
+                # reaches the digest check bare, not as a loud false miss.
+                value="${line#*=}"
+                value="${value%\"}"
+                value="${value#\"}"
+                arg_defaults["${line%%=*}"]="${value}"
                 continue
               fi
               base="${line%%$'\t'*}"

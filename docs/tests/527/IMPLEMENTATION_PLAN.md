@@ -153,9 +153,10 @@ legs).
 
 ## 5. Gates
 
-- `actionlint` (with its shellcheck pass) on the changed workflow — clean;
-  no Go/TS delta exists (console source untouched — only the workflow and
-  this doc changed), so the eslint/tsc baselines hold by absence of a delta.
+- `actionlint` (with its shellcheck pass) on the changed workflows — clean;
+  no Go/TS source delta exists in console code (the workflow files, the
+  scanner helper, and this doc are the whole delta), so the eslint/tsc
+  baselines hold by absence of a delta.
 - Empirical probes (all run at implementation HEAD):
   - Reference extraction: the exact sed/grep pipeline from the prefetch step
     run against kubernaut main HEAD Dockerfiles yields exactly the 4 expected
