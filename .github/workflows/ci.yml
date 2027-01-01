@@ -175,6 +175,24 @@ jobs:
           python3 e2e/live/scripts/scan-live-artifacts.py --secret-file "$fixture/dummy-secret.txt" "$fixture/error-context.md"
           printf 'Authorization: Bearer mock-llm-e2e-key\n' > "$fixture/error-context.md"
           python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md"
+          # Proxy-Authorization + Basic pins the authorization-header rule
+          # alone (no "bearer" token for the bearer rule to match).
+          printf 'Proxy-Authorization: Basic mock-llm-e2e-key\n' > "$fixture/error-context.md"
+          python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md"
+          printf 'Proxy-Authorization: Basic cccccccccccccccccccc\n' > "$fixture/error-context.md"
+          scan_output="$(python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md" 2>&1 || true)"
+          if ! grep -q 'artifact security scan failed' <<< "${scan_output}"; then
+            echo "::error::scanner exempted a real basic-auth token, or exited nonzero for a non-scan reason" >&2
+            exit 1
+          fi
+          # Full-extent terminator: a real value whose class-run prefix is
+          # the dummy must NOT be exempted ('!' is not a class character).
+          printf 'password: password!real-secret-99\n' > "$fixture/error-context.md"
+          scan_output="$(python3 e2e/live/scripts/scan-live-artifacts.py "$fixture/error-context.md" 2>&1 || true)"
+          if ! grep -q 'artifact security scan failed' <<< "${scan_output}"; then
+            echo "::error::scanner exempted a real value on the strength of a dummy prefix, or exited nonzero for a non-scan reason" >&2
+            exit 1
+          fi
           printf 'super-real-llm-key-9876543210' > "$fixture/real-secret.txt"
           printf 'llm log line: super-real-llm-key-9876543210\n' > "$fixture/error-context.md"
           scan_output="$(python3 e2e/live/scripts/scan-live-artifacts.py --secret-file "$fixture/real-secret.txt" "$fixture/error-context.md" 2>&1 || true)"
