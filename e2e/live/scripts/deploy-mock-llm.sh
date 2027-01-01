@@ -93,7 +93,7 @@ for selector in console_e2e_signal_statefulset console_e2e_signal_memory console
   console_e2e_signal_statefulset_wf_select console_e2e_signal_memory_wf_select console_e2e_signal_crashloop_wf_select \
   console_e2e_approval console_e2e_approval_decline console_e2e_approvals_review \
   console_e2e_approvals_review_2 console_e2e_full_remediation console_e2e_lifecycle \
-  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q console_e2e_339_r console_e2e_339_s; do
+  console_e2e_audit_lifecycle console_e2e_339_p console_e2e_339_q console_e2e_339_r console_e2e_339_s; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
@@ -530,15 +530,33 @@ selectors_yaml+=$'\n'"$(emit_signal_selector console_e2e_signal_crashloop \
 # their own RR deterministically instead of racing one selector (#309
 # class-1 precedent: a fixture namespace without its selector stalls the
 # journey at the 300s investigation wait).
-selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_a \
-  "$(fixture_ns console-e2e-339-a)" Deployment worker apps/v1 \
-  crashloop-rollback-v1 high \
-  "The worker Deployment is in CrashLoopBackOff after a bad release." \
-  rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
-selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_339_b \
-  "$(fixture_ns console-e2e-339-b)" StatefulSet kv-store apps/v1 \
-  fix-statefulset-pvc-v1 critical \
-  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+# #339 v3 (owner maximal-isolation ruling on the first-run triage,
+# issuecomment-8274919934): one fixture namespace PER CELL — the shared
+# fixtures accumulated cross-cell state RO's safety machinery keys on (the
+# firing alert's autonomous pipeline re-spawns RRs on the cells' signal
+# fingerprint; BR-ORCH-042 ConsecutiveFailures trips every three
+# teardown-terminalized RRs). Crashloop-class second panes (m4b, m8b) and
+# M-6's decision-pending pane are live-pane witnesses for which the
+# self-healing crashloop class suffices; only M-9's approval-expiry leg
+# (m9b) and J-3's workspace leg (j3b) need the sensitive statefulset class.
+# Every fixture keeps its alert rule: the seeded signal is the RR-creation
+# substrate (an alertless fixture never creates an RR — lane receipt,
+# inert-fixture probe).
+for cell in m1 m2 m3 m4a m4b m5a m5b m5c m6 m7 m8a m8b m9a m10 j1a j3a; do
+  selectors_yaml+=$'\n'"$(emit_interactive_selector "console_e2e_339_${cell}" \
+    "$(fixture_ns "console-e2e-339-${cell}")" Deployment worker apps/v1 \
+    crashloop-rollback-v1 high \
+    "The worker Deployment is in CrashLoopBackOff after a bad release." \
+    rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
+  overrides_yaml+=$'\n'"  console_e2e_339_${cell}:"$'\n'"    confidence: 0.95"
+done
+for cell in m9b j3b; do
+  selectors_yaml+=$'\n'"$(emit_interactive_selector "console_e2e_339_${cell}" \
+    "$(fixture_ns "console-e2e-339-${cell}")" StatefulSet kv-store apps/v1 \
+    fix-statefulset-pvc-v1 critical \
+    "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+  overrides_yaml+=$'\n'"  console_e2e_339_${cell}:"$'\n'"    confidence: 0.95"
+done
 # #339 P-cells (CodeRabbit round 1, owner option A): two MATRIX-ONLY
 # statefulset fixtures so P-1..P-3 can drive real MCP tool dispatches
 # (select_workflow / approve) through the per-pane clients — executing a

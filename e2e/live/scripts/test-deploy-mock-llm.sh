@@ -62,7 +62,9 @@ docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 assert [d["kind"] for d in docs] == ["ConfigMap", "Deployment", "Service"], "manifest docs"
 cfg = yaml.safe_load(docs[0]["data"]["scenarios.yaml"])
 sels = cfg["scenario_selectors"]
-assert len(sels) == 27, f"expected 27 selectors, got {len(sels)}"
+# 25 base selectors + 18 per-cell #339 v3 fixtures (16 crashloop + 2
+# statefulset), replacing the two shared a/b pane fixtures.
+assert len(sels) == 43, f"expected 43 selectors, got {len(sels)}"
 
 by = {s["name"]: s for s in sels}
 assert len(by) == len(sels), "duplicate selector names"
@@ -165,19 +167,24 @@ for name, ns in (("console_e2e_approvals_review", "console-e2e-approvals-review-
 # (a selector keyworded to one #339 namespace but investigating the sibling
 # fixture's target would pass every structural check and still cross the
 # two RRs — exactly what J-4 exists to catch).
+# #339 v3 (owner maximal-isolation ruling, first-run triage): per-cell
+# fixture namespaces replace the two shared pane fixtures. The crashloop
+# tuple shape (worker Deployment, rollback alternatives) covers every
+# live-pane witness; the statefulset tuple shape covers only m9b (M-9's
+# approval-expiry leg) and j3b (J-3's workspace leg) — the two legs that
+# need the sensitive class's approval gate.
 for name, ns, kind, target, workflow, alts in (
-    ("console_e2e_339_a", "console-e2e-339-a-r999", "Deployment", "worker",
-     "crashloop-rollback-v1", ["rollback-deployment-v1", "crashloop-rollback-risk-v1"]),
-    ("console_e2e_339_b", "console-e2e-339-b-r999", "StatefulSet", "kv-store",
-     "fix-statefulset-pvc-v1", None),
-    ("console_e2e_339_p", "console-e2e-339-p-r999", "StatefulSet", "kv-store",
-     "fix-statefulset-pvc-v1", None),
-    ("console_e2e_339_q", "console-e2e-339-q-r999", "StatefulSet", "kv-store",
-     "fix-statefulset-pvc-v1", None),
-    ("console_e2e_339_r", "console-e2e-339-r-r999", "StatefulSet", "kv-store",
-     "fix-statefulset-pvc-v1", None),
-    ("console_e2e_339_s", "console-e2e-339-s-r999", "StatefulSet", "kv-store",
-     "fix-statefulset-pvc-v1", None),
+    *[
+        (f"console_e2e_339_{cell}", f"console-e2e-339-{cell}-r999", "Deployment", "worker",
+         "crashloop-rollback-v1", ["rollback-deployment-v1", "crashloop-rollback-risk-v1"])
+        for cell in ("m1", "m2", "m3", "m4a", "m4b", "m5a", "m5b", "m5c",
+                     "m6", "m7", "m8a", "m8b", "m9a", "m10", "j1a", "j3a")
+    ],
+    *[
+        (f"console_e2e_339_{cell}", f"console-e2e-339-{cell}-r999", "StatefulSet", "kv-store",
+         "fix-statefulset-pvc-v1", None)
+        for cell in ("m9b", "j3b", "p", "q", "r", "s")
+    ],
 ):
     t = by[name]
     assert t["keywords"] == [ns], (name, t["keywords"])
@@ -395,8 +402,12 @@ assert cl["tool_call"]["name"] == "submit_result", cl
 assert cl["action_type"] == "RollbackDeployment", "default registry crashloop is RestartDeployment (crashloop-config-fix) which no catalog workflow matches"
 assert sig["workflow_id"] == "aaaaaaaa-0000-0000-0000-000000000003"
 
-assert sorted(cfg["scenarios"]) == [
-    "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s",
+assert sorted(cfg["scenarios"]) == sorted([
+    *[f"console_e2e_339_{cell}" for cell in (
+        "m1", "m10", "m2", "m3", "m4a", "m4b", "m5a", "m5b", "m5c", "m6",
+        "m7", "m8a", "m8b", "m9a", "m9b", "j1a", "j3a", "j3b",
+        "p", "q", "r", "s",
+    )],
     "console_e2e_approval", "console_e2e_approval_decline",
     "console_e2e_approvals_review", "console_e2e_approvals_review_2",
     "console_e2e_audit_lifecycle", "console_e2e_full_remediation",
@@ -405,8 +416,12 @@ assert sorted(cfg["scenarios"]) == [
     "console_e2e_signal_memory_wf_select", "console_e2e_signal_statefulset",
     "console_e2e_signal_statefulset_wf_select",
     "crashloop", "oomkilled",
-], "scenario overrides"
-for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_signal_statefulset_wf_select", "console_e2e_signal_memory_wf_select", "console_e2e_signal_crashloop_wf_select", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle", "console_e2e_339_a", "console_e2e_339_b", "console_e2e_339_p", "console_e2e_339_q", "console_e2e_339_r", "console_e2e_339_s"):
+]), "scenario overrides"
+for sel in ("console_e2e_signal_statefulset", "console_e2e_signal_memory", "console_e2e_signal_crashloop", "console_e2e_signal_statefulset_wf_select", "console_e2e_signal_memory_wf_select", "console_e2e_signal_crashloop_wf_select", "console_e2e_approval", "console_e2e_approval_decline", "console_e2e_approvals_review", "console_e2e_approvals_review_2", "console_e2e_audit_lifecycle", "console_e2e_full_remediation", "console_e2e_lifecycle",
+            *[f"console_e2e_339_{cell}" for cell in (
+                "m1", "m10", "m2", "m3", "m4a", "m4b", "m5a", "m5b", "m5c",
+                "m6", "m7", "m8a", "m8b", "m9a", "m9b", "j1a", "j3a", "j3b",
+                "p", "q", "r", "s")]):
     assert cfg["scenarios"][sel]["confidence"] == 0.95, "confidence override required (respondWithSubmitToolCall rebuilds signal submits from typed fields; interactive chat selectors need it for the AF-conversation match)"
 print("fleet manifest OK")
 PY

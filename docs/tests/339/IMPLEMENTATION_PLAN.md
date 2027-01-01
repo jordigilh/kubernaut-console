@@ -96,11 +96,28 @@ a mid-journey expiry is a valid observation, recorded with which bound fired.
 The KA `maxSessions` global cap (typed `max_sessions` error) is recorded as a
 capacity bound so a capacity refusal is not misread as a concurrency failure.
 
-**Fixtures (unchanged):** two independent fixture classes from
-`e2e/live/scripts/fixtures.list` — one crashloop, one
-statefulset-pvc-failure — each in its own namespace with its own signal,
-target, and mock-llm interactive selector under the #316 selector discipline
-(caller-scoped, phase-correct, keyword-collision-tested; `fixtures.list`
+**Fixtures (amended v3, 2027-01-01 — owner maximal-isolation ruling on the
+first-run triage, issuecomment-8274919934):** one fixture namespace PER CELL
+instead of two shared fixtures. The first live run (53012062804 + lane
+kubernaut-339r1) proved the shared fixtures accumulate cross-cell state RO's
+safety machinery keys on: the firing alert's autonomous pipeline continuously
+re-spawns RRs on the cells' signal fingerprint (a force-deleted Blocked RR
+re-created itself mid-run), and BR-ORCH-042 ConsecutiveFailures trips every
+three teardown-terminalized RRs. Per-cell isolation removes the class. Map:
+crashloop class — `console-e2e-339-m1|-m2|-m3|-m4a|-m5a|-m5b|-m5c|-m6|-m7|-m8a|-m8b|-m9a|-m10|-j1a|-j3a|-m4b`;
+statefulset-pvc-failure class — `console-e2e-339-m9b|-j3b` (only M-9's
+approval-expiry leg and J-3's workspace leg need the sensitive class; every
+other second pane is a live-pane witness for which the crashloop class
+suffices). Two first-run facts shape the design: the seeded signal is the
+RR-creation substrate (an alertless fixture never creates an RR — lane
+receipt, inert-fixture probe), so every fixture keeps its alert rule; and the
+crashloop class self-heals at setup (the seeded autonomous RR auto-executes,
+the alert resolves, the fingerprint quiets with one Completed RR — which
+breaks every failure chain), so crashloop fixtures carry no churn.
+Statefulset fixtures retain the 15-min approval-TTL cycle on their seeded
+RRs; per-cell isolation keeps each such fingerprint under the breaker
+threshold within the suite's runtime. Each fixture namespace keeps its own
+keyworded interactive selector under the #316 discipline (`fixtures.list`
 invariant enforced by `test-deploy-mock-llm.sh`).
 
 ## 2. Interruption/status-observation/recovery matrix — per-pane disposition
@@ -604,3 +621,19 @@ surface must be confirmed against the lane workflow at implementation.
    lands inside this harness's production scope or stays presentation-only
    and out of the PR — recommendation: out; file as a #389 strand-2 sibling
    if the journey surfaces the need.
+
+### First-run triage rulings (2027-01-01, on issuecomment-8274919934)
+
+4. **RR terminal phase after cancelling a decision-pending session** —
+   undefined contract territory; routed upstream as
+   [kubernaut#2986](https://github.com/jordigilh/kubernaut/issues/2986)
+   (the AA's in-flight `decision_expired` processing races the cancel
+   path's session finalization; BR-ORCH-042 feeds on the resulting
+   `Failed`). No harness workaround; per-cell isolation (fixtures v3)
+   keeps each cell's teardown terminal below the breaker threshold while
+   the upstream discussion runs.
+5. **Approval-pickup watchdog disarm** (console #295 family:
+   autonomous-fix's approval-gate step + the M-3 resubscribe) —
+   console-side defect filed as
+   [#529](https://github.com/jordigilh/kubernaut-console/issues/529);
+   both cells ship skip-marked citing it (owner disposition B).

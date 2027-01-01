@@ -67,7 +67,7 @@ import {
  * Seeded-case reconciliation (review round 1, finding 6): cases ARE RRs —
  * the lane's alert ingestion creates the fixture's case BEFORE any pane
  * drives it. J-2's "RR-B does not exist yet" is therefore asserted as
- * "the seeded nsB case has NO interactive session yet"
+ * "the seeded j3b case has NO interactive session yet"
  * (hasNoInvestigationSession); pane B's J-3 investigation is what opens
  * the interactive path on that case. The runbook's §5 alert-ingestion
  * precondition applies (docs/tests/310/DEPLOYED_RUNBOOK.md).
@@ -80,11 +80,12 @@ import {
  * in skip-allowlist.json (the lane's skip gate makes the hold visible,
  * never silent).
  *
- * Fixture budget: two independent fixture classes per the plan §1 —
- * console-e2e-339-a (crashloop) for pane A / RR-A and
- * console-e2e-339-b (statefulset-pvc-failure) for pane B / RR-B — each
- * keyword-matched by its own mock-llm interactive selector
- * (console_e2e_339_a / console_e2e_339_b, the #316 discipline). The
+ * Fixture budget: per-cell v3 fixtures (the #339 first-run triage
+ * isolation ruling) — console-e2e-339-j1a (crashloop) for the
+ * J-1..J-2 leg's pane A / RR-A, and console-e2e-339-j3a (crashloop) +
+ * console-e2e-339-j3b (statefulset-pvc-failure) for the J-3..J-7 leg's
+ * pane A / pane B — each keyword-matched by its own mock-llm
+ * interactive selector (the #316 discipline). The
  * journey EXECUTES remediations (J-5/J-7), which heals both fixtures, so
  * this file MUST sort AFTER the interruption matrix
  * (two-context-interruption-matrix.spec.ts, which never executes a
@@ -114,7 +115,7 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
     // budget where the cell itself knows it (one investigation + session
     // waits + teardown).
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS + 120_000);
-    const nsA = fixtureNamespace("console-e2e-339-a");
+    const nsA = fixtureNamespace("console-e2e-339-j1a");
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-journey-j2");
     try {
       // J-1 — the principal signs in once in the frame. Identity is
@@ -176,7 +177,7 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
     } finally {
       stopScreenshots();
       // J-7's no-orphans contract applies per leg too: RR-A must be
-      // terminal before this file's (or the lane's) next nsA cell runs,
+      // terminal before this file's (or the lane's) next j1a cell runs,
       // or KA's per-target session_active dedup eats the next send.
       await cancelAndAwaitTerminal(page, nsA);
     }
@@ -189,8 +190,8 @@ test.describe("#339 two-context journey (J-1..J-7)", () => {
     );
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2 + REAL_VERIFICATION_TIMEOUT_MS + 300_000);
 
-    const nsA = fixtureNamespace("console-e2e-339-a");
-    const nsB = fixtureNamespace("console-e2e-339-b");
+    const nsA = fixtureNamespace("console-e2e-339-j3a");
+    const nsB = fixtureNamespace("console-e2e-339-j3b");
     const stopScreenshots = startPeriodicScreenshots(page, "two-context-journey-j3-7");
     const cancels = countKeepaliveCancels(page);
     const invokes = countInvestigationInvokes(page);
