@@ -509,9 +509,214 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
+  prefetch-kubernaut-base-images:
+    name: Prefetch Kubernaut base images
+    # #527: pull the pinned base images once per run so the build matrix
+    # consumes them from this artifact (docker load) instead of every job
+    # re-pulling from the Red Hat registries inside its build retry loop
+    # (6 of the 7 flakes the issue traces are base-image pulls).
+    needs: resolve-pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Kubernaut source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: jordigilh/kubernaut
+          ref: ${{ needs.resolve-pins.outputs.kubernaut_sha }}
+          path: kubernaut
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Pull pinned base images
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Derive the base references from the same pinned SHA the matrix
+          # builds: dependabot re-pins these digests weekly, so a hardcoded
+          # list here would silently desync and drop the protection. Every
+          # FROM base in these Dockerfiles must resolve to a digest-pinned
+          # registry reference — `scratch`, a literal, or an ARG default —
+          # and anything else (a missing Dockerfile, an unexpanded ${...},
+          # a host-less FROM like golang:1.26@sha256:…) fails loudly
+          # instead of silently reverting that base to an in-build registry
+          # pull (#527).
+          dockerfiles=(aianalysis apifrontend authwebhook data-storage \
+            effectivenessmonitor-controller fleetmetadatacache gateway \
+            kubernautagent notification-controller \
+            remediationorchestrator-controller signalprocessing-controller \
+            workflowexecution-controller db-migrate)
+          # Parity guard: this list and the repo's non-runtime Dockerfiles
+          # must match exactly — a matrix addition lands as a new Dockerfile
+          # upstream, and any drift fails loudly instead of silently
+          # dropping a service's bases from the prefetch.
+          mapfile -t present < <(
+            for f in kubernaut/docker/*.Dockerfile; do
+              case "${f}" in *.runtime.Dockerfile) continue ;; esac
+              basename="${f##*/}"
+              printf '%s\n' "${basename%.Dockerfile}"
+            done | sort
+          )
+          if ! diff <(printf '%s\n' "${dockerfiles[@]}" | sort) <(printf '%s\n' "${present[@]}") > /dev/null; then
+            echo "::error::prefetch Dockerfile list drifted from kubernaut/docker/ (non-runtime); update the build matrix and this list together" >&2
+            diff <(printf '%s\n' "${dockerfiles[@]}" | sort) <(printf '%s\n' "${present[@]}") >&2 || true
+            exit 1
+          fi
+          refs=()
+          for dockerfile in "${dockerfiles[@]}"; do
+            path="kubernaut/docker/${dockerfile}.Dockerfile"
+            if [[ ! -f "${path}" ]]; then
+              echo "::error::missing Dockerfile ${path} at the pinned kubernaut SHA" >&2
+              exit 1
+            fi
+            # ARG defaults and stage names resolve per-file: a shared map
+            # would let one Dockerfile's ARG silently overwrite another's
+            # and resolve FROMs against a base that file never declares.
+            declare -A arg_defaults=()
+            declare -A stages=()
+            from_bases=()
+            # mapfile does not clear its target on empty input — without
+            # this an empty extraction would inherit the previous
+            # Dockerfile's entries.
+            extracted=()
+            extraction="$(mktemp)"
+            # Dockerfile instructions are case-insensitive (from/arg are
+            # legal lowercase) and allow any whitespace run after the
+            # instruction word; ARG variable NAMES stay case-sensitive (an
+            # all-lowercase name with a FROM reference resolves or fails
+            # loudly below). COPY --from=<image> and RUN --mount=from=<image>
+            # name base images too (stage-name values are skipped in the
+            # collection loop), so they emit the same token\tstage shape.
+            sed -n \
+              -e 's/^[[:space:]]*[Aa][Rr][Gg][[:space:]]\+\([A-Z_][A-Z0-9_]*\)=\([^[:space:]]*\).*/\1=\2/p' \
+              -e 's/^[[:space:]]*[Ff][Rr][Oo][Mm][[:space:]]\+\(--platform=[^[:space:]]\+[[:space:]]\+\)\?\([^[:space:]]\+\)\([[:space:]]\+[Aa][Ss][[:space:]]\+\([A-Za-z0-9][A-Za-z0-9_.-]*\)\)\?.*/\2\t\4/p' \
+              -e 's/^[[:space:]]*[Cc][Oo][Pp][Yy]\b.*--from=\([^[:space:]]\+\).*/\1\t/p' \
+              -e 's/^[[:space:]]*[Rr][Uu][Nn]\b.*--mount=[^[:space:]]*from=\([^,[:space:]]\+\).*/\1\t/p' \
+              "${path}" > "${extraction}" || {
+                echo "::error::failed to extract base references from ${path}" >&2
+                rm -f "${extraction}"
+                exit 1
+              }
+            mapfile -t extracted < "${extraction}"
+            rm -f "${extraction}"
+            for line in "${extracted[@]}"; do
+              if [[ "${line}" =~ ^[A-Z_][A-Z0-9_]*= ]]; then
+                # Strip a legal quoted default (`ARG X="ref"`) so the value
+                # reaches the digest check bare, not as a loud false miss.
+                value="${line#*=}"
+                value="${value%\"}"
+                value="${value#\"}"
+                arg_defaults["${line%%=*}"]="${value}"
+                continue
+              fi
+              base="${line%%$'\t'*}"
+              stage="${line#*$'\t'}"
+              if [[ -n "${stage}" ]]; then
+                stages["${stage,,}"]=1
+              fi
+              # Collect the RAW token: stage/scratch/numeric-index skips
+              # happen in the resolution pass below, once every stage in
+              # the file is known (BuildKit allows forward stage
+              # references — probed on dockerd 27).
+              from_bases+=("${base}")
+            done
+            for base in "${from_bases[@]}"; do
+              # scratch, numeric stage indices (COPY --from=0), and any
+              # stage name — including stages declared later in the file —
+              # are not registry bases.
+              if [[ "${base}" == "scratch" ]] || [[ "${base}" =~ ^[0-9]+$ ]] || [[ -n "${stages["${base,,}"]:-}" ]]; then
+                continue
+              fi
+              candidate="${base}"
+              depth=0
+              # Splice ${VAR} occurrences in place (never replace the whole
+              # reference): a composite like quay.io/${NS}/base@sha256:x
+              # must survive intact so the digest check below validates the
+              # COMPOSED string — replacing wholesale would bypass it.
+              while [[ "${candidate}" == *"\${"* ]]; do
+                depth=$((depth + 1))
+                if (( depth > 3 )); then
+                  echo "::error::base reference '${base}' in ${path} nests variables more than 3 deep; refusing to guess" >&2
+                  exit 1
+                fi
+                var="${candidate#*"\${"}"
+                var="${var%%\}*}"
+                if [[ -z "${arg_defaults[${var}]:-}" ]]; then
+                  echo "::error::variable \${${var}} in base reference '${base}' (${path}) has no ARG default; refusing to guess its base image" >&2
+                  exit 1
+                fi
+                pattern="\${${var}}"
+                candidate="${candidate/"${pattern}"/${arg_defaults[${var}]}}"
+              done
+              if [[ "${candidate}" =~ ^[a-z0-9.-]+(:[0-9]+)?/.+@sha256:[0-9a-f]{64}$ ]]; then
+                refs+=("${candidate}")
+              else
+                echo "::error::base image '${candidate}' (from ${base} in ${path}) is not a digest-pinned registry reference; refusing to silently drop its prefetch" >&2
+                exit 1
+              fi
+            done
+          done
+          if (( ${#refs[@]} == 0 )); then
+            echo "::error::no base-image references resolved from the kubernaut Dockerfiles" >&2
+            exit 1
+          fi
+          mapfile -t refs < <(printf '%s\n' "${refs[@]}" | sort -u)
+
+          mkdir -p artifact
+          entries=()
+          for ref in "${refs[@]}"; do
+            # Same 3x/20s soak the build loop uses (#527 rec 1), moved to
+            # the cheap operation so a registry flake no longer burns a
+            # full build attempt.
+            attempt=0
+            until docker pull --platform linux/amd64 "${ref}"; do
+              attempt=$((attempt + 1))
+              if (( attempt >= 3 )); then
+                echo "::error::docker pull for ${ref} failed after ${attempt} attempts" >&2
+                exit 1
+              fi
+              echo "docker pull for ${ref} failed (attempt ${attempt}); retrying in 20s"
+              sleep 20
+            done
+            # Save by the pulled reference; load restores the content by
+            # image ID and does NOT re-register the digest reference
+            # (probed on dockerd 27 in dind: inspect-by-digest-ref fails
+            # post-load) — but `docker build --pull=false` resolves
+            # FROM tag@digest against the content store, which the probe
+            # confirmed builds green. The matrix guard therefore checks
+            # the image ID recorded here.
+            archive="$(printf '%s' "${ref}" | tr '/:@' '_').tar.gz"
+            # tr is not injective over arbitrary references (e.g. a host
+            # with a port vs a path segment) — fail loudly on a collision
+            # instead of one base silently overwriting another's archive.
+            if [[ -e "artifact/${archive}" ]]; then
+              echo "::error::archive name collision for ${ref}" >&2
+              exit 1
+            fi
+            docker save "${ref}" | gzip -1 > "artifact/${archive}"
+            image_id="$(docker image inspect "${ref}" --format '{{.Id}}')"
+            entries+=("$(jq -nc --arg reference "${ref}" --arg image_id "${image_id}" --arg archive "${archive}" \
+              '{reference:$reference,imageID:$image_id,archive:$archive}')")
+          done
+          printf '%s\n' "${entries[@]}" | jq -s '{kind:"kubernaut-base-images",images:.}' > artifact/base-images.json
+
+      - name: Upload base image artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # Deliberately NOT matching the live-e2e-* pattern: the provenance
+          # job downloads that pattern wholesale, and build inputs are not
+          # deployed artifacts (#527 plan §4.3).
+          name: kubernaut-base-images-${{ github.run_id }}
+          path: artifact
+          if-no-files-found: error
+          retention-days: 2
+
   build-kubernaut-images:
     name: Build Kubernaut image (${{ matrix.service }})
-    needs: resolve-pins
+    needs:
+      - resolve-pins
+      - prefetch-kubernaut-base-images
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -554,6 +759,34 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Download pre-pulled base images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: kubernaut-base-images-${{ github.run_id }}
+          path: base-images
+
+      - name: Load pre-pulled base images
+        # #527: preloading moves the heavy base layers into the local
+        # content store, so builds skip the CDN blob downloads (the 5/7
+        # flake class). BuildKit still HEADs the registry manifest even
+        # with the layers local (dind offline probe: build fails at the
+        # metadata HEAD with the registry blocked) — that small
+        # token/manifest request is the exposure the 3x build retry
+        # below soaks.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Materialize the entries first: a process-substitution feed would
+          # run zero iterations and exit 0 if jq failed, silently building
+          # with no bases loaded. The assignment fails hard under errexit.
+          entries="$(jq -c '.images[]' base-images/base-images.json)"
+          while IFS= read -r entry; do
+            archive="$(printf '%s' "${entry}" | jq -er '.archive')"
+            image_id="$(printf '%s' "${entry}" | jq -er '.imageID')"
+            docker load --input "base-images/${archive}"
+            docker image inspect "${image_id}" > /dev/null
+          done <<< "${entries}"
+
       - name: Build service image
         shell: bash
         env:
@@ -573,6 +806,9 @@ jobs:
           # retrying every non-zero exit, since the flake classes are
           # indistinguishable from the log tail alone; the artifact
           # verification below still proves the archive's integrity.
+          # #527: base layers are preloaded above, so the network classes
+          # this loop soaks are the manifest/token HEADs for those bases
+          # and the builder-stage dnf/module fetches.
           attempt=0
           until docker build --pull=false --platform linux/amd64 \
             --build-arg GOFLAGS=-cover \
