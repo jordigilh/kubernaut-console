@@ -84,7 +84,7 @@ import {
  * J-1..J-2 leg's pane A / RR-A, and console-e2e-339-j3a (crashloop) +
  * console-e2e-339-j3b (statefulset-pvc-failure) for the J-3..J-7 leg's
  * pane A / pane B — each keyword-matched by its own mock-llm
- * interactive selector (the #316 discipline). The journey EXECUTES remediations (J-5/J-7), which heals both fixtures, so
+ * interactive selector. The journey EXECUTES remediations (J-5/J-7), which heals both fixtures, so
  * this file MUST sort AFTER the interruption matrix
  * (two-context-interruption-matrix.spec.ts, which never executes a
  * workflow) in the same run. Requires LIVE_E2E_NS_SUFFIX on repeat runs
