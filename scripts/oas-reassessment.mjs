@@ -1,5 +1,5 @@
 // Reassessment-trigger logic for the GENERATOR-LIMITATIONS records
-// (kubernaut-console issue #317): the two documented openapi-typescript
+// (the generator-drift reassessment trigger): the documented openapi-typescript
 // over-statements stay valid only while the pinned generator stays the one
 // the records were audited against. oas/pin.json records the generator
 // version; this module is the single source of truth for what "drift" means
@@ -60,7 +60,7 @@ export function pinnedGeneratorVersion(pin) {
 }
 
 const REAUDIT_HINT =
-  "Re-audit both GENERATOR-LIMITATIONS records in scripts/oas-banner.mjs (issue #317: the `not` keyword on ConsoleRemediationCaseWorkspaceWithheld and the conditional X-Kubernaut-Backend-Incarnation 429 header): regenerate with gen:oas, review the diff against the banner's claims, update the banner and pin.json's generator version, and only then commit. If the generator now enforces a documented record, the runtime enforcement in investigations-read.ts STAYS unless the generated type provably enforces the same guarantee and reviews ratify removal.";
+  "Re-audit ALL FOUR GENERATOR-LIMITATIONS records in scripts/oas-banner.mjs (issue #317: 1. the `not` keyword on ConsoleRemediationCaseWorkspaceWithheld; 2. the conditional X-Kubernaut-Backend-Incarnation 429 header; 3. the postA2AStatus 200 body typed as a single frame where the wire body is a frame sequence; 4. StatusSubscribeRequest.id precision above 2^53, and its JsonRpcRequest.id / JsonRpcResponse.id twins): regenerate with gen:oas, review the diff against the banner's claims, update the banner and pin.json's generator version, and only then commit. If the generator now enforces a documented record, the runtime enforcement in investigations-read.ts (record 1) or a2a-status-client.ts's narrowing guards (record 3) STAYS unless the generated type provably enforces the same guarantee and reviews ratify removal.";
 
 /**
  * Installed-vs-pinned generator drift: fires when the generator actually

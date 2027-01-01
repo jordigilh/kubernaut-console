@@ -36,6 +36,10 @@ async function openInvestigationPane(page: import("@playwright/test").Page) {
  * full-remediation test budget.
  */
 export const REAL_INVESTIGATION_TIMEOUT_MS = Number(process.env.LIVE_E2E_INVESTIGATION_TIMEOUT_MS) || 300_000;
+// Budget for the workflow-card poll: the card lands one discover_workflows
+// + present_decision hop after the investigation_summary (~6.6s observed on
+// the fleet lane), so shorter budgets race the hop.
+export const WORKFLOW_CARDS_TIMEOUT_MS = 60_000;
 export const REAL_EXECUTION_TIMEOUT_MS = 60_000;
 // 60s was too tight for a real cluster: the post-approve path is
 // kubernaut_approve -> WorkflowExecution (Executing, ~10s) -> Verifying
@@ -232,14 +236,20 @@ export async function waitForPhaseLabel(
  * multiplicity throw into the caller's catch. Presence is DOM presence, not
  * visibility: a hidden-but-present element counts (raw CSS locators match
  * hidden elements; role selectors exclude them — each probe's doc states its
- * locator's side). Abstains (`false`) on timeout or a thrown count (e.g. the
- * page closed), so a present-but-never-resolved element converges instead of
- * misclassifying.
+ * locator's side). Abstains (`false`) on timeout or any thrown probe — the
+ * count itself or the onIterate hook (e.g. the page closed mid-poll), so a
+ * present-but-never-resolved element converges instead of misclassifying.
+ * Negative-assertion callers must distinguish absence from abstention.
  */
-async function pollUntilPresent(locator: import("@playwright/test").Locator, timeout: number): Promise<boolean> {
+export async function pollUntilPresent(
+  locator: import("@playwright/test").Locator,
+  timeout: number,
+  onIterate?: () => Promise<void>,
+): Promise<boolean> {
   const deadline = Date.now() + timeout;
   try {
     for (;;) {
+      if (onIterate) await onIterate();
       if ((await locator.count()) > 0) return true;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return false;
@@ -267,12 +277,16 @@ function approveActionButton(page: Page) {
  * `pollUntilPresent` on the ENABLED Approve button (role selector — hidden
  * buttons do not count; disabled ones are not actionable). */
 export async function isApprovalRequested(page: Page, timeout = 5_000): Promise<boolean> {
-  return pollUntilPresent(approveActionButton(page), timeout);
+  // Decision controls render only on the investigation panel; the detached
+  // popover suppresses the approval gate behind its "Open panel →" CTA, so
+  // the reveal is folded into the poll (a no-op when the panel surface is
+  // already mounted or no CTA exists).
+  return pollUntilPresent(approveActionButton(page), timeout, () => revealDecisionControlsOnPanel(page));
 }
 
 export async function approveIfRequested(page: Page): Promise<void> {
   const approve = approveActionButton(page);
-  if (await pollUntilPresent(approve, 5_000)) {
+  if (await pollUntilPresent(approve, 5_000, () => revealDecisionControlsOnPanel(page))) {
     await approve.first().click();
   }
 }
@@ -305,7 +319,9 @@ export async function approveIfRequested(page: Page): Promise<void> {
  * alone never confirms denial.
  */
 export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boolean> {
-  if (!(await pollUntilPresent(page.getByTestId("approval-ref-marker"), timeout))) return false;
+  const marker = page.getByTestId("approval-ref-marker");
+  const reveal = () => revealDecisionControlsOnPanel(page);
+  if (!(await pollUntilPresent(marker, timeout, reveal))) return false;
   // Point-in-time check at marker convergence (the doc's "absent once the
   // marker has converged"): count() on the SAME enabled-Approve locator the
   // caller's re-probe polls — role selectors exclude hidden elements and
@@ -370,8 +386,11 @@ export async function isApprovalDenied(page: Page, timeout = 5_000): Promise<boo
  * first-probe budget reads false (the count check vetoes it); live
  * budgets (≥30s) cover that ordering. Further named blind spots: the
  * marker/no-enabled-button shape is also the authorized shape in the
- * detached popover (card and notice both suppressed there — today's live
- * flows probe from the panel); `approveActionButton` matches any enabled
+ * detached popover — but both probes fold revealDecisionControlsOnPanel
+ * into their poll loops, so a popover-mounted session is auto-revealed to
+ * the panel before the probes abstain; the residual is that the reveal is
+ * best-effort, so a CTA click that persistently fails still yields the
+ * abstaining false; `approveActionButton` matches any enabled
  * Approve button page-wide (ApprovalReviewPage renders one under its own
  * gating — no overlap in current flows).
  */
@@ -399,6 +418,7 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
     // idiom; .first() states the multi-card intent.)
     let decidedElsewhere = true;
     try {
+      await revealDecisionControlsOnPanel(page);
       await expect(page.getByTestId("approval-card-resolution").first()).toBeVisible({ timeout: 2_000 });
     } catch {
       decidedElsewhere = false;
@@ -418,6 +438,7 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
     // badge reports the decision, not the expiry. Named blind spot: the
     // badge is card-scope-agnostic — a retained prior-RAR expired card
     // can mask a current-RAR alarm (today's flows render one card).
+    await revealDecisionControlsOnPanel(page);
     const countdown = page.getByTestId("approval-countdown");
     if ((await countdown.count()) > 0 && /expired/i.test((await countdown.first().textContent()) ?? "")) {
       throw new Error(
@@ -438,6 +459,43 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
 }
 
 /**
+ * Follow the detached popover's "Open panel →" call-to-action when it is
+ * present — ADR-014 Rev 1 rule 6: decision controls (the workflow cards
+ * with their Execute button, the "No action needed"/"Escalate to team"
+ * escape hatch, and the RAR approval gate's Approve/Decline buttons and
+ * reference marker) render ONLY on the investigation panel. A live
+ * session's chat mounts as a detached popover that deliberately suppresses
+ * every decision surface and shows the host's "Needs decision" banner with
+ * an "Open panel →" CTA instead, so polling page-wide for those elements
+ * while the popover is mounted burns the full budget on elements that are
+ * suppressed by design. Negative assertions have the mirror hazard: a
+ * wrongly-rendered decision surface hides behind the CTA and the assertion
+ * passes spuriously — callers probing for ABSENCE must reveal first too.
+ *
+ * The CTA exists only in the detached mount and only once a pending
+ * decision exists — callers reach this before the decision may have landed
+ * (the discover_workflows + present_decision hop runs AFTER the
+ * investigation_summary the caller typically waited on) — so the reveal is
+ * folded into the caller's toPass poll: each iteration clicks the CTA when
+ * it is visible, then re-checks the target. After the click the popover
+ * unmounts (the panel owns the conversation), the CTA disappears, and later
+ * iterations are plain target polls. On a surface that is already the
+ * panel the CTA never appears and this is a no-op. Point-in-time
+ * .isVisible()/.count() probes throughout — toBeVisible() intermittently
+ * never resolves under SSE re-render DOM churn; the click is
+ * best-effort-guarded for the same reason (a re-render can detach the node
+ * between the visibility probe and the click).
+ */
+export async function revealDecisionControlsOnPanel(page: Page): Promise<void> {
+  const openPanelButton = page.getByRole("button", { name: /open panel/i }).first();
+  if (await openPanelButton.isVisible().catch(() => false)) {
+    // Bounded: a visible-but-non-actionable CTA must not stall the caller's
+    // poll loop on Playwright's default (potentially config-raised) timeout.
+    await openPanelButton.click({ timeout: 2_000 }).catch(() => {});
+  }
+}
+
+/**
  * Wait for the "No action needed" (kubernaut_complete_no_action) button with
  * a real budget. The button renders one discover_workflows + present_decision
  * hop AFTER the investigation_summary a caller has typically already waited
@@ -453,6 +511,7 @@ export async function assertApprovalGateReachable(page: Page, timeout = 30_000):
 export async function waitForNoActionButton(page: Page, timeoutMs: number): Promise<void> {
   const button = page.getByRole("button", { name: "No action needed" });
   await expect(async () => {
+    await revealDecisionControlsOnPanel(page);
     expect(await button.count()).toBeGreaterThan(0);
   }).toPass({ timeout: timeoutMs, intervals: [1_000] });
 }
@@ -550,6 +609,9 @@ export async function clickExecuteWorkflow(page: Page, expectedWorkflowName: str
   let timedOutWaitingForCard: unknown;
   try {
     await expect(async () => {
+      // Decision controls render only on the investigation panel; the
+      // detached popover suppresses them behind its "Open panel →" CTA.
+      await revealDecisionControlsOnPanel(page);
       expect(await firstWorkflowCard.count()).toBeGreaterThan(0);
     }).toPass({ timeout: REAL_INVESTIGATION_TIMEOUT_MS, intervals: [1_000] });
   } catch (err) {
@@ -557,7 +619,15 @@ export async function clickExecuteWorkflow(page: Page, expectedWorkflowName: str
   }
 
   if (timedOutWaitingForCard) {
-    const noActionVisible = await noMatchingWorkflowsEscapeHatch.isVisible().catch(() => false);
+    // A short budget with the reveal on every poll, matching the file's
+    // other decision-surface probes: the panel's decision-surface mount is
+    // asynchronous, and a re-mounted popover under SSE churn would otherwise
+    // keep the hatch suppressed for the whole window.
+    const noActionVisible = await pollUntilPresent(
+      noMatchingWorkflowsEscapeHatch,
+      5_000,
+      () => revealDecisionControlsOnPanel(page),
+    );
     if (noActionVisible) {
       throw new Error(
         `Investigation concluded no_matching_workflows, but the documented expectation for this fixture ` +

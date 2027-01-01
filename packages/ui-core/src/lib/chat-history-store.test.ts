@@ -36,6 +36,7 @@ import {
   type ChatHistoryKeys,
   type ChatHistoryStorage,
 } from "./chat-history-store";
+import { exactlyCapAscendingKeyedMessages, overCapKeyedLossMessages } from "../test/chat-history-fixtures";
 
 class MemoryStorage implements ChatHistoryStorage {
   private values = new Map<string, string>();
@@ -4028,15 +4029,14 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
 
   it("UT-CONSOLE-493-004: an explicit false cannot suppress a real eviction's marker; the floor anchor survives the trim", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    // 201 COMPLETE pairs (ascending serverTime): excess=1 drops the OLDEST
+    // Cap+1 COMPLETE pairs (ascending serverTime): excess=1 drops the OLDEST
     // keyed; the floor anchor (max serverTime) survives — the eviction is
-    // burial below the surviving floor, not anchor loss.
-    const pairs = Array.from({ length: 201 }, (_, i) => message({
-      id: `cc-p-${i}`,
-      timestamp: i + 1,
-      serverMessageId: `mid-cc-p-${i}`,
-      serverTime: `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
-    }));
+    // burial below the surviving floor, not anchor loss. The at-cap
+    // arithmetic comes from the shared fixture (the read-side twin is
+    // UT-CONSOLE-510-007); the +1 message is appended here.
+    const pairs = [...exactlyCapAscendingKeyedMessages("cc-p"), message({
+      id: "cc-p-200", timestamp: 201, serverMessageId: "mid-cc-p-200", serverTime: "2026-12-21T09:03:20Z",
+    })];
     expect(store.save({ conversationId: CONVERSATION_TRIM, messages: pairs, draft: "", phase: undefined, historyIncomplete: false })).toBe(true);
     expect(store.wasLastSaveTrimmedKeyged()).toBe(true);
     expect(readRawSnapshot<{ historyIncomplete?: boolean }>(storage, keys!).historyIncomplete).toBe(true);
@@ -4048,17 +4048,12 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
 
   it("UT-CONSOLE-493-005: an exactly-at-cap save never signals (the boundary the trim hinges on)", () => {
     const store = createChatHistoryStore({ keys, storage, now: clock });
-    // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed: trimToCountCap returns
-    // the input unchanged (the `<=` early return) — no eviction, no
+    // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed (the shared at-cap
+    // fixture — the read-side twin is UT-CONSOLE-510-007): trimToCountCap
+    // returns the input unchanged (the `<=` early return) — no eviction, no
     // signal, no marker. Pins the boundary an off-by-one (`>=`) trim or a
     // keyed-count-only signal would cross (CC6.1: no false incomplete note).
-    const pairs = Array.from({ length: CHAT_HISTORY_MAX_MESSAGES }, (_, i) => message({
-      id: `cc-b-${i}`,
-      timestamp: i + 1,
-      serverMessageId: `mid-cc-b-${i}`,
-      serverTime: `2026-12-21T09:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z`,
-    }));
-    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: pairs, draft: "", phase: undefined })).toBe(true);
+    expect(store.save({ conversationId: CONVERSATION_TRIM, messages: exactlyCapAscendingKeyedMessages("cc-b"), draft: "", phase: undefined })).toBe(true);
     expect(store.wasLastSaveTrimmedKeyged()).toBe(false);
     const raw = readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!);
     expect(raw.historyIncomplete).toBeUndefined();
@@ -4079,6 +4074,195 @@ describe("createChatHistoryStore trim signal (complete-pair eviction)", () => {
     // The anchor survived the trim.
     expect(raw.messages.some((m) => m.id === "cc-a1")).toBe(true);
     expect(raw.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  // ─── the READ-side count-cap trims (legacy/foreign/tampered
+  // snapshots only — save() pre-trims, so the only honest construction is a
+  // raw seeded snapshot; AU-2/AU-3: the restored view never claims
+  // completeness it lost; CC6.1: the incomplete note is the honest
+  // rendering). ──
+
+  /** Seeds a legacy oversized snapshot straight into storage — the shape
+   * save() can never write (it pre-trims), so every cell here reaches the
+   * read-side trim through the same raw-bytes path a legacy/foreign/tampered
+   * store would present. The bridge stamp rides along whenever the shape
+   * carries keyed messages (the stamping cross-check rejects keyed-but-
+   * unstamped as tampered). */
+  const seedLegacySnapshot = (messages: ChatMessage[], extra: Record<string, unknown> = {}) => {
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_TRIM, savedAt: now,
+      messages, draft: "", phase: null, interruptedAtSave: false,
+      ...(messages.some((m) => m.serverMessageId !== undefined) ? { stitchingProvenance: "bridge" as const } : {}),
+      ...extra,
+    }));
+  };
+
+  /** Cap+1 keyless messages — 002/003's over-cap shape with no keyed pair. */
+  const keylessMessages = (prefix: string, count: number): ChatMessage[] =>
+    Array.from({ length: count }, (_, i) => message({ id: `${prefix}-${i}`, timestamp: i + 1 }));
+  const overCapKeylessMessages = (prefix: string): ChatMessage[] => keylessMessages(prefix, CHAT_HISTORY_MAX_MESSAGES + 1);
+
+  it("UT-CONSOLE-510-001: a read-side count-cap keyed drop marks the restored view and writes nothing", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Cap+1 messages with TWO complete pairs (ascending serverTime): the
+    // keyed-first sweep drops the OLDEST pair — keyed content buried below
+    // the surviving floor anchor, rendered until now as complete history
+    // (the AU-2/AU-3 gap the save side already closes).
+    seedLegacySnapshot(overCapKeyedLossMessages("rc"));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true);
+    // The seed field carries the PRE-OR stored value: false while only the
+    // trim set the projected marker (the hook's dirty-at-mount premise).
+    expect(restored!.storedHistoryIncomplete).toBe(false);
+    expect(restored!.messages.some((m) => m.id === "rc-oldest")).toBe(false);
+    expect(restored!.messages.some((m) => m.id === "rc-anchor")).toBe(true);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    // Presentation-only: load() wrote nothing — the legacy bytes keep their
+    // (absent) marker AND their full window; persistence is the hook seed's
+    // job (UT-CONSOLE-510-070).
+    const raw001 = readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!);
+    expect(raw001.historyIncomplete).toBeUndefined();
+    expect(raw001.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES + 1);
+  });
+
+  it("UT-CONSOLE-510-002: a keyless-only read-side eviction never marks (the browser-only protection)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    seedLegacySnapshot(overCapKeylessMessages("rc-kl"));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBeUndefined();
+    expect(restored!.storedHistoryIncomplete).toBe(false);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-510-002b: a wrong-typed stored marker counts as absent for both fields (field-level fail-open)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    seedLegacySnapshot(overCapKeylessMessages("rc-kl"), { historyIncomplete: "yes" });
+    const tampered = store.load();
+    expect(tampered).not.toBeNull();
+    expect(tampered!.historyIncomplete).toBeUndefined();
+    expect(tampered!.storedHistoryIncomplete).toBe(false);
+  });
+
+  it("UT-CONSOLE-510-003: a stored marker survives a keyless-only read-side trim (the OR never loses the stored value)", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    const keyless = overCapKeylessMessages("rc-so");
+    seedLegacySnapshot(keyless, { historyIncomplete: true });
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true);
+    // The trim RAN (the over-cap window was cut to cap) and dropped only
+    // keyless messages — the stored marker survived it, not the absence of
+    // a trim.
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages.some((m) => m.id === "rc-so-0")).toBe(false);
+    // The seed field sees the stored true too — projected and stored agree
+    // here, so the hook's omit-carry semantics are unchanged.
+    expect(restored!.storedHistoryIncomplete).toBe(true);
+  });
+
+  it("UT-CONSOLE-510-004: the anchor exemption holds on the read side — a cap+1 whose only keyed pair is the floor anchor never marks", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Cap+1 messages with ONE complete pair at the OLDEST position: the pair is
+    // the floor anchor, exempt from both sweeps — the trim drops keyless
+    // only, so no keyed loss, no marker (CC6.1: no false incomplete note).
+    const keyedAnchor = message({ id: "rc-a1", timestamp: 1, serverMessageId: "mid-rc-a1", serverTime: "2026-12-21T09:00:00Z" });
+    seedLegacySnapshot([keyedAnchor, ...keylessMessages("rc-ak", CHAT_HISTORY_MAX_MESSAGES)]);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBeUndefined();
+    expect(restored!.messages.some((m) => m.id === "rc-a1")).toBe(true);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-510-005: readChatHistoryDrawer projects the keyed-loss marker — the shared fixture and predicate make both restore paths mark identically", () => {
+    // The non-destructive reader shares projectStoredSnapshot; the
+    // marker must not diverge between load() and the reader (the discovery
+    // restore path routes through this reader, not load()).
+    seedLegacySnapshot(overCapKeyedLossMessages("rc-r"));
+    const result = readChatHistoryDrawer(storage, keys, now);
+    expect(result.outcome).toBe("restored");
+    if (result.outcome !== "restored") return;
+    expect(result.restored.historyIncomplete).toBe(true);
+    expect(result.restored.storedHistoryIncomplete).toBe(false);
+    expect(result.restored.messages.some((m) => m.id === "rc-r-oldest")).toBe(false);
+    expect(result.restored.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    // Non-destructive: the raw bytes are untouched — no marker AND the full
+    // over-cap window still at rest (a rewrite with the trimmed window
+    // would fail here).
+    const raw005 = readRawSnapshot<{ historyIncomplete?: boolean; messages: unknown[] }>(storage, keys!);
+    expect(raw005.historyIncomplete).toBeUndefined();
+    expect(raw005.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES + 1);
+  });
+
+  it("UT-CONSOLE-510-006: BOTH OR arms at once — a stored marker over an over-cap keyed-loss trim stays true while the trim still runs", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // 001's trim-loss shape PLUS 003's stored marker: this input fails the
+    // XOR combination (false where the honest OR reads true). The AND
+    // combination coincides with OR here — 001 and 003's single-arm
+    // shapes are what catch it. Variants that keep true on
+    // (stored=true, trim=true) — e.g. stored-suppresses-trim — are
+    // equivalent mutants AT THIS SURFACE (the projection's only observable
+    // is the boolean); the trim-ran assertions below pin that the trim
+    // itself still executed. AU-2/AU-3/CC6.1.
+    seedLegacySnapshot(overCapKeyedLossMessages("rc-both"), { historyIncomplete: true });
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true); // stored OR trim — both true
+    expect(restored!.storedHistoryIncomplete).toBe(true);
+    // The trim still ran: the over-cap window was cut and the oldest keyed
+    // pair evicted.
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages.some((m) => m.id === "rc-both-oldest")).toBe(false);
+    expect(restored!.messages.some((m) => m.id === "rc-both-anchor")).toBe(true);
+  });
+
+  it("UT-CONSOLE-510-008a: a MULTI-drop trim still marks its keyed victim — excess above one runs both sweeps", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Cap+2 with TWO keyed pairs: excess=2 — the keyed-first sweep drops
+    // the OLDEST pair, then (the newer pair is the exempt anchor) the
+    // keyless sweep drops one more. A detector keyed to "the one evicted
+    // message was keyed" (every prior cell evicts exactly one) fails here.
+    const keyedOldest = message({ id: "rc2-oldest", timestamp: 1, serverMessageId: "mid-rc2-oldest", serverTime: "2026-12-21T09:00:00Z" });
+    const keyedAnchor = message({ id: "rc2-anchor", timestamp: 2, serverMessageId: "mid-rc2-anchor", serverTime: "2026-12-21T11:00:00Z" });
+    seedLegacySnapshot([keyedOldest, keyedAnchor, ...keylessMessages("rc2-k", CHAT_HISTORY_MAX_MESSAGES)]);
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBe(true); // the keyed loss among a MULTI-drop trim
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages.some((m) => m.id === "rc2-oldest")).toBe(false);
+  });
+
+  it("UT-CONSOLE-510-008b: a MULTI-drop anchor-only trim never marks — 004's exemption generalized past excess=1", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // Cap+2 with only the ANCHOR keyed: excess=2 drops keyless messages
+    // alone through both sweeps; no marker.
+    const keyedAnchorOnly = message({ id: "rc2-a1", timestamp: 1, serverMessageId: "mid-rc2-a1", serverTime: "2026-12-21T09:00:00Z" });
+    seedLegacySnapshot([keyedAnchorOnly, ...keylessMessages("rc2-ak", CHAT_HISTORY_MAX_MESSAGES + 1)]);
+    const anchorOnly = store.load();
+    expect(anchorOnly).not.toBeNull();
+    expect(anchorOnly!.historyIncomplete).toBeUndefined();
+    expect(anchorOnly!.messages.some((m) => m.id === "rc2-a1")).toBe(true);
+    expect(anchorOnly!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-510-007: an EXACTLY-at-cap snapshot restores untrimmed and unmarked — the observable at-cap behavior", () => {
+    const store = createChatHistoryStore({ keys, storage, now: clock });
+    // EXACTLY CHAT_HISTORY_MAX_MESSAGES, ALL keyed: the projection's `>`
+    // guard skips the trim AND trimToCountCap's own `<= cap` early return
+    // would skip it too — the at-cap window restores untrimmed and
+    // unmarked (CC6.1: no false incomplete note). The two layers make a
+    // projection-guard off-by-one UNOBSERVABLE at this surface (the same
+    // input reaches the trim's own early return); this cell pins the
+    // observable BEHAVIOR, and UT-CONSOLE-493-005 pins the save-side twin.
+    seedLegacySnapshot(exactlyCapAscendingKeyedMessages("rc-b"));
+    const restored = store.load();
+    expect(restored).not.toBeNull();
+    expect(restored!.historyIncomplete).toBeUndefined();
+    expect(restored!.storedHistoryIncomplete).toBe(false);
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    expect(restored!.messages.some((m) => m.id === "rc-b-0")).toBe(true);
   });
 
   it("UT-CONSOLE-466-005: the capped-gap checkpoint round-trips — set, carry, explicit clear, wrong-typed sanitize", () => {

@@ -42,6 +42,7 @@ import {
   type WorkspaceConversationHost,
 } from "../components/chat-surface";
 import { ChatSurfacePanelSeat, useInvestigationChatHost } from "../components/InvestigationChatHost";
+import { HistoryIncompleteNote } from "../components/ResyncNote";
 import { useInvestigationRouteBridge } from "../components/chat-surface-route-bridge";
 import {
   deriveChatHistoryScopeKeys,
@@ -788,7 +789,7 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
     | { status: "loading" }
     | { status: "none" }
     | { status: "unavailable" }
-    | { status: "restored"; messages: HistorySnapshotMessage[] }
+    | { status: "restored"; messages: HistorySnapshotMessage[]; historyIncomplete: boolean }
   >({ status: "loading" });
   useEffect(() => {
     let cancelled = false;
@@ -826,7 +827,7 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
         // other partition: record it, continue, and the view degrades only
         // when NO partition produced a verified transcript (a denied
         // partition can never prove "no history" — CC6.1 fail-closed).
-        let bestRestored: { savedAt: number; messages: HistorySnapshotMessage[] } | null = null;
+        let bestRestored: { savedAt: number; messages: HistorySnapshotMessage[]; historyIncomplete: boolean } | null = null;
         let sawUnavailable = false;
         for (const partition of partitions) {
           const scopeKeys = await deriveChatHistoryScopeKeys(partition);
@@ -875,7 +876,7 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
               // discovery-time value would mis-rank the rewritten drawer
               // against the other partition's candidates.
               if (bestRestored === null || result.restored.savedAt > bestRestored.savedAt) {
-                bestRestored = { savedAt: result.restored.savedAt, messages: result.restored.messages };
+                bestRestored = { savedAt: result.restored.savedAt, messages: result.restored.messages, historyIncomplete: result.restored.historyIncomplete === true };
               }
               // This partition's best verified candidate — continue to the
               // next partition (its newest may be newer).
@@ -888,7 +889,7 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
           }
         }
         if (cancelled) return;
-        if (bestRestored !== null) setState({ status: "restored", messages: bestRestored.messages });
+        if (bestRestored !== null) setState({ status: "restored", messages: bestRestored.messages, historyIncomplete: bestRestored.historyIncomplete });
         else if (sawUnavailable) setState({ status: "unavailable" });
         else setState({ status: "none" });
       } catch {
@@ -906,6 +907,15 @@ function TerminalChatHistoryView({ caseId, scope }: { caseId: string; scope: Cha
       {state.status === "none" && <p className="kn-inv-history-note">No recorded chat history for this case in this browser session.</p>}
       {state.status === "unavailable" && (
         <p className="kn-inv-history-note" role="status">Browser storage is unavailable: the saved chat history for this case cannot be read right now.</p>
+      )}
+      {state.status === "restored" && state.historyIncomplete && (
+        // The restored view's honesty marker (AU-2/AU-3) — the shared
+        // HistoryIncompleteNote (pane variant: a static transcript omits
+        // content; it does not re-walk recorded progress); set by a
+        // save-time or read-time keyed eviction, or a resync gap. Rendered
+        // OUTSIDE the transcript's scroll region — a standing note, like
+        // the chat surface's own note stack, not a row that scrolls away.
+        <HistoryIncompleteNote variant="pane" />
       )}
       {state.status === "restored" && (
         <div className="kn-inv-history-transcript" role="region" aria-label="Chat history — read-only">

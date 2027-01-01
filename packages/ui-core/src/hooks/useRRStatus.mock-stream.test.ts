@@ -27,11 +27,11 @@ describe("useRRStatus — mock status stream (VITE_MOCK_A2A)", () => {
     const useRRStatus = await importHook();
     const { result } = renderHook(() => useRRStatus("rr-mock-1"));
 
-    // Investigating fires after 500ms.
+    // Analyzing fires after 500ms.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
-    expect(result.current.statusPhase).toBe("Investigating");
+    expect(result.current.statusPhase).toBe("Analyzing");
     expect(result.current.statusConnection).toBe("connected");
 
     // Executing carries workflow metadata.
@@ -69,7 +69,7 @@ describe("useRRStatus — mock status stream (VITE_MOCK_A2A)", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
-    expect(result.current.statusPhase).toBe("Investigating");
+    expect(result.current.statusPhase).toBe("Analyzing");
 
     unmount();
 
@@ -88,7 +88,7 @@ describe("useRRStatus — mock status stream (VITE_MOCK_A2A)", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2500);
     });
-    expect(result.current.statusPhase).toBe("Investigating");
+    expect(result.current.statusPhase).toBe("Analyzing");
 
     // #295: a resync must not abort/re-run mockStatusStream — the scripted
     // demo stream would regress back to the first phase and double-fire
@@ -100,9 +100,9 @@ describe("useRRStatus — mock status stream (VITE_MOCK_A2A)", () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
 
-    // The ORIGINAL timeline's Investigating→Executing step fires at t=3500ms
+    // The ORIGINAL timeline's Analyzing→Executing step fires at t=3500ms
     // (500ms + 3000ms) — exactly now. A restarted timeline would still be in
-    // its pre-Investigating window and fail this assertion.
+    // its pre-Analyzing window and fail this assertion.
     expect(result.current.statusPhase).toBe("Executing");
     expect(result.current.statusMetadata).toEqual({ workflow_id: "git-revert-v2" });
   });

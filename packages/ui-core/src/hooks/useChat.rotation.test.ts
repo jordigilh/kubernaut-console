@@ -1,13 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { useChatWithSession, type ChatHistoryIntegration } from "./useChat";
 import {
+  CHAT_HISTORY_MAX_MESSAGES,
+  CHAT_HISTORY_VERSION,
   createChatHistoryStore,
   deriveChatHistoryKeys,
   writeChatHistoryTombstone,
   type ChatHistoryScope,
 } from "../lib/chat-history-store";
+import { overCapKeyedLossMessages } from "../test/chat-history-fixtures";
 import { createPageChatSession } from "../lib/page-chat-session";
 
 /**
@@ -1038,5 +1041,172 @@ describe("useChat explicit-clear gap-state baseline (CodeRabbit round 9)", () =>
     const successorFinal = JSON.parse(String(storage.getItem(keysB!.snapshot))) as Record<string, unknown>;
     expect(successorFinal.cappedGapFloor).toBe("2026-12-21T10:00:00Z"); // the peer's checkpoint survived this tab's save
     expect(successorFinal.historyIncomplete).toBe(true); // the peer's marker survived
+  });
+
+  // ─── the read-side keyed-loss marker through the hook's seed. ──
+
+  /** The cells' shared raw-snapshot read-back (JSON parse of the drawer bytes). */
+  const readRaw = (storage: MemoryStorage, key: string): Record<string, unknown> =>
+    JSON.parse(String(storage.getItem(key))) as Record<string, unknown>;
+
+  /** Seeds the legacy-loss shape the hook's marker cells share (the message
+   * array comes from test/chat-history-fixtures.ts — one definition with
+   * the store cells): a cap+1 raw snapshot (save() can never write one —
+   * save() pre-trims) whose read-side trim buries the oldest pair, so the
+   * projection marks the restored view (UT-CONSOLE-510-001's seam).
+   * AU-2/AU-3: the trimmed window must never render as complete history. */
+  async function seedLegacyLossSnapshot(prefix: string) {
+    const storage = new MemoryStorage();
+    const keys = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keys) throw new Error("key derivation unavailable in test environment");
+    storage.setItem(keys.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: Date.now(),
+      messages: overCapKeyedLossMessages(prefix),
+      draft: "", phase: null, interruptedAtSave: false,
+      stitchingProvenance: "bridge",
+    }));
+    const store = createChatHistoryStore({ keys, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+    const restored = store.load();
+    expect(restored!.historyIncomplete).toBe(true); // the projection marked the read-side loss
+    expect(restored!.storedHistoryIncomplete).toBe(false); // the premise: ref and seed DIFFER at mount
+    expect(restored!.messages.length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    return { storage, keys, store, restored: restored! };
+  }
+
+  it("UT-CONSOLE-510-070 (#510): a read-side count-trim keyed loss persists through the first save after mount — the seed reads the load-time stored marker, not the projected view", async () => {
+    const { storage, keys, store, restored } = await seedLegacyLossSnapshot("rd");
+    const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
+    const { result } = renderHook(() => useScopedChat(integration));
+    // One act flush suffices: the mount persist effect is synchronous
+    // store.save inside a passive effect act flushes (the 069 setTimeout
+    // precedent covers the post-sendMessage ASYNC stream, not mount saves).
+    await act(async () => {});
+    expect(result.current.historyIncomplete).toBe(true); // the live mount renders the note
+
+    // The mount's persist save: the ref (restored true) is dirty against the
+    // seed (the load-time stored marker — the legacy bytes carry none), so
+    // the save passes explicit true and the marker PERSISTS instead of being
+    // carried away from the marker-less legacy bytes.
+    const raw = readRaw(storage, keys.snapshot);
+    expect(raw.historyIncomplete).toBe(true);
+    expect((raw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+    // The burial stays honest: the evicted pair is absent from the window.
+    expect((raw.messages as Array<{ id: string }>).some((m) => m.id === "rd-oldest")).toBe(false);
+  });
+
+  it("UT-CONSOLE-510-071 (#510): an AUTOMATIC rotation's successor save carries the read-side marker — the dirty branch of automaticGapInputs, never the carry", async () => {
+    // Same legacy-loss shape as 070: the restored view carries the marker
+    // while the raw bytes do not, so the seed (the load-time stored value)
+    // is dirty against the ref. AU-2/AU-3: pre-fix the rotation's
+    // automaticGapInputs took the carried branch (the marker-less raw
+    // value) and the marker was silently dropped through the rotation.
+    const { storage, keys: keysA, store, restored } = await seedLegacyLossSnapshot("rr");
+    const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "", scope: SCOPE };
+    const { result } = renderHook(() => useScopedChat(integration));
+    await act(async () => {});
+    expect(result.current.historyIncomplete).toBe(true);
+    // Branch isolation (ensemble 4/4): the mount save has already
+    // persisted true into drawer A, so the carry would ALSO pass true —
+    // clear the marker from A's bytes first; the carry now reads false, so
+    // a true successor proves the DIRTY branch (the ref) won.
+    const clearedA = readRaw(storage, keysA.snapshot);
+    delete clearedA.historyIncomplete;
+    storage.setItem(keysA.snapshot, JSON.stringify(clearedA));
+    expect(readRaw(storage, keysA.snapshot).historyIncomplete).toBeUndefined(); // the premise, verified pre-rotation
+
+    // The automatic rotation (resetContext): the successor save's
+    // automaticGapInputs takes the DIRTY branch (ref !== seed) and passes
+    // the ref's true — the marker survives into the successor drawer.
+    gating = true;
+    act(() => { result.current.resetContext(); });
+    expect(derivationGates).toHaveLength(1);
+    const rotatedId = result.current.getConversationId();
+    expect(rotatedId).toBeTruthy();
+    expect(rotatedId).not.toBe(CONVERSATION_A);
+    gating = false;
+    const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+    if (!keysB) throw new Error("key derivation unavailable in test environment");
+    gating = true;
+    await act(async () => { derivationGates[0](keysB); });
+    const successorRaw = readRaw(storage, keysB.snapshot);
+    expect(successorRaw.historyIncomplete).toBe(true); // the read-side marker survived the rotation via the ref, not the carry
+    expect((successorRaw.messages as unknown[]).length).toBe(CHAT_HISTORY_MAX_MESSAGES);
+  });
+
+  it("UT-CONSOLE-510-072 (#510 race closure): a peer marker written between load and mount survives this tab's first save — the seed reads the load-time bytes, never a fresh read", async () => {
+    const storage = new MemoryStorage();
+    const keysA = await deriveChatHistoryKeys(SCOPE, CONVERSATION_A);
+    if (!keysA) throw new Error("key derivation unavailable in test environment");
+
+    // A marker-less under-cap snapshot: this tab restores with NO marker
+    // (projected and stored both false) — then a PEER saves protection
+    // into the same drawer AFTER this tab's load() but BEFORE its first
+    // render (the setPrepared window). AU-2/AU-3 + CC6.1: the omit-carry
+    // path must preserve the peer's marker; a fresh-read seed would see
+    // true against the restored view's false ref, pass explicit false,
+    // and clear it.
+    storage.setItem(keysA.snapshot, JSON.stringify({
+      version: CHAT_HISTORY_VERSION, conversationId: CONVERSATION_A, savedAt: Date.now(),
+      messages: [{ id: "rc-m1", role: "user", text: "peer-shared work", timestamp: 1 }],
+      draft: "", phase: null, interruptedAtSave: false,
+    }));
+    const store = createChatHistoryStore({ keys: keysA, conversationId: CONVERSATION_A, storage: storage as unknown as Storage });
+    const restored = store.load();
+    expect(restored!.historyIncomplete).toBeUndefined();
+    expect(restored!.storedHistoryIncomplete).toBe(false);
+
+    // The peer's write lands inside the load→mount window.
+    const peerBytes = readRaw(storage, keysA.snapshot);
+    peerBytes.historyIncomplete = true;
+    storage.setItem(keysA.snapshot, JSON.stringify(peerBytes));
+
+    // A draft only THIS tab's mount save would write — proving the save
+    // ran (the peer's bytes alone cannot satisfy it; ensemble 2/4: without
+    // this the final marker assertion passes even if the save never fired).
+    const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "this tab draft", scope: SCOPE };
+    const { result } = renderHook(() => useScopedChat(integration));
+    // One act flush suffices (same mount-effect reasoning as 070).
+    await act(async () => {});
+    expect(result.current.historyIncomplete).toBe(false); // this tab's own view is marker-free
+
+    // This tab's mount save RAN (the draft landed) and OMITTED (ref == seed,
+    // both from the load-time bytes) — the carry preserved the peer's fresh
+    // protection.
+    const raw = readRaw(storage, keysA.snapshot);
+    expect(raw.draft).toBe("this tab draft"); // the save definitely ran
+    expect(raw.historyIncomplete).toBe(true); // the peer's marker survived
+  });
+
+  it("UT-CONSOLE-510-073 (#510): the EXPLICIT clear resets the mount-dirty marker — the fresh successor inherits no read-side loss", async () => {
+    // The new mount state (ref true, seed false — a read-side projection
+    // loss) through the explicit clear: the REF reset is pinned HERE (this
+    // fixture's seed is already false, so the seed re-base itself is a
+    // no-op — 069 owns the seed re-base with its stored-true shape); the
+    // successor drawer starts clean and a later ordinary save does not
+    // resurrect the loss.
+    const { storage, store, restored } = await seedLegacyLossSnapshot("rx");
+    const integration: ChatHistoryIntegration = { store, restored, getDraft: () => "retained draft", scope: SCOPE };
+    const { result } = renderHook(() => useScopedChat(integration));
+    await act(async () => {});
+    expect(result.current.historyIncomplete).toBe(true); // dirty at mount
+    act(() => { expect(result.current.clearHistory()).toBe(true); });
+    const rotatedId = result.current.getConversationId();
+    expect(rotatedId).toBeTruthy();
+    expect(rotatedId).not.toBe(CONVERSATION_A);
+    const keysB = await deriveChatHistoryKeys(SCOPE, rotatedId!);
+    if (!keysB) throw new Error("key derivation unavailable in test environment");
+    // Poll for the successor seed (the async derivation/rekey save), never
+    // a fixed wall-clock sleep — a loaded runner must flake nowhere.
+    await waitFor(() => { expect(readRaw(storage, keysB.snapshot).draft).toBe("retained draft"); });
+    expect(readRaw(storage, keysB.snapshot).historyIncomplete).toBeUndefined(); // no read-side-loss inheritance
+    // A later ordinary save from this mount stays clean — the re-based
+    // ref does not resurrect the loss. The sent text proves the save RAN
+    // (a vacuous pass reads the already-undefined field).
+    act(() => { void result.current.sendMessage("post-clear work"); });
+    await waitFor(() => {
+      const final = readRaw(storage, keysB.snapshot) as { messages?: Array<{ text: string }> };
+      expect(final.messages?.some((m) => m.text === "post-clear work")).toBe(true);
+    });
+    expect(readRaw(storage, keysB.snapshot).historyIncomplete).toBeUndefined();
   });
 });

@@ -97,7 +97,7 @@ Emitted during the Verifying phase for each verification check:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `step` | `stabilization_elapsed \| spec_hash_computed \| alert_check \| health_check` | Step identifier |
+| `step` | `stabilization_elapsed \| spec_hash_computed \| alert_check \| health_check \| metrics_check \| phase_transition` | Step identifier (the AF emitter's vocabulary) |
 | `step_status` | `in_progress \| completed \| failed` | Current step status |
 | `detail` | string (optional) | Human-readable description |
 | `elapsed_s` | integer (optional) | Seconds since verification started |
@@ -263,24 +263,28 @@ Emitted on every RR phase transition:
   "jsonrpc": "2.0",
   "method": "status/update",
   "params": {
+    "rr_id": "rr-abc123",
     "phase": "Executing",
+    "timestamp": "2026-12-30T15:00:00Z",
+    "final": false,
     "metadata": {
       "workflow_id": "git-revert-v2",
       "approval_request_name": "kubernaut-system/rar-rr-abc123"
-    },
-    "final": false
+    }
   }
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `phase` | `RRPhase` | Current phase (see below) |
+| `rr_id` | string | The subscribed RemediationRequest id |
+| `phase` | `RRPhase` | Current phase (see below; `""` — an unset `overallPhase` pre-first-reconcile — is skipped by the client, never treated as malformed) |
+| `timestamp` | string | RFC3339 UTC emission time |
 | `metadata` | object | Phase-specific context (optional fields) |
 | `final` | boolean | `true` on terminal phases |
 
-**RR Phases** (in lifecycle order):
-`Pending` → `Processing` → `Analyzing` → `Investigating` → `AwaitingApproval` → `Executing` → `Verifying` → `Completed`
+**RR Phases** (CRD `RemediationPhase` vocabulary):
+`Pending` → `Processing` → `Analyzing` → `AwaitingApproval` → `Executing` → `Verifying` → `Completed`, plus `Blocked`, `Cancelling`, `Failed`, `TimedOut`, `Skipped`, `Cancelled`. Unrecognized-but-string phase names flow through for forward compatibility.
 
 Terminal phases: `Completed`, `Failed`, `TimedOut`, `Cancelled`, `Skipped`
 
@@ -296,20 +300,20 @@ Terminal phases: `Completed`, `Failed`, `TimedOut`, `Cancelled`, `Skipped`
 
 #### `status/closing`
 
-Server-initiated graceful shutdown:
+Server-initiated graceful shutdown pre-warning:
 
 ```json
 {
   "jsonrpc": "2.0",
   "method": "status/closing",
   "params": {
-    "reason": "server shutdown",
+    "reason": "token_expiry",
     "reconnect": true
   }
 }
 ```
 
-When `reconnect` is `true`, clients should reconnect with exponential backoff.
+The only current emission is the token-deadline pre-warning (`reason: "token_expiry"`, `reconnect: true`); `reconnect: false` is reserved for future non-reconnectable closes. When `reconnect` is `true`, clients should reconnect with exponential backoff.
 
 #### Error (in response envelope)
 

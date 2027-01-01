@@ -18,11 +18,14 @@ from typing import Iterable
 RULES: tuple[tuple[str, re.Pattern[bytes]], ...] = (
     (
         "authorization header",
-        re.compile(rb"(?i)\b(?:authorization|proxy-authorization)\s*[:=]\s*(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}"),
+        re.compile(rb"(?i)\b(?:authorization|proxy-authorization)\s*[:=]\s*(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{12,})"),
     ),
     (
         "bearer token",
-        re.compile(rb"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"),
+        # Group 1 enables the exact-value dummy exemption: mock-mode
+        # artifacts legitimately carry `Authorization: Bearer
+        # mock-llm-e2e-key` (the mock provider's documented dummy key).
+        re.compile(rb"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})"),
     ),
     (
         "cookie header",
@@ -42,9 +45,11 @@ RULES: tuple[tuple[str, re.Pattern[bytes]], ...] = (
         # annotation (a Secret source reference, not a credential value)
         # must not match, while real hyphenated credential keys stay covered
         # by their own alternatives (client-secret, private-key, ...).
+        # The trailing group captures the assigned value so the scan loop
+        # can exempt the lane's documented dummy credentials exactly.
         re.compile(
             rb"(?i)(?<![\w-])(?:password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|credential(?:s)?|access[_-]?token|refresh[_-]?token|id[_-]?token)\b"
-            rb"[ \t]*[:=][ \t]*[\"']?(?!<REDACTED>|null|none|true|false|\[\]|\{\})[A-Za-z0-9._~+/=-]{8,}"
+            rb"[ \t]*[:=][ \t]*[\"']?(?!<REDACTED>|null|none|true|false|\[\]|\{\})([A-Za-z0-9._~+/=-]{8,})"
         ),
     ),
     (
@@ -80,6 +85,24 @@ FORBIDDEN_NAME_PARTS = {
     "storage-state",
 }
 
+# The lane's documented throwaway credentials: the disposable demo realm's
+# persona passwords (e2e/live/README.md "Browser login | sre-user / password
+# in the disposable demo only"), the direct-grant client secret default
+# (e2e-live.yml env steps), and the mock-llm provider's dummy key. These are
+# dummies in the pre-commit:allow-sensitive sense, not secrets. Playwright
+# error-context.md page snapshots legitimately contain them (the login form's
+# filled values), and failing the scan on them withholds ALL diagnostics
+# artifacts — the exact blind spot that stalled the kubernaut#2969 round-2
+# RCA and run 53012062804. Exemption is by EXACT value, so real-looking
+# neighbors ("password123") still fail.
+E2E_DUMMY_CREDENTIALS: frozenset[bytes] = frozenset(
+    {
+        b"password",
+        b"e2e-apifrontend-secret",
+        b"mock-llm-e2e-key",
+    }
+)
+
 
 def iter_files(paths: Iterable[Path]) -> Iterable[Path]:
     for path in paths:
@@ -108,13 +131,48 @@ def read_secret_files(paths: Iterable[Path]) -> list[bytes]:
     return secrets
 
 
+# Exact-value dummy exemption helper. The rule's captured group stops at the
+# value char class, so a real value like "password!secret" would truncate to
+# the "password" prefix; extending to the full token (up to whitespace,
+# quote, or end of data) keeps the exemption EXACT. Comparison is
+# case-folded to match the rule's case-insensitive compilation.
+_DUMMY_VALUES_LOWER = {value.lower() for value in E2E_DUMMY_CREDENTIALS}
+
+
+def is_dummy_assignment(data: bytes, match: "re.Match[bytes]") -> bool:
+    start = match.start(1)
+    # A QUOTED value extends through its CLOSING quote (or end of line):
+    # terminators inside quotes are part of the value, so a real secret
+    # like "password, ..." inside quotes compares in full and is NOT
+    # exempted. Unquoted values keep the terminator set (whitespace,
+    # quotes, structural punctuation) — those characters genuinely end
+    # an unquoted token.
+    end = start
+    opening = data[start - 1 : start]
+    if opening in (b'"', b"'"):
+        while end < len(data) and data[end] not in b"\r\n" and data[end] != opening[0]:
+            end += 1
+    else:
+        while end < len(data) and data[end] not in b" \t\r\n\"'(){}[]<>,;":
+            end += 1
+    return data[start:end].lower() in _DUMMY_VALUES_LOWER
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("paths", nargs="+", type=Path)
     parser.add_argument("--secret-file", action="append", type=Path, default=[])
     args = parser.parse_args()
 
-    secret_values = read_secret_files(args.secret_file)
+    # Dummy --secret-file values (mock mode's llm-credentials) are skipped
+    # by the same exact-value dummy exemption as the rule matches above;
+    # real secret files still scan every byte. Receipted by the ci.yml
+    # self-test's dummy-pass / real-catch cell pair.
+    secret_values = [
+        value
+        for value in read_secret_files(args.secret_file)
+        if value.lower() not in _DUMMY_VALUES_LOWER
+    ]
     violations: list[tuple[Path, str]] = []
     violation_details: list[tuple[Path, str, int, str]] = []
     seen: set[Path] = set()
@@ -140,7 +198,18 @@ def main() -> None:
             if label == "kubeconfig credential field":
                 if not any(marker in data for marker in KUBECONFIG_MARKERS):
                     continue
-            if pattern.search(data):
+            matches = list(pattern.finditer(data))
+            if label in ("credential assignment", "bearer token", "authorization header"):
+                # Exact-value dummy exemption across the value-bearing rules:
+                # the full-extent helper keeps the exemption exact (a real
+                # token whose prefix is a dummy is NOT exempted) and
+                # case-folded to match the rules' (?i) compilation.
+                matches = [
+                    match
+                    for match in matches
+                    if not is_dummy_assignment(data, match)
+                ]
+            if matches:
                 violations.append((path, label))
                 # Diagnostic aid: report the line number and the matched KEY
                 # (never the value) so over-broad or novel patterns can be
@@ -148,7 +217,7 @@ def main() -> None:
                 key_extractor = re.compile(
                     rb"(?i)\b(password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|credentials?|access[_-]?token|refresh[_-]?token|id[_-]?token)\b"
                 )
-                for match in pattern.finditer(data):
+                for match in matches:
                     line = data.count(b"\n", 0, match.start()) + 1
                     span = data[match.start():match.end()]
                     key = key_extractor.search(span)

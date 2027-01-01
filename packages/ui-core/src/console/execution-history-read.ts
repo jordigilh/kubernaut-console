@@ -1,5 +1,5 @@
 // Console-side adapter for the audit-reconstructed execution-HISTORY read
-// family (issue #381; upstream kubernaut #2833 / PR #2837 delivered at pin 008641737, now at pin 44c62c813).
+// family (delivered at pin 008641737, now at pin 51e97aaf).
 //
 // Both reads go through the generated-client seam (DD-API-001, console#313)
 // over the pinned OAS contract:

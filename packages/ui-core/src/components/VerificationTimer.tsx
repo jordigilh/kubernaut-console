@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import type { VerificationStep } from "../hooks/useChat";
+import type { VerificationStep, VerificationStepName } from "../hooks/useChat";
 import { KnCheckCircleIcon, KnExclamationCircleIcon, KnInProgressIcon } from "./chat-icons";
 
 interface Props {
@@ -8,11 +8,18 @@ interface Props {
   steps?: VerificationStep[];
 }
 
-const STEP_LABELS: Record<string, string> = {
+// Keyed by the full union: verificationSteps never survives
+// persistence (chat-history-store RESTORE_REJECTED_KEYS strips it on
+// save and rejects any restored snapshot carrying it), so every step
+// reaching this render passed the ingestion-time membership gate —
+// the lookup is total and needs no fallback.
+const STEP_LABELS: Record<VerificationStepName, string> = {
   stabilization_elapsed: "Stabilization window",
   spec_hash_computed: "Spec hash verification",
   alert_check: "Alert decay check",
   health_check: "Health assessment",
+  metrics_check: "Metrics comparison",
+  phase_transition: "Assessment phase",
 };
 
 function StepIcon({ status }: { status: string }) {
@@ -83,7 +90,7 @@ export function VerificationTimer({ stabilizationWindow, startedAt, steps }: Pro
                 <span className="kn-row">
                   <StepIcon status={s.status} />
                   <small>
-                    {STEP_LABELS[s.step] ?? s.step}
+                    {STEP_LABELS[s.step]}
                   </small>
                   {s.retryCount && s.retryCount > 1 && (
                     <span className="kn-badge kn-badge--yellow">retry {s.retryCount}</span>

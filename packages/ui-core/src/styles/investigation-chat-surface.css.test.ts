@@ -10,8 +10,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { cssLastDeclaring } from "../test/css-rule-pin";
 
 const css = readFileSync(resolve(process.cwd(), "src/styles/investigation-chat-surface.css"), "utf8");
+const chatCss = readFileSync(resolve(process.cwd(), "src/styles/kubernaut-chat.css"), "utf8");
 
 describe("investigation-chat-surface.css (rules 12/14)", () => {
   const TOKENS = ["--kn-cs-surface-2", "--kn-cs-warn-bg", "--kn-cs-warn-edge", "--kn-cs-warn-text", "--kn-cs-ok-bg", "--kn-cs-ok-text", "--kn-cs-bad-bg", "--kn-cs-bad-text", "--kn-cs-info-bg", "--kn-cs-info-text"];
@@ -51,5 +53,22 @@ describe("investigation-chat-surface.css (rules 12/14)", () => {
     expect(css).toMatch(/\.kn-surface-notice \{[\s\S]*?z-index: 80/);
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
     expect(css).toMatch(/prefers-reduced-motion: reduce\)[\s\S]*?transition: none/);
+  });
+
+  it("pads the #510 standing note in parity with the chat root's rule (source-order, per property)", () => {
+    // The pane carries its own scoped copy of the chat root's ResyncNote
+    // padding (the .kn-chat-scoped rule never matches here). Parity is
+    // pinned against the chat stylesheet itself with the SHARED walker
+    // (test/css-rule-pin.ts — one parser, self-tested in its own file,
+    // the css-token-pin.ts precedent): a rule matches only when the
+    // sought selector is one of its comma-separated selectors exactly,
+    // and the winner for a property is the LAST matching rule DECLARING
+    // it. The walker's stated limitations (exact-selector only,
+    // at-rule blocks unconditional) are stated in the module.
+    const chatPadding = cssLastDeclaring(chatCss, ".kn-chat .kn-restored-notice", "padding");
+    expect(chatPadding).toBeDefined();
+    const panePadding = cssLastDeclaring(css, ".kn-inv-terminal-history > .kn-restored-notice", "padding");
+    expect(panePadding).toBeDefined(); // a missing rule yields undefined, never a silent pass
+    expect(panePadding).toBe(chatPadding);
   });
 });
