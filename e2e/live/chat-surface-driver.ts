@@ -351,13 +351,15 @@ export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promis
       }, { timeout: 60_000 })
       .toBe(true);
   await page.locator("tr").first().waitFor({ state: "visible", timeout: 60_000 }).catch(() => {});
-  // The list's data is fetched ON MOUNT: a case created after the page
-  // loaded never appears on the static page, and the continuation walk
-  // only refetches through the Load more button — which is ABSENT at
-  // exhaustion, leaving the 60s row poll staring at stale rows (the
-  // first-run receipt: "Loaded cases: 2", the pane's own RR absent).
-  // Re-navigate per attempt so a fresh first-page read replaces the
-  // stale one; the case projection lag is absorbed by the bounded loop.
+  // The list's data is fetched ON MOUNT and same-route SPA re-navigation
+  // does NOT remount the component — a page mounted before the target RR
+  // was created never refetches (the Load more walk only refetches via
+  // continuation, absent at exhaustion). The retry therefore navigates
+  // AWAY and back: a different route unmounts the list, and the return
+  // mounts a fresh page whose first read observes the now-existing RR.
+  // Receipt: the solo-M-4 timeline — the page's last read at 20:54:52,
+  // the target RR created 20:54:56, kubectl-confirmed live throughout,
+  // the row invisible across a 180s same-route loop of no-ops.
   const rowDeadline = Date.now() + 180_000;
   while ((await row.count()) === 0 && Date.now() < rowDeadline) {
     for (let attempt = 0; attempt < 50; attempt++) {
@@ -369,6 +371,7 @@ export async function presentCaseAtSeatViaList(page: Page, rrId: string): Promis
     }
     if ((await row.count()) > 0) break;
     await page.waitForTimeout(5_000);
+    await spaGoto(page, "/overview");
     await spaGoto(page, "/investigations");
     await page.locator("tr").first().waitFor({ state: "visible", timeout: 60_000 }).catch(() => {});
   }
