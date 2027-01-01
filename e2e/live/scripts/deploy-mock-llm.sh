@@ -48,7 +48,9 @@ done
 # The selector keywords are the fixture namespaces, and their no-collision
 # guarantee requires the run suffix: without it, "console-e2e-approval" is a
 # boundary-match for conversations about "console-e2e-approval-2" (both
-# fixtures coexist), and the first-registered selector wins ties.
+# fixtures coexist). A namespace's af and ka selectors now SHARE the
+# keyword (#519) — the upstream caller/phase gate disambiguates the lanes,
+# so the first-registered tie rule applies within a lane, never across.
 [[ -n "$NS_SUFFIX" ]] || { echo "error: --ns-suffix is required (the live lane always runs with r\${GITHUB_RUN_ID})" >&2; exit 2; }
 
 # Default mock-llm scenarios -> demo-scenarios catalog workflow names. Only
@@ -93,7 +95,10 @@ for selector in console_e2e_signal_statefulset console_e2e_signal_memory console
   console_e2e_signal_statefulset_wf_select console_e2e_signal_memory_wf_select console_e2e_signal_crashloop_wf_select \
   console_e2e_approval console_e2e_approval_decline console_e2e_approvals_review \
   console_e2e_approvals_review_2 console_e2e_full_remediation console_e2e_lifecycle \
-  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q console_e2e_339_r console_e2e_339_s; do
+  console_e2e_audit_lifecycle console_e2e_339_a console_e2e_339_b console_e2e_339_p console_e2e_339_q console_e2e_339_r console_e2e_339_s \
+  console_e2e_approval_discovery console_e2e_approval_decline_discovery console_e2e_approval_dismiss_discovery \
+  console_e2e_approvals_review_discovery console_e2e_approvals_review_2_discovery \
+  console_e2e_audit_lifecycle_discovery console_e2e_lifecycle_discovery console_e2e_lifecycle_oom_discovery; do
   overrides_yaml+=$'\n'"  ${selector}:"$'\n'"    confidence: 0.95"
 done
 
@@ -110,9 +115,11 @@ done
 # kubernaut_present_decision) so the console renders a real RCA card and
 # real catalog workflow options; the autonomous flow scripts
 # kubernaut_remediate -> kubernaut_watch (prompt.txt's autonomous mode).
-# Keywords are the fixture namespaces: unique per target (the numeric
-# infixes prevent substring collisions between related namespaces) and
-# present in every spec chat message. match_last_only is false so the
+# Keywords are the fixture namespaces: unique per (namespace, caller,
+# phase) lane — a fixture's af and ka selectors share the namespace
+# keyword and are disambiguated by the upstream caller/phase gate (#519);
+# the numeric infixes prevent substring collisions between related
+# namespaces, and match_last_only is false so the
 # chain keeps matching after tool results join the conversation.
 # ---------------------------------------------------------------------------
 
@@ -423,10 +430,64 @@ YAML
   fi
 }
 
+# emit_discovery_selector <selector-name> <ns> <workflow-name> <action-type> <severity> <summary>
+# KA's internal workflow-discovery completion (caller ka, phase
+# workflow_discovery). The interactive journey's conversation carries the
+# fixture namespace, but per the upstream selector gate's caller+phase
+# matching (kubernaut@6431bfa0 selector.go) the af-gated chat selectors
+# cannot match a KA request and the rca-phase signal selectors cannot
+# either, so this request fell to the default registry — which serves a
+# workflow the fixture never registered, the discovery loop idles, the
+# watchdog expires, and no investigation_summary artifact is ever produced
+# (the #519 summary-render stall, live-traced on the approval fixture).
+# The selector carries the FIXTURE's registered workflow id — exactly what
+# the default registry cannot know (upstream 2496 pattern,
+# test/services/mock-llm/scenarios/scenario_history_selection_2496.go:73-76).
+# Selector-level root_cause/severity/workflow_id/action_type are the
+# MINIMUM the discovery-phase submit rebuild is ASSUMED to need (upstream
+# 2496 pattern); sufficiency of this thin typed set is a live-validation
+# watch-item (#519 plan §1 "What the suite cannot catch", item d) —
+# deliberately no contributing_factors, which the interactive and signal
+# emitters set for their own rebuild paths. action_type IS carried: the
+# discovery planner queries list_workflows by it (the same constraint the
+# signal selectors' action_type pin records). The served arguments carry
+# confidence/investigation_outcome/actionable in parity with
+# emit_signal_selector, the other ka-caller submit on the same rebuild
+# path (its both-paths-complete rule, kubernaut#2732/#497 run evidence).
+emit_discovery_selector() {
+  local sel_name="$1" ns="$2" workflow_name="$3" action_type="$4" severity="$5" summary="$6"
+  local uuid
+  uuid="$(workflow_uuid "$workflow_name")" || exit 1
+  cat <<YAML
+      - name: "${sel_name}"
+        caller: "ka"
+        phase: "workflow_discovery"
+        keywords: ["${ns}"]
+        match_last_only: false
+        workflow_id: "${uuid}"
+        action_type: "${action_type}"
+        root_cause: "${summary}"
+        severity: "${severity}"
+        tool_call:
+          name: "submit_result_with_workflow"
+          arguments:
+            workflow_id: "${uuid}"
+            root_cause_analysis:
+              summary: "${summary}"
+              severity: "${severity}"
+            confidence: 0.95
+            investigation_outcome: "actionable"
+            actionable: true
+YAML
+}
+
 selectors_yaml="scenario_selectors:"
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval \
   "$(fixture_ns console-e2e-approval)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approval_discovery \
+  "$(fixture_ns console-e2e-approval)" fix-statefulset-pvc-v1 FixStatefulSetPVC critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 # #214: the audit-lifecycle spec drives its own full remediation on the
 # dedicated statefulset-pvc fixture to seed a real correlation ID — the same
@@ -437,9 +498,15 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_audit_lifecycle \
   "$(fixture_ns console-e2e-audit-lifecycle)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_audit_lifecycle_discovery \
+  "$(fixture_ns console-e2e-audit-lifecycle)" fix-statefulset-pvc-v1 FixStatefulSetPVC critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_decline \
   "$(fixture_ns console-e2e-approval-2)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approval_decline_discovery \
+  "$(fixture_ns console-e2e-approval-2)" fix-statefulset-pvc-v1 FixStatefulSetPVC critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 # #225/#301 approvals-review: the independent second-operator RAR journeys
 # run on their own statefulset-pvc fixtures. Without selectors every
@@ -459,9 +526,18 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approvals_review_2
   "$(fixture_ns console-e2e-approvals-review-2)" StatefulSet kv-store apps/v1 \
   fix-statefulset-pvc-v1 critical \
   "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approvals_review_discovery \
+  "$(fixture_ns console-e2e-approvals-review)" fix-statefulset-pvc-v1 FixStatefulSetPVC critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approvals_review_2_discovery \
+  "$(fixture_ns console-e2e-approvals-review-2)" fix-statefulset-pvc-v1 FixStatefulSetPVC critical \
+  "The kv-store StatefulSet has a replica stuck Pending because its PVC cannot bind.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_approval_dismiss \
   "$(fixture_ns console-e2e-approval-3)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 warning \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_approval_dismiss_discovery \
+  "$(fixture_ns console-e2e-approval-3)" increase-memory-limits-v1 IncreaseMemoryLimits warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_cancel \
   "$(fixture_ns console-e2e-cancel)" Deployment memory-eater apps/v1 \
@@ -490,9 +566,15 @@ selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle \
   crashloop-rollback-v1 high \
   "The worker Deployment is in CrashLoopBackOff after a bad release." \
   rollback-deployment-v1 crashloop-rollback-risk-v1)" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_lifecycle_discovery \
+  "$(fixture_ns console-e2e-lifecycle-3)" crashloop-rollback-v1 RollbackDeployment high \
+  "The worker Deployment is in CrashLoopBackOff after a bad release.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_lifecycle_oom \
   "$(fixture_ns console-e2e-lifecycle-2)" Deployment memory-eater apps/v1 \
   increase-memory-limits-v1 warning \
+  "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
+selectors_yaml+=$'\n'"$(emit_discovery_selector console_e2e_lifecycle_oom_discovery \
+  "$(fixture_ns console-e2e-lifecycle-2)" increase-memory-limits-v1 IncreaseMemoryLimits warning \
   "The memory-eater Deployment is OOMKilled and CrashLoopBackOff.")" || exit 1
 selectors_yaml+=$'\n'"$(emit_interactive_selector console_e2e_consent_gate \
   "$(fixture_ns console-e2e-consent-gate)" Deployment memory-eater apps/v1 \
