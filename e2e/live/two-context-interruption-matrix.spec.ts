@@ -281,10 +281,9 @@ test.describe("#339 interruption/status-observation/recovery matrix", () => {
   });
 
   test("M-3: status subscription drop/reconnect — a fresh subscription reports the CURRENT phase, never replay or a driver claim", async ({ page }) => {
-    // console#529 (owner disposition B on the first-run triage): the
-    // approval-pickup watchdog disarms at the first healthy observation,
-    // so a severed status channel never resubscribes. Re-opens with the
-    // watchdog fix — skip-allowlisted.
+    // The resubscribe the cell requires needs the rr-watchdog armed past
+    // the first healthy status observation; until console#529 lands, a
+    // severed status channel never re-establishes.
     test.skip(true, "console#529: the resubscribe the cell requires is the watchdog's disarm defect — skip-allowlisted");
     void page;
     test.setTimeout(REAL_INVESTIGATION_TIMEOUT_MS * 2);
